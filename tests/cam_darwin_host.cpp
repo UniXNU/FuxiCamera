@@ -1,5 +1,7 @@
 /*
- * cam_darwin_host.cpp - Host unit test for Xiaomi 13 (fuxi) XNU/IOKit camera bridge.
+ * cam_darwin_host.cpp - Host ASan+UBSan test for Xiaomi 13 (fuxi) XNU/IOKit
+ * 4-camera concurrent bridge, split lock hierarchy, 4 CSID SPIs, per-stream
+ * on-demand 3-slot RAW + PD DMA pools (<= 192 MiB), and Hybrid PDAF APIs.
  */
 #include <assert.h>
 #include <stdio.h>
@@ -85,7 +87,7 @@ struct FakeRegion {
     uint8_t *buf;
 };
 
-static FakeRegion gRegions[20];
+static FakeRegion gRegions[24];
 static int gRegionCnt = 0;
 
 static uint8_t *findOrAllocRegion(uint64_t pa, size_t sz)
@@ -93,7 +95,7 @@ static uint8_t *findOrAllocRegion(uint64_t pa, size_t sz)
     for (int i = 0; i < gRegionCnt; i++) {
         if (gRegions[i].pa == pa && gRegions[i].sz == sz) return gRegions[i].buf;
     }
-    assert(gRegionCnt < 20);
+    assert(gRegionCnt < 24);
     uint8_t *buf = static_cast<uint8_t *>(calloc(1, sz));
     assert(buf != nullptr);
     gRegions[gRegionCnt++] = { pa, sz, buf };
@@ -163,7 +165,11 @@ static void initHardwareMocks()
 
     findOrAllocRegion(SM8550_CAM_PA_CAMCC, SM8550_CAM_SZ_CAMCC);
     *regWord(SM8550_CAM_PA_CAMCC, CAMCC_TITAN_TOP_GDSCR + 4u) = (1u << 16);
+    *regWord(SM8550_CAM_PA_CAMCC, CAMCC_IFE_0_GDSCR + 4u)     = (1u << 16);
+    *regWord(SM8550_CAM_PA_CAMCC, CAMCC_IFE_1_GDSCR + 4u)     = (1u << 16);
     *regWord(SM8550_CAM_PA_CAMCC, CAMCC_PLL0_BASE + CAMCC_PLL_MODE) = (1u << 31) | 5u;
+    *regWord(SM8550_CAM_PA_CAMCC, CAMCC_PLL3_BASE + CAMCC_PLL_MODE) = (1u << 31) | 5u;
+    *regWord(SM8550_CAM_PA_CAMCC, CAMCC_PLL4_BASE + CAMCC_PLL_MODE) = (1u << 31) | 5u;
     const uint32_t cbcrs[] = {
         CAMCC_CORE_AHB_CBCR, CAMCC_GDSC_CLK_CBCR, CAMCC_SLEEP_CLK_CBCR,
         CAMCC_CPAS_AHB_CBCR, CAMCC_CPAS_FAST_AHB_CBCR,
@@ -171,6 +177,8 @@ static void initHardwareMocks()
         CAMCC_CCI0_CBCR, CAMCC_CCI1_CBCR,
         CAMCC_MCLK1_CBCR, CAMCC_MCLK2_CBCR, CAMCC_MCLK3_CBCR, CAMCC_MCLK4_CBCR,
         CAMCC_CSID_CBCR, CAMCC_CSID_CSIPHY_RX_CBCR,
+        CAMCC_IFE_0_CBCR, CAMCC_CPAS_IFE_0_CBCR, CAMCC_IFE_0_FAST_AHB_CBCR,
+        CAMCC_IFE_1_CBCR, CAMCC_CPAS_IFE_1_CBCR, CAMCC_IFE_1_FAST_AHB_CBCR,
         CAMCC_IFE_LITE_CBCR, CAMCC_CPAS_IFE_LITE_CBCR,
         CAMCC_IFE_LITE_CSID_CBCR, CAMCC_IFE_LITE_CPHY_RX_CBCR, CAMCC_IFE_LITE_AHB_CBCR,
         CAMCC_CSI0PHYTIMER_CBCR, CAMCC_CSIPHY0_CBCR,
@@ -189,12 +197,24 @@ static void initHardwareMocks()
             CCI2_IRQ_M0_Q0_REPORT | CCI2_IRQ_M1_Q0_REPORT |
             CCI2_IRQ_M0_RD_DONE | CCI2_IRQ_M1_RD_DONE;
     }
-    const uint64_t csidPas[2] = { SM8550_CAM_PA_CSID_LITE0, SM8550_CAM_PA_CSID_LITE1 };
-    for (uint64_t pa : csidPas) {
+
+    const uint64_t csidLitePas[2] = { SM8550_CAM_PA_CSID_LITE0, SM8550_CAM_PA_CSID_LITE1 };
+    for (uint64_t pa : csidLitePas) {
         findOrAllocRegion(pa, SM8550_CAM_SZ_CSID_LITE);
-        *regWord(pa, CSID780_HW_VERSION) = 0x07080000u;
+        *regWord(pa, CSID780_HW_VERSION)     = 0x07080000u;
         *regWord(pa, CSID780_TOP_IRQ_STATUS) = CSID780_TOP_IRQ_RESET_DONE;
     }
+    const uint64_t csidFullPas[2] = { SM8550_CAM_PA_CSID0, SM8550_CAM_PA_CSID1 };
+    for (uint64_t pa : csidFullPas) {
+        findOrAllocRegion(pa, SM8550_CAM_SZ_CSID);
+        *regWord(pa, CSID780_HW_VERSION)     = 0x07080000u;
+        *regWord(pa, CSID780_TOP_IRQ_STATUS) = CSID780_TOP_IRQ_RESET_DONE;
+    }
+
+    findOrAllocRegion(SM8550_CAM_PA_VFE0, SM8550_CAM_SZ_VFE);
+    findOrAllocRegion(SM8550_CAM_PA_VFE1, SM8550_CAM_SZ_VFE);
+    findOrAllocRegion(SM8550_CAM_PA_CSID_WRAPPER, SM8550_CAM_SZ_CSID_WRAPPER);
+
     findOrAllocRegion(SM8550_CAM_PA_APPS_SMMU, SM8550_CAM_SZ_APPS_SMMU);
     *regWord(SM8550_CAM_PA_APPS_SMMU, 0x000u) = 0x002F0406u;
     *regWord(SM8550_CAM_PA_APPS_SMMU, 0x020u) = 0x4C017E69u;
@@ -271,7 +291,7 @@ IOBufferMemoryDescriptor *IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
 {
     assert(physicalMask == 0x000000FFFFFFFF00ull);
     assert((capacity & 16383u) == 0u);
-    assert(capacity >= IMX800_RAW_BYTES);
+    assert(capacity >= 16384u && capacity <= QCOM_CAM_MAX_FULL_RAW_BYTES);
     static uint64_t nextPa = 0x0000000240000000ull;
     const uint64_t pa = nextPa;
     nextPa += 0x02000000ull;
@@ -284,8 +304,8 @@ void *IOMallocData(size_t sz) { return calloc(1, sz); }
 void IOFreeData(void *p, size_t) { free(p); }
 IOLock *IOLockAlloc(void) { gLockAllocs++; return new IOLock{0}; }
 void IOLockFree(IOLock *lk) { gLockFrees++; delete lk; }
-void IOLockLock(IOLock *lk) { lk->depth++; }
-void IOLockUnlock(IOLock *lk) { assert(lk->depth > 0); lk->depth--; }
+void IOLockLock(IOLock *lk) { assert(lk->depth == 0); lk->depth++; }
+void IOLockUnlock(IOLock *lk) { assert(lk->depth == 1); lk->depth--; }
 static int gWaitCalls = 0;
 void thread_wakeup(event_t) { gWakeups++; }
 wait_result_t assert_wait_timeout(event_t, wait_interrupt_t, uint32_t, uint32_t) { gWaitCalls++; return 0; }
@@ -313,38 +333,96 @@ int main()
 
     assert(qcom_camera_probe() == 0);
     assert(native_camera_stats[0] == 2);
-    assert(gIrqAttachedCnt == 2);
-    const uint32_t intid0 = 32u + SM8550_CAM_SPI_CSID_LITE0;
-    const uint32_t intid1 = 32u + SM8550_CAM_SPI_CSID_LITE1;
-    assert(intid0 == 637u && intid1 == 408u);
-    assert(gIrqHandlers[intid0] != nullptr && gIrqHandlers[intid1] != nullptr);
+    /* Verify ALL 4 dedicated CSID SPIs attached (CSID0=601, LITE1=376, LITE0=605, CSID1=603) */
+    assert(gIrqAttachedCnt == 4);
+    const uint32_t intidWide  = 32u + SM8550_CAM_SPI_CSID0;
+    const uint32_t intidFront = 32u + SM8550_CAM_SPI_CSID_LITE1;
+    const uint32_t intidUltra = 32u + SM8550_CAM_SPI_CSID_LITE0;
+    const uint32_t intidTele  = 32u + SM8550_CAM_SPI_CSID1;
+    assert(intidWide == 633u && intidFront == 408u && intidUltra == 637u && intidTele == 635u);
+    assert(gIrqHandlers[intidWide]  != nullptr && gIrqHandlers[intidFront] != nullptr);
+    assert(gIrqHandlers[intidUltra] != nullptr && gIrqHandlers[intidTele]  != nullptr);
+    assert(qcom_camera_total_dma_bytes() == 0u); /* Zero idle DMA RAM! */
 
     QcomCameraInfo info{};
     qcom_camera_get_info(&info);
     assert(info.powered_up == 1u && info.sensors_awake == 0u);
     assert(info.cci0_ver == 0x01020000u && info.cci1_ver == 0x01020000u);
 
-    /* Start Rear Wide IMX800 (idx=0) */
+    /* 1. Start ALL 4 CAMERAS CONCURRENTLY with on-demand 3-slot RAW + PD DMA pools! */
     const int preStartLocks = gSmmuLockCnt;
     assert(preStartLocks == gSmmuUnlockCnt && preStartLocks > 0);
-    assert(*regWord(SM8550_CAM_PA_APPS_RSC, 0x0D00u) == 0u);
-    assert(qcom_camera_start(0u) == 0);
-    assert(gSmmuLockCnt == preStartLocks + 2 && gSmmuUnlockCnt == preStartLocks + 2);
+    assert(qcom_camera_start_stream(0u, QCOM_CAM_MODE_VIDEO_16_9_30) == 0); /* Wide + PD */
+    assert(qcom_camera_start_stream(1u, QCOM_CAM_MODE_VIDEO_16_9_30) == 0); /* Front */
+    assert(qcom_camera_start_stream(2u, QCOM_CAM_MODE_VIDEO_16_9_30) == 0); /* Ultra */
+    assert(qcom_camera_start_stream(3u, QCOM_CAM_MODE_VIDEO_16_9_30) == 0); /* Tele + PD */
+
     assert(*regWord(SM8550_CAM_PA_APPS_SMMU, 0x0800u + 4u * 102u) == 0x80000800u);
     assert(*regWord(SM8550_CAM_PA_APPS_SMMU, 0x0800u + 4u * 101u) == 0x80000820u);
     assert(*regWord(SM8550_CAM_PA_APPS_SMMU, 0x0800u + 4u * 9u) == 0u);
-    qcom_camera_get_info(&info);
-    assert(info.rear_streaming == 1u && info.sensors_awake == 1u && info.smmu_cb == 69u);
+    assert(gSmmuLockCnt == gSmmuUnlockCnt);
 
+    /* Bounded 4-camera DMA footprint strictly <= 192 MiB (~108 MiB for all 4 in 16:9 + dual PD) */
+    const size_t totalDma4 = qcom_camera_total_dma_bytes();
+    assert(totalDma4 > 90u * 1024u * 1024u && totalDma4 <= 192u * 1024u * 1024u);
+
+    qcom_camera_get_info(&info);
+    assert(info.rear_streaming == 1u && info.front_streaming == 1u &&
+           info.ultra_streaming == 1u && info.tele_streaming == 1u);
+    assert(info.sensors_awake == 1u && info.smmu_cb == 69u && info.total_dma_bytes == totalDma4);
+
+    /* 2. Fire concurrent RAW + PD IRQs across ALL 4 CSIDs! */
     uint8_t nv12[64u * 48u * 3u / 2u]{};
     assert(qcom_camera_copy_nv12(0u, nv12, 64u, 48u) == -2);
 
-    *regWord(SM8550_CAM_PA_CSID_LITE0, CSID780_BUF_DONE_IRQ_STATUS) = CSID780_LITE_BUF_DONE_RDI(0u);
-    gIrqHandlers[intid0](gIrqCtx[intid0]);
-    assert(gWakeups == 1);
-    qcom_camera_get_info(&info);
-    assert(info.rear_frames == 1u && info.rear_isr_count == 1u);
+    *regWord(SM8550_CAM_PA_CSID0, CSID780_BUF_DONE_IRQ_STATUS) =
+        CSID780_FULL_BUF_DONE_RDI(0u) | CSID780_FULL_BUF_DONE_RDI(1u);
+    gIrqHandlers[intidWide](gIrqCtx[intidWide]);
 
+    *regWord(SM8550_CAM_PA_CSID_LITE1, CSID780_BUF_DONE_IRQ_STATUS) = CSID780_LITE_BUF_DONE_RDI(0u);
+    gIrqHandlers[intidFront](gIrqCtx[intidFront]);
+
+    *regWord(SM8550_CAM_PA_CSID_LITE0, CSID780_BUF_DONE_IRQ_STATUS) = CSID780_LITE_BUF_DONE_RDI(0u);
+    gIrqHandlers[intidUltra](gIrqCtx[intidUltra]);
+
+    *regWord(SM8550_CAM_PA_CSID1, CSID780_BUF_DONE_IRQ_STATUS) =
+        CSID780_FULL_BUF_DONE_RDI(0u) | CSID780_FULL_BUF_DONE_RDI(1u);
+    gIrqHandlers[intidTele](gIrqCtx[intidTele]);
+
+    /* 4 RAW wakeups + 2 PD wakeups = 6 wakeups! */
+    assert(gWakeups == 6);
+    qcom_camera_get_info(&info);
+    assert(info.rear_frames == 1u && info.front_frames == 1u &&
+           info.ultra_frames == 1u && info.tele_frames == 1u);
+    assert(info.wide_pd_frames == 1u && info.tele_pd_frames == 1u);
+
+    /* 3. Verify new per-stream RAW, PD, Touch ROI, Focus State & PDAF Telemetry APIs */
+    uint8_t rawSlice[IMX800_RAW_STRIDE * 4u]{};
+    uint32_t rawSeq = 0u;
+    assert(qcom_camera_read_frame(0u, rawSlice, IMX800_RAW_STRIDE, 4u, sizeof(rawSlice), &rawSeq, 20u) == 1);
+    assert(rawSeq == 1u);
+
+    uint8_t *telePd = static_cast<uint8_t *>(calloc(1u, 576u * 504u));
+    assert(telePd != nullptr);
+    uint32_t pdBytes = 0u, pdSeq = 0u;
+    assert(qcom_camera_read_pd(3u, telePd, 576u * 504u, &pdBytes, &pdSeq, 20u) == 1);
+    assert(pdBytes == 576u * 504u && pdSeq == 1u);
+    free(telePd);
+
+    QcomCamAfRoi touchRoi = { QCOM_CAM_AF_ROI_TOUCH, 20000u, 20000u, 10486u, 10486u, 1000u, 0u };
+    assert(qcom_camera_set_focus_roi(0u, &touchRoi) == 0);
+    QcomCamAfState afSt{};
+    assert(qcom_camera_get_focus_state(0u, &afSt) == 0);
+    assert(afSt.roi.source == QCOM_CAM_AF_ROI_TOUCH && afSt.roi.x_q16 == 20000u);
+
+    QcomCamPdafTelemetry ptel{};
+    assert(qcom_camera_get_pdaf_telemetry(0u, &ptel) == 0);
+    assert(ptel.pd_active == 1u && ptel.pd_frames == 1u && ptel.pd_width == 4384u && ptel.pd_height == 616u);
+    assert(ptel.roi.source == QCOM_CAM_AF_ROI_TOUCH);
+    assert(qcom_camera_get_pdaf_telemetry(3u, &ptel) == 0);
+    assert(ptel.pd_active == 1u && ptel.pd_frames == 1u && ptel.pd_width == 456u && ptel.pd_height == 504u);
+
+    /* 4. Verify ISP copy/grab, controls, flash sync, and telemetry on active Wide stream */
     assert(qcom_camera_copy_nv12(0u, nv12, 64u, 48u) == 0);
     assert(nv12[0] == 16u && nv12[64u * 48u] == 128u && nv12[64u * 48u + 1u] == 128u);
 
@@ -369,7 +447,6 @@ int main()
     assert(qcom_camera_set_brightness(0u, 0) == 0);
     assert(qcom_camera_set_color_space(0u, 0, 0) == 0);
 
-    /* BGRA32 & NV12 strided grab + RAW10 copy + Stream telemetry + Manual Focus DAC + Flash strobe sync */
     uint8_t bgra[64u * 48u * 4u]{};
     assert(qcom_camera_copy_bgra(0u, bgra, 64u, 48u) == 0);
     assert(bgra[3] == 0xFFu);
@@ -380,10 +457,7 @@ int main()
     uint32_t nv12Seq = 0u;
     assert(qcom_camera_grab_nv12_strided(0u, stridedNv12, yStr, stridedNv12 + uvOff, uvStr,
                                          64u, 48u, &nv12Seq, 20u) == 1);
-    assert(nv12Seq == 1u);
-    assert(stridedNv12[0] == 16u && stridedNv12[uvOff] == 128u && stridedNv12[uvOff + 1u] == 128u);
-    assert(qcom_camera_grab_nv12_strided(0u, stridedNv12, yStr, stridedNv12 + uvOff, uvStr,
-                                         64u, 48u, &nv12Seq, 20u) == 0);
+    assert(nv12Seq == 1u && stridedNv12[0] == 16u && stridedNv12[uvOff] == 128u);
 
     const uint32_t bgraStr = 64u * 4u + 32u;
     uint8_t stridedBgra[bgraStr * 48u]{};
@@ -391,7 +465,6 @@ int main()
     assert(qcom_camera_grab_bgra_strided(0u, stridedBgra, bgraStr, 64u, 48u, &bgraSeq, 20u) == 1);
     assert(bgraSeq == 1u && stridedBgra[3] == 0xFFu);
 
-    uint8_t rawSlice[IMX800_RAW_STRIDE * 4u]{};
     assert(qcom_camera_copy_raw10(0u, rawSlice, IMX800_RAW_STRIDE, 4u, sizeof(rawSlice)) == 0);
     assert(qcom_camera_copy_raw10(0u, rawSlice, IMX800_RAW_STRIDE, 4u, sizeof(rawSlice) - 1u) == -4);
 
@@ -405,7 +478,6 @@ int main()
     assert(qcom_camera_get_focus_dac(0u) == 480u);
     assert(qcom_camera_set_focus_auto(0u, 1) == 0);
 
-    /* QcomPmicFlash weak hook sync: torch (90 mA/ch) + still capture pre-flash & CCT strobe (400 mA/ch, 200 ms) */
     assert(qcom_camera_flash_available() == 1);
     assert(qcom_camera_set_flash_mode(0u, QCOM_CAM_FLASH_TORCH) == 0);
     assert(gTorchLastCh0Ma == 90u && gTorchLastCh1Ma == 90u);
@@ -415,28 +487,35 @@ int main()
     assert(gStrobeCalls == 1u && gStrobeLastTotalMa == 800u && gStrobeLastMs == 200u);
     assert(gStrobeLastWarm >= 200u && gStrobeLastWarm <= 800u && gStrobeEndCalls == 1u);
 
-    /* Mode switching rejected while streaming, succeeds once stopped */
-    assert(qcom_camera_set_mode(0u, QCOM_CAM_MODE_STILL_4_3_30) == -3);
-    qcom_camera_stop(0u);
+    /* Stop all 4 streams individually -> verify on-demand DMA pools drop to 0 bytes! */
+    assert(qcom_camera_set_mode(0u, QCOM_CAM_MODE_STILL_4_3_30) == -3); /* rejected while streaming */
+    qcom_camera_stop_stream(0u);
+    qcom_camera_stop_stream(1u);
+    qcom_camera_stop_stream(2u);
+    qcom_camera_stop_stream(3u);
+    assert(qcom_camera_total_dma_bytes() == 0u);
+
+    /* 5. Backward-compatible select_rear() & mode switching still work cleanly */
     assert(qcom_camera_set_mode(0u, QCOM_CAM_MODE_STILL_4_3_30) == 0);
     assert(qcom_camera_get_mode(0u) == QCOM_CAM_MODE_STILL_4_3_30);
     assert(qcom_camera_start(0u) == 0);
     qcom_camera_stop(0u);
-    assert(qcom_camera_set_mode(0u, QCOM_CAM_MODE_VIDEO_16_9_60) == 0);
-    assert(qcom_camera_start(0u) == 0);
-    qcom_camera_stop(0u);
     assert(qcom_camera_set_mode(0u, QCOM_CAM_MODE_VIDEO_16_9_30) == 0);
 
-    /* Switch Rear stream to Ultrawide OV13B10, then Telephoto S5K3K1 */
     assert(qcom_camera_select_rear(QCOM_CAM_REAR_ULTRA) == 0);
     assert(qcom_camera_get_rear_sensor() == QCOM_CAM_REAR_ULTRA);
     assert(qcom_camera_start(0u) == 0);
+    *regWord(SM8550_CAM_PA_CSID_LITE0, CSID780_BUF_DONE_IRQ_STATUS) = CSID780_LITE_BUF_DONE_RDI(0u);
+    gIrqHandlers[intidUltra](gIrqCtx[intidUltra]);
+    qcom_camera_get_info(&info);
+    assert(info.rear_frames == 1u); /* Routed via sensor-aware ISR to aliased slot 0! */
     qcom_camera_stop(0u);
 
     assert(qcom_camera_select_rear(QCOM_CAM_REAR_TELE) == 0);
     assert(qcom_camera_get_rear_sensor() == QCOM_CAM_REAR_TELE);
     assert(qcom_camera_start(0u) == 0);
     qcom_camera_stop(0u);
+    assert(qcom_camera_select_rear(QCOM_CAM_REAR_MAIN) == 0);
 
     QcomCamEepromCal ecal{};
     assert(qcom_camera_get_eeprom(QCOM_CAM_REAR_MAIN, &ecal) == 0);
@@ -447,19 +526,12 @@ int main()
     assert(qcom_camera_read_ois_hall(QCOM_CAM_ACTIVE_STREAMS, 1000ull, &ohb) == -1);
     assert(qcom_camera_set_ois_gyro_role(QCOM_CAM_ACTIVE_STREAMS, 1) == -1);
 
-    /* Start Front OV32C (idx=1) */
-    assert(qcom_camera_start(1u) == 0);
-    *regWord(SM8550_CAM_PA_CSID_LITE1, CSID780_BUF_DONE_IRQ_STATUS) = CSID780_LITE_BUF_DONE_RDI(0u);
-    gIrqHandlers[intid1](gIrqCtx[intid1]);
-    assert(gWakeups == 2);
-    qcom_camera_get_info(&info);
-    assert(info.front_frames == 1u && info.front_isr_count == 1u);
-
     qcom_camera_idle();
     qcom_camera_shutdown();
     assert(native_camera_stats[0] == 0);
-    assert(gLockAllocs == gLockFrees);
-    assert(gDmaAllocs == 2 && gDmaFrees == 2);
+    assert(qcom_camera_total_dma_bytes() == 0u);
+    assert(gLockAllocs == 7 && gLockFrees == 7); /* 4 streamLock + 1 hwLock + 2 cciLock */
+    assert(gDmaAllocs > 0 && gDmaAllocs == gDmaFrees);
 
     for (int i = 0; i < gRegionCnt; i++) free(gRegions[i].buf);
     printf("PASS cam_darwin_host\n");

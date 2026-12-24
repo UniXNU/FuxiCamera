@@ -41,6 +41,15 @@ typedef struct QcomCameraInfo {
     uint32_t rear_streaming;
     uint32_t front_streaming;
     int32_t  bringup_error;
+    uint32_t ultra_frames;
+    uint32_t tele_frames;
+    uint32_t ultra_isr_count;
+    uint32_t tele_isr_count;
+    uint32_t ultra_streaming;
+    uint32_t tele_streaming;
+    uint32_t wide_pd_frames;
+    uint32_t tele_pd_frames;
+    uint64_t total_dma_bytes;
 } QcomCameraInfo;
 
 typedef struct QcomCameraStreamTelemetry {
@@ -64,22 +73,53 @@ typedef struct QcomCameraStreamTelemetry {
     uint32_t reserved;
 } QcomCameraStreamTelemetry;
 
+typedef struct QcomCamPdafTelemetry {
+    uint32_t     pd_active;
+    uint32_t     pd_frames;
+    uint32_t     pd_width;
+    uint32_t     pd_height;
+    uint32_t     pd_stride;
+    uint32_t     pd_bytes;
+    uint32_t     af_phase;
+    uint32_t     cur_dac;
+    uint32_t     vcm_data_bits;
+    uint32_t     conf_q10;
+    int32_t      pd_raw_q8;
+    int32_t      pd_corr_q8;
+    int32_t      delta_dac;
+    int32_t      dcc_q;
+    uint32_t     dcc_q_format;
+    int8_t       dcc_sign;
+    uint8_t      used_ext_otp;
+    uint8_t      lrc_uploaded;
+    uint8_t      qsc_uploaded;
+    QcomCamAfRoi roi;
+} QcomCamPdafTelemetry;
+
 extern volatile int32_t native_camera_stats[16];
 
 int  qcom_camera_probe(void);
 void qcom_camera_shutdown(void);
 
 int  qcom_camera_start(uint32_t idx);
+int  qcom_camera_start_stream(uint32_t idx, QcomCamModeId mode);
 void qcom_camera_stop(uint32_t idx);
+void qcom_camera_stop_stream(uint32_t idx);
 void qcom_camera_idle(void);
 int  qcom_camera_select_rear(QcomCamSensorId sensor_id);
 QcomCamSensorId qcom_camera_get_rear_sensor(void);
+size_t qcom_camera_total_dma_bytes(void);
 
 /* Multi-resolution / multi-framerate mode selection */
 int           qcom_camera_set_mode(uint32_t idx, QcomCamModeId mode);
 QcomCamModeId qcom_camera_get_mode(uint32_t idx);
 
-/* Frame copy & blocking grab helpers (Chromatix ISP pipeline) */
+/* Frame copy, RAW10 / PD read & blocking grab helpers (lock-free 3-slot rings) */
+int  qcom_camera_read_frame(uint32_t idx, uint8_t *dst, uint32_t dst_stride,
+                            uint32_t dst_h, size_t dst_bytes,
+                            uint32_t *last_seq, uint32_t timeout_ms);
+int  qcom_camera_read_pd(uint32_t idx, uint8_t *dst, size_t dst_bytes,
+                         uint32_t *out_bytes, uint32_t *last_pd_seq, uint32_t timeout_ms);
 int  qcom_camera_copy_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h);
 int  qcom_camera_copy_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h);
 int  qcom_camera_copy_bgra(uint32_t idx, uint8_t *bgra_dst, uint32_t dst_w, uint32_t dst_h);
@@ -108,10 +148,15 @@ int  qcom_camera_set_wb_temp(uint32_t idx, uint32_t temp_k);
 int  qcom_camera_set_brightness(uint32_t idx, int32_t offset);
 int  qcom_camera_set_color_space(uint32_t idx, int use_bt709, int full_range);
 
-/* Focus (AK7314 VCM AF/MF + CDAF) & OIS (BU24721 / BU24618) controls */
+/* Focus (AK7314 VCM AF/MF + Hybrid PDAF + Touch/Face ROI) & OIS (BU24721 / BU24618) controls */
 int      qcom_camera_set_focus_auto(uint32_t idx, int auto_enable);
 int      qcom_camera_set_focus_dac(uint32_t idx, uint16_t dac);
 uint16_t qcom_camera_get_focus_dac(uint32_t idx);
+int      qcom_camera_set_af_roi(uint32_t idx, const QcomCamAfRoi *roi);
+int      qcom_camera_set_focus_roi(uint32_t idx, const QcomCamAfRoi *roi);
+int      qcom_camera_update_face_roi(uint32_t idx, const QcomCamAfRoi *face_roi, int face_present);
+int      qcom_camera_get_focus_state(uint32_t idx, QcomCamAfState *out_state);
+int      qcom_camera_get_pdaf_telemetry(uint32_t idx, QcomCamPdafTelemetry *out);
 int      qcom_camera_trigger_af(uint32_t idx);
 int      qcom_camera_set_ois_mode(uint32_t idx, QcomCamOisMode mode);
 int      qcom_camera_set_ois_gyro_role(uint32_t idx, int is_master);

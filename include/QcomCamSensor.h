@@ -101,6 +101,39 @@ typedef struct QcomCamSensorReg {
     uint8_t  nbytes;
 } QcomCamSensorReg;
 
+typedef enum QcomCamPdLayout {
+    QCOM_CAM_PD_LAYOUT_NONE           = 0,
+    QCOM_CAM_PD_LAYOUT_IMX800_2X1     = 1, /* Alternating L/R pairs on each row */
+    QCOM_CAM_PD_LAYOUT_IMX800_QPD_2X2 = 2, /* 2x2 macroblocks [(0,0)=TL,(1,0)=TR,(0,1)=BL,(1,1)=BR] */
+    QCOM_CAM_PD_LAYOUT_S5K3K1_1X8     = 3, /* 8 consecutive rows/block: R0,L0,L1,R1,L2,R2,R3,L3 */
+} QcomCamPdLayout;
+
+typedef struct QcomCamPdModeInfo {
+    uint8_t         pd_enabled;
+    uint8_t         pd_vc;
+    uint8_t         pd_dt;
+    QcomCamPdLayout pd_layout;
+    uint16_t        pd_width;
+    uint16_t        pd_height;
+    uint32_t        pd_stride;       /* 16B-aligned MIPI RAW10 stride */
+    uint32_t        pd_bytes;        /* pd_stride * pd_height */
+    uint8_t         pd_use_otp_ext;  /* 1 for IMX800 16:9 / 8K modes (+0x3B61 ext OTP) */
+    uint8_t         cal_type;        /* IMX800 OffsetMap calType: 0=sparse, 1=2x1 H, 2=QPD 2x2 */
+    int16_t         pd_offset_q8;    /* Mode scalar PDOffsetCorrection in Q8 */
+    uint16_t        crop_x;          /* Native crop X in full sensor coords */
+    uint16_t        crop_y;          /* Native crop Y in full sensor coords */
+    uint16_t        full_width;      /* Native full calibration width */
+    uint16_t        full_height;     /* Native full calibration height */
+    uint16_t        active_width;    /* Native active ROI width before binning */
+    uint16_t        active_height;   /* Native active ROI height before binning */
+} QcomCamPdModeInfo;
+
+/* IMX800 sensor-side SRAM calibration register destinations (SPC/LRC & QSC) */
+#define FUXI_IMX800_LRC_REG_BASE 0x7E00U /* 432 B (216 B Left + 216 B Right LRC) */
+#define FUXI_IMX800_LRC_BYTES    432U
+#define FUXI_IMX800_QSC_REG_BASE 0x1000U /* 3,456 B Quad Sub-Pixel Crosstalk */
+#define FUXI_IMX800_QSC_BYTES    3456U
+
 typedef struct QcomCamSensorDesc {
     QcomCamSensorId id;
     const char     *name;
@@ -114,6 +147,11 @@ typedef struct QcomCamSensorDesc {
     uint8_t         csiphy_region;
     uint8_t         csid_region;
     uint8_t         vfe_region;
+    uint8_t         csid_is_lite;      /* 0 = Full CSID0/1 (Wide/Tele), 1 = CSID_LITE0/1 (Ultra/Front) */
+    uint8_t         csid_hw_idx;       /* 0 = CSID0/LITE0, 1 = CSID1/LITE1 */
+    uint8_t         vfe_is_lite;       /* 0 = Full VFE0/1 (WM[23]/WM[24]), 1 = VFE_LITE0/1 (WM[0]) */
+    uint8_t         rdi0_wm;           /* 23 (Full VFE) or 0 (VFE_LITE) */
+    uint8_t         rdi1_wm;           /* 24 (Full VFE PDAF) or 1 (VFE_LITE) */
     uint8_t         is_cphy;           /* 1 = 3-trio C-PHY (IMX800), 0 = D-PHY */
     uint8_t         csi_lanes;
     uint8_t         lane_pos[4];
@@ -210,7 +248,22 @@ typedef struct QcomCamSensorDesc {
 
 const QcomCamSensorDesc     *qcom_cam_sensor_desc(QcomCamSensorId id);
 const QcomCamSensorModeDesc *qcom_cam_sensor_mode_desc(QcomCamSensorId id, QcomCamModeId mode);
+int                          qcom_cam_sensor_mode_pd_info(QcomCamSensorId id,
+                                                          const QcomCamSensorModeDesc *m,
+                                                          QcomCamPdModeInfo *out);
 int                          qcom_cam_sensor_mode_is_still(QcomCamModeId mode);
+
+/* Upload IMX800 LRC/SPC (432B -> 0x7E00) and QSC (3456B -> 0x1000) in 9B CCI bursts.
+ * Strictly guarded: S5K3K1 has SPCSettings.isAvailable=0 and is ALWAYS a safe no-op! */
+uint32_t                     qcom_cam_sensor_upload_spc_qsc(const QcomCamOps *ops, QcomCamSensorId id,
+                                                            const uint8_t *lrc_432, int lrc_valid,
+                                                            const uint8_t *qsc_3456, int qsc_valid,
+                                                            uint32_t *out_bursts);
+uint32_t                     qcom_cam_sensor_start_stream_mode_cal(const QcomCamOps *ops, QcomCamSensorId id,
+                                                                   QcomCamModeId mode,
+                                                                   const uint8_t *lrc_432, int lrc_valid,
+                                                                   const uint8_t *qsc_3456, int qsc_valid,
+                                                                   uint32_t *out_ok, uint32_t *out_first_err);
 
 /* Complete 27-mode official Xiaomi OS3.0.310.0 sensormodule API (IMX800:14, OV13B10:4, S5K3K1:4, OV32C:5) */
 uint32_t                     qcom_cam_sensor_official_mode_count(QcomCamSensorId id);

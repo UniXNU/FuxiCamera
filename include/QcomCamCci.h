@@ -54,6 +54,9 @@ extern "C" {
 #define CCI2_IRQ_M1_Q1_NACK_ERR      (1U << 30)
 #define CCI2_IRQ_M0_ERROR            0x18000EE6U
 #define CCI2_IRQ_M1_ERROR            0x60EE6000U
+/* Master-scoped full IRQ clear masks (disjoint; NEVER write 0xFFFFFFFF during concurrent I2C!) */
+#define CCI2_IRQ_M0_MASK             0x1A000FF7U
+#define CCI2_IRQ_M1_MASK             0x64FF7000U
 
 /* ---- Command opcodes (i2c-qcom-cci.c) ---- */
 #define CCI2_OP_SET_PARAM            1U
@@ -89,8 +92,12 @@ typedef struct QcomCamCciTiming {
 /* Lookup exact Linux i2c-qcom-cci.c timing table entry */
 const QcomCamCciTiming *qcom_cam_cci_timing(int is_37m5, QcomCamCciMode mode);
 
-/* Reset and initialize both CCI masters */
+/* Reset and initialize both CCI masters (cold bringup only) */
 int qcom_cam_cci_reset_init(const QcomCamOps *ops, uint32_t region, int is_37m5, QcomCamCciMode mode);
+
+/* Reset and configure ONLY the target master (M0=0x3F1, M1=0x3F001) without disturbing sibling */
+int qcom_cam_cci_reset_master(const QcomCamOps *ops, uint32_t region, uint32_t master,
+                              int is_37m5, QcomCamCciMode mode);
 
 /* Pack a write queue sequence into out_words (returns word count, or 0 on error) */
 uint32_t qcom_cam_cci_encode_write(uint8_t addr7, const uint8_t *buf, uint32_t len, uint32_t out_words[5]);
