@@ -31,6 +31,9 @@ typedef struct QcomCamCsiphyReg {
 uint8_t qcom_cam_csiphy_settle_cnt(uint64_t link_freq_hz, uint64_t timer_clk_hz);
 uint8_t qcom_cam_csiphy_lane_mask(uint8_t lane_cnt, const uint8_t *lane_pos);
 
+void qcom_cam_csiphy_enable_with_settle(const QcomCamOps *ops, uint32_t region,
+                                        uint8_t lane_cnt, const uint8_t *lane_pos,
+                                        uint8_t settle_cnt);
 void qcom_cam_csiphy_enable(const QcomCamOps *ops, uint32_t region,
                             uint8_t lane_cnt, const uint8_t *lane_pos,
                             uint64_t link_freq_hz, uint64_t timer_clk_hz);

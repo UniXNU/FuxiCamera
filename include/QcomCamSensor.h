@@ -31,6 +31,27 @@ typedef enum QcomCamBayerFmt {
     QCOM_CAM_BAYER_GBRG = 3,
 } QcomCamBayerFmt;
 
+typedef enum QcomCamModeId {
+    QCOM_CAM_MODE_VIDEO_16_9_30 = 0, /* Default binned 16:9 30fps (OV13B10 2000x1500@60) */
+    QCOM_CAM_MODE_VIDEO_16_9_60 = 1, /* High-framerate 60fps video */
+    QCOM_CAM_MODE_STILL_4_3_30  = 2, /* High-resolution 4:3 still capture */
+    QCOM_CAM_MODE_VIDEO_4K_30   = 3, /* 4K / UHD 16:9 30fps */
+    QCOM_CAM_MODE_COUNT         = 4
+} QcomCamModeId;
+
+typedef struct QcomCamSensorModeDesc {
+    QcomCamModeId mode_id;
+    uint32_t      raw_width;
+    uint32_t      raw_height;
+    uint32_t      raw_stride;
+    uint32_t      raw_bytes;
+    uint32_t      line_length_pclk;
+    uint32_t      frame_length_lines;
+    uint32_t      max_fps;
+    uint8_t       settle_cnt;        /* Official Xiaomi sensormodule CSIPHY settle_cnt */
+    uint64_t      link_freq_hz;
+} QcomCamSensorModeDesc;
+
 typedef struct QcomCamSensorReg {
     uint16_t reg;
     uint16_t val;
@@ -66,32 +87,69 @@ typedef struct QcomCamSensorDesc {
     uint8_t         chip_id_reg_bytes;
     uint8_t         chip_id_val_bytes;
     uint32_t        expected_chip_id;
+    uint32_t        chip_id_mask;      /* Official sensormodule chip ID comparison mask */
+    uint16_t        min_exposure_lines;
+    uint16_t        exposure_margin;   /* Vertical offset margin so exposure never drops FPS */
     uint32_t        csid_spi;
     uint32_t        vfe_spi;
     uint32_t        csiphy_spi;
 } QcomCamSensorDesc;
 
-#define IMX800_RAW_WIDTH     4384U
-#define IMX800_RAW_HEIGHT    2464U
-#define IMX800_RAW_STRIDE    5488U /* ALIGN(4384 * 10 / 8 = 5480, 16) */
-#define IMX800_RAW_BYTES     (IMX800_RAW_STRIDE * IMX800_RAW_HEIGHT)
+#define IMX800_RAW_WIDTH       4384U
+#define IMX800_RAW_HEIGHT      2464U
+#define IMX800_RAW_STRIDE      5488U /* ALIGN(4384 * 10 / 8 = 5480, 16) */
+#define IMX800_RAW_BYTES       (IMX800_RAW_STRIDE * IMX800_RAW_HEIGHT)
 
-#define OV32C_RAW_WIDTH      3264U
-#define OV32C_RAW_HEIGHT     1836U
-#define OV32C_RAW_STRIDE     4080U /* ALIGN(3264 * 10 / 8 = 4080, 16) */
-#define OV32C_RAW_BYTES      (OV32C_RAW_STRIDE * OV32C_RAW_HEIGHT)
+#define IMX800_4X3_RAW_WIDTH   4096U
+#define IMX800_4X3_RAW_HEIGHT  3072U
+#define IMX800_4X3_RAW_STRIDE  5120U /* ALIGN(4096 * 10 / 8 = 5120, 16) */
+#define IMX800_4X3_RAW_BYTES   (IMX800_4X3_RAW_STRIDE * IMX800_4X3_RAW_HEIGHT)
 
-#define OV13B10_RAW_WIDTH    2000U
-#define OV13B10_RAW_HEIGHT   1500U
-#define OV13B10_RAW_STRIDE   2512U /* ALIGN(2000 * 10 / 8 = 2500, 16) */
-#define OV13B10_RAW_BYTES    (OV13B10_RAW_STRIDE * OV13B10_RAW_HEIGHT)
+#define OV32C_RAW_WIDTH        3264U
+#define OV32C_RAW_HEIGHT       1836U
+#define OV32C_RAW_STRIDE       4080U /* ALIGN(3264 * 10 / 8 = 4080, 16) */
+#define OV32C_RAW_BYTES        (OV32C_RAW_STRIDE * OV32C_RAW_HEIGHT)
 
-#define S5K3K1_RAW_WIDTH     3648U
-#define S5K3K1_RAW_HEIGHT    2052U
-#define S5K3K1_RAW_STRIDE    4560U /* ALIGN(3648 * 10 / 8 = 4560, 16) */
-#define S5K3K1_RAW_BYTES     (S5K3K1_RAW_STRIDE * S5K3K1_RAW_HEIGHT)
+#define OV32C_4X3_RAW_WIDTH    3264U
+#define OV32C_4X3_RAW_HEIGHT   2448U
+#define OV32C_4X3_RAW_STRIDE   4080U
+#define OV32C_4X3_RAW_BYTES    (OV32C_4X3_RAW_STRIDE * OV32C_4X3_RAW_HEIGHT)
 
-const QcomCamSensorDesc *qcom_cam_sensor_desc(QcomCamSensorId id);
+#define OV32C_720P_RAW_WIDTH   1280U
+#define OV32C_720P_RAW_HEIGHT  720U
+#define OV32C_720P_RAW_STRIDE  1600U
+#define OV32C_720P_RAW_BYTES   (OV32C_720P_RAW_STRIDE * OV32C_720P_RAW_HEIGHT)
+
+#define OV13B10_RAW_WIDTH      2000U
+#define OV13B10_RAW_HEIGHT     1500U
+#define OV13B10_RAW_STRIDE     2512U /* ALIGN(2000 * 10 / 8 = 2500, 16) */
+#define OV13B10_RAW_BYTES      (OV13B10_RAW_STRIDE * OV13B10_RAW_HEIGHT)
+
+#define OV13B10_4K_RAW_WIDTH   4000U
+#define OV13B10_4K_RAW_HEIGHT  2252U
+#define OV13B10_4K_RAW_STRIDE  5008U /* ALIGN(4000 * 10 / 8 = 5000, 16) */
+#define OV13B10_4K_RAW_BYTES   (OV13B10_4K_RAW_STRIDE * OV13B10_4K_RAW_HEIGHT)
+
+#define OV13B10_12M_RAW_WIDTH  4000U
+#define OV13B10_12M_RAW_HEIGHT 3000U
+#define OV13B10_12M_RAW_STRIDE 5008U
+#define OV13B10_12M_RAW_BYTES  (OV13B10_12M_RAW_STRIDE * OV13B10_12M_RAW_HEIGHT)
+
+#define S5K3K1_RAW_WIDTH       3648U
+#define S5K3K1_RAW_HEIGHT      2052U
+#define S5K3K1_RAW_STRIDE      4560U /* ALIGN(3648 * 10 / 8 = 4560, 16) */
+#define S5K3K1_RAW_BYTES       (S5K3K1_RAW_STRIDE * S5K3K1_RAW_HEIGHT)
+
+#define S5K3K1_4X3_RAW_WIDTH   3648U
+#define S5K3K1_4X3_RAW_HEIGHT  2736U
+#define S5K3K1_4X3_RAW_STRIDE  4560U
+#define S5K3K1_4X3_RAW_BYTES   (S5K3K1_4X3_RAW_STRIDE * S5K3K1_4X3_RAW_HEIGHT)
+
+/* Maximum RAW10 buffer size across all 4 sensors and all supported modes (IMX800 4096x3072 = 15 MiB) */
+#define QCOM_CAM_MAX_RAW_BYTES IMX800_4X3_RAW_BYTES
+
+const QcomCamSensorDesc     *qcom_cam_sensor_desc(QcomCamSensorId id);
+const QcomCamSensorModeDesc *qcom_cam_sensor_mode_desc(QcomCamSensorId id, QcomCamModeId mode);
 uint32_t qcom_cam_parse_be_id(const uint8_t *bytes, uint8_t count);
 int      qcom_cam_sensor_validate_id(QcomCamSensorId id, const uint8_t *raw_id, uint8_t len);
 uint32_t qcom_cam_sensor_probe(const QcomCamOps *ops, QcomCamSensorId id, uint32_t *out_id);
@@ -99,9 +157,17 @@ uint32_t qcom_cam_sensor_write_table(const QcomCamOps *ops, const QcomCamSensorD
                                      const QcomCamSensorReg *tbl, uint32_t count, uint32_t *out_ok);
 uint32_t qcom_cam_sensor_start_stream(const QcomCamOps *ops, QcomCamSensorId id,
                                       uint32_t *out_ok, uint32_t *out_first_err);
+uint32_t qcom_cam_sensor_start_stream_mode(const QcomCamOps *ops, QcomCamSensorId id, QcomCamModeId mode,
+                                           uint32_t *out_ok, uint32_t *out_first_err);
 void     qcom_cam_sensor_stop_stream(const QcomCamOps *ops, QcomCamSensorId id);
+uint32_t qcom_cam_sensor_set_vts(const QcomCamOps *ops, QcomCamSensorId id, uint32_t frame_length_lines);
 uint32_t qcom_cam_sensor_set_exposure(const QcomCamOps *ops, QcomCamSensorId id, uint32_t lines);
 uint32_t qcom_cam_sensor_set_gain(const QcomCamOps *ops, QcomCamSensorId id, uint16_t gain_reg);
+
+/* Official Xiaomi 13 com.qti.sensor.fuxi_*.so RealToRegisterGain / inverse conversions (Q8: 256 = 1.0x) */
+uint32_t qcom_cam_sensor_max_gain_q8(QcomCamSensorId id);
+uint16_t qcom_cam_sensor_gain_q8_to_reg(QcomCamSensorId id, uint32_t gain_q8);
+uint32_t qcom_cam_sensor_gain_reg_to_q8(QcomCamSensorId id, uint16_t gain_reg);
 
 const QcomCamSensorReg *qcom_cam_imx800_init_regs(uint32_t *out_count);
 const QcomCamSensorReg *qcom_cam_imx800_mode_regs(uint32_t *out_count);

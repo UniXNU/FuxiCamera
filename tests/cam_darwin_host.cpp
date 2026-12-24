@@ -33,6 +33,51 @@ static int gMapFrees = 0;
 static void (*gIrqHandlers[1024])(void *);
 static void *gIrqCtx[1024];
 static int gIrqAttachedCnt = 0;
+static uint32_t gTorchCalls = 0;
+static uint32_t gTorchLastCh0Ma = 0;
+static uint32_t gTorchLastCh1Ma = 0;
+static uint32_t gFlashOffCalls = 0;
+static uint32_t gStrobeCalls = 0;
+static uint32_t gStrobeLastTotalMa = 0;
+static uint32_t gStrobeLastWarm = 0;
+static uint32_t gStrobeLastMs = 0;
+static uint32_t gStrobeEndCalls = 0;
+
+extern "C" bool qcom_pmic_flash_available(void) { return true; }
+extern "C" int  qcom_pmic_flash_set_torch(uint32_t level_milli) {
+    gTorchCalls++;
+    gTorchLastCh0Ma = level_milli;
+    return 0;
+}
+extern "C" int  qcom_pmic_flash_set_torch_ma(uint32_t ch0_ma, uint32_t ch1_ma) {
+    gTorchCalls++;
+    gTorchLastCh0Ma = ch0_ma;
+    gTorchLastCh1Ma = ch1_ma;
+    return 0;
+}
+extern "C" int  qcom_pmic_flash_strobe(uint32_t per_chan_ma, uint32_t duration_ms) {
+    gStrobeCalls++;
+    gStrobeLastTotalMa = per_chan_ma * 2u;
+    gStrobeLastMs = duration_ms;
+    return 0;
+}
+extern "C" int  qcom_pmic_flash_strobe_cct(uint32_t total_ma, uint32_t warm_permille, uint32_t duration_ms) {
+    gStrobeCalls++;
+    gStrobeLastTotalMa = total_ma;
+    gStrobeLastWarm = warm_permille;
+    gStrobeLastMs = duration_ms;
+    return 0;
+}
+extern "C" int  qcom_pmic_flash_strobe_end(bool) {
+    gStrobeEndCalls++;
+    return 0;
+}
+extern "C" int  qcom_pmic_flash_off(void) {
+    gFlashOffCalls++;
+    gTorchLastCh0Ma = 0u;
+    gTorchLastCh1Ma = 0u;
+    return 0;
+}
 
 struct FakeRegion {
     uint64_t pa;
@@ -314,16 +359,59 @@ int main()
 
     assert(qcom_camera_set_exposure(0u, 1024u) == 0);
     assert(qcom_camera_set_gain(0u, 0x0080u) == 0);
+    assert(qcom_camera_set_gain_q8(0u, 4u * 256u) == 0);
+    assert(qcom_camera_set_antibanding(0u, QCOM_CAM_ANTIBAND_60HZ) == 0);
+    assert(qcom_camera_set_antibanding(0u, QCOM_CAM_ANTIBAND_50HZ) == 0);
+    assert(qcom_camera_set_wb_temp(0u, 4200u) == 0);
+    assert(qcom_camera_set_wb_auto(0u, 1) == 0);
+    assert(qcom_camera_set_ae_auto(0u, 1) == 0);
+    assert(qcom_camera_set_brightness(0u, 8) == 0);
+    assert(qcom_camera_set_brightness(0u, 0) == 0);
+    assert(qcom_camera_set_color_space(0u, 0, 0) == 0);
+
+    /* BGRA32 & NV12 grab + Manual Focus DAC + Flash strobe sync */
+    uint8_t bgra[64u * 48u * 4u]{};
+    assert(qcom_camera_copy_bgra(0u, bgra, 64u, 48u) == 0);
+    assert(bgra[3] == 0xFFu);
+    assert(qcom_camera_set_focus_dac(0u, 480u) == 0);
+    assert(qcom_camera_get_focus_dac(0u) == 480u);
+    assert(qcom_camera_set_focus_auto(0u, 1) == 0);
+
+    /* QcomPmicFlash weak hook sync: torch (90 mA/ch) + still capture pre-flash & CCT strobe (400 mA/ch, 200 ms) */
+    assert(qcom_camera_flash_available() == 1);
+    assert(qcom_camera_set_flash_mode(0u, QCOM_CAM_FLASH_TORCH) == 0);
+    assert(gTorchLastCh0Ma == 90u && gTorchLastCh1Ma == 90u);
+    assert(qcom_camera_set_flash_mode(0u, QCOM_CAM_FLASH_AUTO) == 0);
+    assert(gTorchLastCh0Ma == 0u && gFlashOffCalls >= 1u);
+    assert(qcom_camera_capture_still_yuy2(0u, yuy2, 64u, 48u, 1, 20u) == 0);
+    assert(gStrobeCalls == 1u && gStrobeLastTotalMa == 800u && gStrobeLastMs == 200u);
+    assert(gStrobeLastWarm >= 200u && gStrobeLastWarm <= 800u && gStrobeEndCalls == 1u);
+
+    /* Mode switching rejected while streaming, succeeds once stopped */
+    assert(qcom_camera_set_mode(0u, QCOM_CAM_MODE_STILL_4_3_30) == -3);
     qcom_camera_stop(0u);
+    assert(qcom_camera_set_mode(0u, QCOM_CAM_MODE_STILL_4_3_30) == 0);
+    assert(qcom_camera_get_mode(0u) == QCOM_CAM_MODE_STILL_4_3_30);
+    assert(qcom_camera_start(0u) == 0);
+    qcom_camera_stop(0u);
+    assert(qcom_camera_set_mode(0u, QCOM_CAM_MODE_VIDEO_16_9_60) == 0);
+    assert(qcom_camera_start(0u) == 0);
+    qcom_camera_stop(0u);
+    assert(qcom_camera_set_mode(0u, QCOM_CAM_MODE_VIDEO_16_9_30) == 0);
 
     /* Switch Rear stream to Ultrawide OV13B10, then Telephoto S5K3K1 */
     assert(qcom_camera_select_rear(QCOM_CAM_REAR_ULTRA) == 0);
+    assert(qcom_camera_get_rear_sensor() == QCOM_CAM_REAR_ULTRA);
     assert(qcom_camera_start(0u) == 0);
     qcom_camera_stop(0u);
 
     assert(qcom_camera_select_rear(QCOM_CAM_REAR_TELE) == 0);
+    assert(qcom_camera_get_rear_sensor() == QCOM_CAM_REAR_TELE);
     assert(qcom_camera_start(0u) == 0);
     qcom_camera_stop(0u);
+
+    QcomCamEepromCal ecal{};
+    assert(qcom_camera_get_eeprom(QCOM_CAM_REAR_MAIN, &ecal) == 0);
 
     /* Start Front OV32C (idx=1) */
     assert(qcom_camera_start(1u) == 0);

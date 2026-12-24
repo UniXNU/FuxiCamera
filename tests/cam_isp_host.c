@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "QcomCamIsp.h"
+#include "QcomCamFocus.h"
 
 static void fill_solid_bayer(uint8_t *raw, uint32_t w, uint32_t h, uint32_t stride,
                              QcomCamBayerFmt fmt, uint16_t r10, uint16_t g10, uint16_t b10)
@@ -130,6 +131,130 @@ int main(void)
     assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs, QCOM_CAM_BAYER_BGGR, yuy2, dw, dh) == 0);
     assert(yuy2[1] > yuy2[3]);
 
+    /* 9. Official Chromatix color science checks across all 4 Xiaomi 13 sensors */
+    for (uint32_t sid = 0U; sid < QCOM_CAM_SENSOR_COUNT; sid++) {
+        const QcomCamSensorId s = (QcomCamSensorId)sid;
+        /* Per-sensor 10-bit black level */
+        const uint16_t bl = qcom_cam_isp_black_level10(s);
+        assert(bl == 64U || bl == 65U);
+
+        /* Per-sensor 257-knot Chromatix gamma15_ipe_v2 monotonicity & endpoints */
+        const uint8_t *glut = qcom_cam_isp_sensor_gamma_lut(s);
+        assert(glut[0] == 0U && glut[256] == 255U);
+        for (uint32_t i = 1U; i < 257U; i++) assert(glut[i] >= glut[i - 1U]);
+
+        /* Per-sensor cc14_ipe_v2 3x3 CCM exact row-sum == 1024 across full CCT sweep */
+        const uint32_t ccts[] = { 1900U, 2500U, 3000U, 3500U, 4000U, 4500U, 5000U, 5800U, 6500U, 8000U };
+        for (size_t c = 0U; c < sizeof(ccts) / sizeof(ccts[0]); c++) {
+            int16_t m[9];
+            qcom_cam_isp_interp_ccm(s, ccts[c], m);
+            for (int r = 0; r < 3; r++) {
+                const int sum = (int)m[r * 3 + 0] + (int)m[r * 3 + 1] + (int)m[r * 3 + 2];
+                assert(sum == 1024);
+            }
+            /* Diagonal elements must be strictly positive (color-preserving matrix) */
+            assert(m[0] > 900 && m[4] > 900 && m[8] > 1200);
+        }
+
+        /* refPtV1 CCT estimation separates warm tungsten (high R/G, low B/G) from cool shade (low R/G, high B/G) */
+        const uint32_t cct_cool = qcom_cam_isp_estimate_cct(s, 230U, 1050U);
+        const uint32_t cct_warm = qcom_cam_isp_estimate_cct(s, 1100U, 320U);
+        assert(cct_cool >= 6500U && cct_warm <= 2850U && cct_cool > cct_warm);
+
+        /* Golden D50 reference from refPtV1[3] is valid and non-zero */
+        uint16_t grg = 0U, gbg = 0U;
+        qcom_cam_isp_golden_d50(s, &grg, &gbg);
+        assert(grg >= 400U && grg <= 700U && gbg >= 500U && gbg <= 750U);
+
+        /* Unit-vector check through D50 CCM: pure R/G/B inputs keep dominant channel strictly maximal */
+        int16_t m50[9];
+        qcom_cam_isp_interp_ccm(s, 5000U, m50);
+        assert(m50[0] > m50[3] && m50[0] > m50[6]);
+        assert(m50[4] > m50[1] && m50[4] > m50[7]);
+        assert(m50[8] > m50[2] && m50[8] > m50[5]);
+    }
+
+    /* 10. Full Chromatix ISP pipeline: BT.709, full-range, manual WB, BGRA32, and EEPROM ratio */
+    QcomCamIspConfig cfg;
+    qcom_cam_isp_default_config(&cfg, QCOM_CAM_REAR_MAIN);
+    QcomCamIspMetrics met;
+    fill_solid_bayer(raw, rw, rh, rs, cfg.bayer_fmt, 400U, 400U, 400U);
+
+    /* EEPROM module-to-golden AWB calibration shifts channel gains proportionally */
+    QcomCamIspMetrics met_uncal, met_cal;
+    assert(qcom_cam_isp_process_raw10_to_nv12(raw, rw, rh, rs, &cfg, nv12, dw, dh, &met_uncal) == 0);
+    qcom_cam_isp_golden_d50(QCOM_CAM_REAR_MAIN, &cfg.golden_rg_q10, &cfg.golden_bg_q10);
+    cfg.eeprom_rg_q10 = (uint16_t)(cfg.golden_rg_q10 - 50U); /* Module 10% low in R -> boost R gain */
+    cfg.eeprom_bg_q10 = (uint16_t)(cfg.golden_bg_q10 + 50U); /* Module ~9% high in B -> reduce B gain */
+    assert(qcom_cam_isp_process_raw10_to_nv12(raw, rw, rh, rs, &cfg, nv12, dw, dh, &met_cal) == 0);
+    assert(met_cal.gain_r_q8 > met_uncal.gain_r_q8);
+    assert(met_cal.gain_b_q8 < met_uncal.gain_b_q8);
+    cfg.eeprom_rg_q10 = cfg.eeprom_bg_q10 = cfg.golden_rg_q10 = cfg.golden_bg_q10 = 0U;
+
+    /* Neutral gray stays neutral through Chromatix CCM + gamma in BT.709 full-range NV12 */
+    cfg.use_bt709  = 1U;
+    cfg.full_range = 1U;
+    assert(qcom_cam_isp_process_raw10_to_nv12(raw, rw, rh, rs, &cfg, nv12, dw, dh, &met) == 0);
+    assert(nv12[dw * dh] >= 127U && nv12[dw * dh] <= 129U);
+    assert(nv12[dw * dh + 1U] >= 127U && nv12[dw * dh + 1U] <= 129U);
+
+    /* BGRA32 output: neutral gray -> B == G == R and alpha == 0xFF */
+    assert(qcom_cam_bgra_bytes(dw, dh) == (size_t)dw * dh * 4U);
+    uint8_t *bgra = (uint8_t *)calloc(1U, qcom_cam_bgra_bytes(dw, dh));
+    assert(bgra != NULL);
+    assert(qcom_cam_isp_process_raw10_to_bgra(raw, rw, rh, rs, &cfg, bgra, dw, dh, &met) == 0);
+    assert(bgra[3] == 0xFFU);
+    assert(bgra[0] == bgra[1] && bgra[1] == bgra[2] && bgra[0] > 80U);
+
+    /* Manual WB: warm 2850K boosts B gain relative to cool 6500K */
+    cfg.wb_auto = 0U;
+    cfg.wb_temp_k = 2850U;
+    QcomCamIspMetrics met_warm, met_cool;
+    assert(qcom_cam_isp_process_raw10_to_yuy2(raw, rw, rh, rs, &cfg, yuy2, dw, dh, &met_warm) == 0);
+    cfg.wb_temp_k = 6500U;
+    assert(qcom_cam_isp_process_raw10_to_yuy2(raw, rw, rh, rs, &cfg, yuy2, dw, dh, &met_cool) == 0);
+    assert(met_warm.est_cct_k == 2850U && met_cool.est_cct_k == 6500U);
+    assert(met_warm.gain_b_q8 > met_cool.gain_b_q8);
+    assert(met_cool.gain_r_q8 > met_warm.gain_r_q8);
+
+    /* Brightness offset shifts Y cleanly */
+    cfg.wb_auto = 1U;
+    cfg.brightness_offset = 0;
+    assert(qcom_cam_isp_process_raw10_to_yuy2(raw, rw, rh, rs, &cfg, yuy2, dw, dh, NULL) == 0);
+    const uint8_t y_base = yuy2[0];
+    cfg.brightness_offset = 20;
+    assert(qcom_cam_isp_process_raw10_to_yuy2(raw, rw, rh, rs, &cfg, yuy2, dw, dh, NULL) == 0);
+    assert(yuy2[0] >= y_base + 18U);
+    cfg.brightness_offset = 0;
+
+    /* 11. Bilinear 17x13 LSC lifts corner pixels while preserving center pixel identically */
+    QcomCamLscTable lsc;
+    memset(&lsc, 0, sizeof(lsc));
+    lsc.valid = 1U;
+    for (uint32_t r = 0U; r < FUXI_EEPROM_LSC_H; r++) {
+        for (uint32_t c = 0U; c < FUXI_EEPROM_LSC_W; c++) {
+            const uint32_t idx = r * FUXI_EEPROM_LSC_W + c;
+            const int32_t dr = (int32_t)r - 6;
+            const int32_t dc = (int32_t)c - 8;
+            const uint16_t g = (uint16_t)(1024 + (dr * dr + dc * dc) * 10);
+            for (uint32_t ch = 0U; ch < 4U; ch++) lsc.gain_q10[ch][idx] = g;
+        }
+    }
+    fill_solid_bayer(raw, rw, rh, rs, cfg.bayer_fmt, 260U, 260U, 260U);
+    cfg.ae_auto = 0U;
+    cfg.digital_gain_q8 = 256U;
+    cfg.lsc = NULL;
+    assert(qcom_cam_isp_process_raw10_to_nv12(raw, rw, rh, rs, &cfg, nv12, dw, dh, NULL) == 0);
+    const uint8_t y_corner_nolsc = nv12[0];
+    const uint8_t y_center_nolsc = nv12[(dh / 2U) * dw + (dw / 2U)];
+    cfg.lsc = &lsc;
+    assert(qcom_cam_isp_process_raw10_to_nv12(raw, rw, rh, rs, &cfg, nv12, dw, dh, NULL) == 0);
+    const uint8_t y_corner_lsc = nv12[0];
+    const uint8_t y_center_lsc = nv12[(dh / 2U) * dw + (dw / 2U)];
+    assert(y_corner_lsc > y_corner_nolsc + 15U);
+    assert(y_center_lsc >= y_center_nolsc && y_center_lsc <= y_center_nolsc + 2U);
+
+    free(bgra);
     free(yuy2);
     free(raw);
     free(nv12);

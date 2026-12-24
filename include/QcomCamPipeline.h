@@ -10,6 +10,7 @@
 #include "QcomCamCsid.h"
 #include "QcomCamVfe.h"
 #include "QcomCamSensor.h"
+#include "QcomCamFocus.h"
 #include "QcomCamIsp.h"
 
 #ifdef __cplusplus
@@ -20,6 +21,7 @@ extern "C" {
 
 typedef struct QcomCamStreamState {
     QcomCamSensorId  sensor_id;
+    QcomCamModeId    mode_id;
     uint8_t         *dma_va[2];
     uint64_t         dma_pa[2];
     uint32_t         dma_bytes;
@@ -38,7 +40,11 @@ typedef struct QcomCamStreamState {
     uint32_t         sensor_wr_err;
     uint32_t         probed;
     uint32_t         chip_id;
-    uint32_t         probe_err;
+    uint32_t          probe_err;
+    QcomCamAfState    af;
+    QcomCamAeState    ae;
+    QcomCamIspConfig  isp_cfg;
+    QcomCamIspMetrics last_metrics;
 } QcomCamStreamState;
 
 typedef struct QcomCamPipeline {
@@ -58,12 +64,16 @@ typedef struct QcomCamPipeline {
     uint32_t            tele_chip_id;
     uint32_t            tele_err;
     uint32_t            shared_dma_owner;
+    QcomCamEepromCal    eeprom[QCOM_CAM_SENSOR_COUNT];
+    QcomCamLscTable     lsc[QCOM_CAM_SENSOR_COUNT];
+    QcomCamOisInfo      ois[QCOM_CAM_SENSOR_COUNT];
     QcomCamStreamState  streams[QCOM_CAM_ACTIVE_STREAMS];
 } QcomCamPipeline;
 
 void qcom_cam_pipeline_init(QcomCamPipeline *p, const QcomCamOps *ops);
 int  qcom_cam_pipeline_bringup(QcomCamPipeline *p, const uint8_t *cmd_db, uint32_t db_sz, uint32_t tcs_idx);
 int  qcom_cam_pipeline_select_rear(QcomCamPipeline *p, QcomCamSensorId sensor_id);
+int  qcom_cam_pipeline_set_mode(QcomCamPipeline *p, uint32_t idx, QcomCamModeId mode);
 int  qcom_cam_pipeline_attach_dma(QcomCamPipeline *p, uint32_t idx,
                                   uint8_t *va0, uint64_t pa0,
                                   uint8_t *va1, uint64_t pa1,
@@ -73,10 +83,34 @@ void qcom_cam_pipeline_stop(QcomCamPipeline *p, uint32_t idx);
 void qcom_cam_pipeline_idle(QcomCamPipeline *p);
 void qcom_cam_pipeline_wake(QcomCamPipeline *p);
 int  qcom_cam_pipeline_isr(QcomCamPipeline *p, uint32_t idx, int *out_frame_ready);
+
+/* Focus, AE/Anti-banding, OIS, and ISP control helpers */
+int  qcom_cam_pipeline_set_focus_auto(QcomCamPipeline *p, uint32_t idx, int auto_enable);
+int  qcom_cam_pipeline_set_focus_dac(QcomCamPipeline *p, uint32_t idx, uint16_t dac);
+int  qcom_cam_pipeline_trigger_af(QcomCamPipeline *p, uint32_t idx);
+int  qcom_cam_pipeline_step_af(QcomCamPipeline *p, uint32_t idx);
+int  qcom_cam_pipeline_set_ae_auto(QcomCamPipeline *p, uint32_t idx, int auto_enable);
+int  qcom_cam_pipeline_set_antibanding(QcomCamPipeline *p, uint32_t idx, QcomCamAntibandingMode mode);
+int  qcom_cam_pipeline_step_ae(QcomCamPipeline *p, uint32_t idx, uint32_t avg_luma10);
+int  qcom_cam_pipeline_set_ois_mode(QcomCamPipeline *p, uint32_t idx, QcomCamOisMode mode);
+QcomCamIspConfig *qcom_cam_pipeline_isp_config(QcomCamPipeline *p, uint32_t idx);
+
+/* Frame debayer + Chromatix ISP output helpers */
+int  qcom_cam_pipeline_copy_nv12_metrics(QcomCamPipeline *p, uint32_t idx,
+                                         uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h,
+                                         QcomCamIspMetrics *out_metrics);
+int  qcom_cam_pipeline_copy_yuy2_metrics(QcomCamPipeline *p, uint32_t idx,
+                                         uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h,
+                                         QcomCamIspMetrics *out_metrics);
+int  qcom_cam_pipeline_copy_bgra_metrics(QcomCamPipeline *p, uint32_t idx,
+                                         uint8_t *bgra_dst, uint32_t dst_w, uint32_t dst_h,
+                                         QcomCamIspMetrics *out_metrics);
 int  qcom_cam_pipeline_copy_nv12(const QcomCamPipeline *p, uint32_t idx,
                                  uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h);
 int  qcom_cam_pipeline_copy_yuy2(const QcomCamPipeline *p, uint32_t idx,
                                  uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h);
+int  qcom_cam_pipeline_copy_bgra(const QcomCamPipeline *p, uint32_t idx,
+                                 uint8_t *bgra_dst, uint32_t dst_w, uint32_t dst_h);
 
 #ifdef __cplusplus
 }
