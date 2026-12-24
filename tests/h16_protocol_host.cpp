@@ -98,6 +98,7 @@ static void putLe16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2U); }
 static void putLe32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4U); }
 static uint16_t getLe16(const uint8_t *p) { uint16_t v = 0U; memcpy(&v, p, 2U); return v; }
 static uint32_t getLe32(const uint8_t *p) { uint32_t v = 0U; memcpy(&v, p, 4U); return v; }
+static uint64_t getLe64(const uint8_t *p) { uint64_t v = 0ULL; memcpy(&v, p, 8U); return v; }
 
 static void initHwMocks()
 {
@@ -486,15 +487,130 @@ int main()
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_SYS_INFO_GET, 0U, cmd, 28U) == FUXI_H16_RC_SUCCESS);
     assert(getLe32(cmd + 12U) == 6U);
 
-    /* 2. Authentic V57AP discovery: 0x010d, 0x061d, 0x0632, 0x0121, 0x0122 */
+    /* 2. Authentic V57AP discovery: 0x010d (16/13/18 cfgs + SensorDimensions + optics), 0x0106 (47 cfgs),
+     *    0x0814, 0x0d02, 0x200b, 0x7005 (0x70 B), 0x7002 (0x1118 B), 0x0107 (47-cfg routing), 0x061d, 0x0632 */
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_INFO_GET, 0U, cmd, 400U) == FUXI_H16_RC_SUCCESS);
     assert(getLe16(cmd + 0x20U) == 0x0904U);
+    assert(getLe32(cmd + 0x60U) == 16U);
+    assert(getLe16(cmd + 0x132U) == 4224U && getLe16(cmd + 0x134U) == 3024U);
+    assert(getLe32(cmd + 0x168U) == FUXI_H16_F32_1_8 && getLe32(cmd + 0x16CU) == FUXI_H16_F32_1_0 &&
+           getLe32(cmd + 0x170U) == FUXI_H16_F32_6_765 && getLe32(cmd + 0x174U) == 0U);
+
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_INFO_GET, 1U, cmd, 400U) == FUXI_H16_RC_SUCCESS);
     assert(getLe32(cmd + 0x60U) == 0U); /* ch1 absent on plat=0x63 */
+
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_INFO_GET, 2U, cmd, 400U) == FUXI_H16_RC_SUCCESS);
     assert(getLe16(cmd + 0x20U) == 0x0914U);
+    assert(getLe32(cmd + 0x60U) == 13U);
+    assert(getLe16(cmd + 0x132U) == 4896U && getLe16(cmd + 0x134U) == 4896U);
+    assert(getLe32(cmd + 0x168U) == FUXI_H16_F32_2_0 && getLe32(cmd + 0x16CU) == FUXI_H16_F32_1_0 &&
+           getLe32(cmd + 0x170U) == FUXI_H16_F32_2_69 && getLe32(cmd + 0x174U) == 0U);
+
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_INFO_GET, 4U, cmd, 400U) == FUXI_H16_RC_SUCCESS);
     assert(getLe16(cmd + 0x20U) == 0x0972U);
+    assert(getLe32(cmd + 0x60U) == 18U);
+    assert(getLe16(cmd + 0x132U) == 4224U && getLe16(cmd + 0x134U) == 3024U);
+    assert(getLe32(cmd + 0x168U) == FUXI_H16_F32_2_2 && getLe32(cmd + 0x16CU) == FUXI_H16_F32_1_0 &&
+           getLe32(cmd + 0x170U) == FUXI_H16_F32_2_22 && getLe32(cmd + 0x174U) == 0U);
+
+    /* Query all 47 virtual V57 SensorConfigs (0x0106) and route every config via 0x0107 (SET_SENSOR_CONFIG) */
+    const uint32_t v57Chs[3]     = { FUXI_H16_CH_REAR_WIDE, FUXI_H16_CH_REAR_ULTRAWIDE, FUXI_H16_CH_FRONT };
+    const uint32_t v57Counts[3]  = { 16U, 18U, 13U };
+    const uint32_t v57Streams[3] = { 0U, 2U, 1U };
+    uint32_t totalV57Cfgs = 0U;
+    for (size_t ci = 0U; ci < 3U; ++ci) {
+        const uint32_t ch   = v57Chs[ci];
+        const uint32_t ncfg = v57Counts[ci];
+        const uint32_t st   = v57Streams[ci];
+        for (uint32_t cfg = 0U; cfg < ncfg; ++cfg) {
+            memset(cmd, 0xAA, 288U);
+            putLe32(cmd + 12U, cfg);
+            assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_SENSOR_CONFIG_GET, ch, cmd, 288U) == FUXI_H16_RC_SUCCESS);
+            assert(getLe32(cmd + 0x10U + 0x10U) == (1U << 8));              /* VideoMinFrameRate Q24.8 */
+            assert(getLe32(cmd + 0x10U + 0x48U) == FUXI_H16_RAW_BIT_DEPTH_10);
+            assert(getLe32(cmd + 0x10U + 0x6CU) == FUXI_H16_ISO_BASE_DEFAULT);
+            const uint8_t expQuadra = ((ch == FUXI_H16_CH_REAR_WIDE || ch == FUXI_H16_CH_REAR_ULTRAWIDE) && cfg == 2U) ? 2U : 0U;
+            assert(cmd[0x10U + 0xA4U] == expQuadra);
+
+            QcomCamModeId expMode = QCOM_CAM_MODE_COUNT;
+            assert(fuxi_h16_config_to_mode(ch, cfg, &expMode) == 1);
+            putLe32(cmd + 12U, cfg);
+            assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_SET_CONFIG, ch, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+            assert(ctrl->ch[ch].selected_cfg == cfg);
+            assert(ctrl->ch[ch].base_mode == expMode && ctrl->ch[ch].active_mode == expMode);
+            assert(qcom_camera_get_mode(st) == expMode);
+            totalV57Cfgs++;
+        }
+        /* Out-of-range cfgIdx MUST return UNSUPPORTED */
+        putLe32(cmd + 12U, ncfg);
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_SENSOR_CONFIG_GET, ch, cmd, 288U) == FUXI_H16_RC_UNSUPPORTED);
+    }
+    assert(totalV57Cfgs == 47U);
+    /* Restore 30fps default preview modes on ch0/ch4/ch2 before multi-cam & zoom tests */
+    putLe32(cmd + 12U, 11U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_SET_CONFIG, FUXI_H16_CH_REAR_WIDE, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->ch[FUXI_H16_CH_REAR_WIDE].base_mode == QCOM_CAM_MODE_VIDEO_16_9_30);
+    putLe32(cmd + 12U, 15U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_SET_CONFIG, FUXI_H16_CH_REAR_ULTRAWIDE, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    putLe32(cmd + 12U, 11U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_SET_CONFIG, FUXI_H16_CH_FRONT, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+
+    /* Boot/stream-create CISP opcodes: 0x0814, 0x0d02, 0x200b */
+    for (uint32_t ch : v57Chs) {
+        memset(cmd, 0x00, 32U);
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_SCALE_0814, ch, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+        assert(getLe16(cmd + 0x0CU) == 0x0400U);
+
+        memset(cmd, 0x00, 32U);
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_BUFFER_LIMIT_0D02, ch, cmd, 28U) == FUXI_H16_RC_SUCCESS);
+        assert(getLe32(cmd + 0x10U) == 10U);
+
+        memset(cmd, 0xFF, 16U);
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_AMBIENT_VIEWING_LEVEL_GET, ch, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+        assert(getLe32(cmd + 0x0CU) == 0U);
+    }
+
+    /* CISP 0x7005 (GetCameraViewMatrix, 0x70 = 112 B, row-major 3x4 f64 identity) */
+    for (uint32_t targetCh : v57Chs) {
+        memset(cmd, 0xAA, 0x70U);
+        putLe32(cmd + 0x0CU, targetCh);
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CAMERA_VIEW_MATRIX_GET, 0xFFFFFFFFU, cmd, 0x70U) == FUXI_H16_RC_SUCCESS);
+        assert(getLe32(cmd + 0x08U) == 0xFFFFFFFFU && getLe32(cmd + 0x0CU) == targetCh);
+        for (uint32_t idx = 0U; idx < 12U; ++idx) {
+            const uint64_t val = getLe64(cmd + 0x10U + idx * 8U);
+            const uint64_t exp = (idx == 0U || idx == 5U || idx == 10U) ? FUXI_H16_F64_ONE : 0ULL;
+            assert(val == exp);
+        }
+    }
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CAMERA_VIEW_MATRIX_GET, 0xFFFFFFFFU, cmd, 0x6FU) == FUXI_H16_RC_BAD_ARGUMENT);
+
+    /* CISP 0x7002 (GetGeometricDistortionCalibration, FULL 0x1118 = 4,376 B payload!) */
+    auto *gdcBuf = static_cast<uint8_t *>(malloc(0x1118U));
+    assert(gdcBuf != nullptr);
+    const uint32_t gdcReqW0[3] = { 0xBEEF0000U | FUXI_H16_CH_REAR_WIDE, FUXI_H16_CH_REAR_ULTRAWIDE, FUXI_H16_CH_FRONT };
+    for (size_t gi = 0U; gi < 3U; ++gi) {
+        memset(gdcBuf, 0xCC, 0x1118U);
+        putLe32(gdcBuf + 0x0CU, (gi == 1U) ? 1U : 0U); /* fov_mode */
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_GDC_CALIBRATION_GET, gdcReqW0[gi], gdcBuf, 0x1118U) == FUXI_H16_RC_SUCCESS);
+        const bool isFront = (gi == 2U);
+        assert(getLe32(gdcBuf + 0x10U) == FUXI_H16_GDC_VERSION_TAG);
+        assert(getLe64(gdcBuf + 0x1CU) == (isFront ? FUXI_H16_GDC_VALID_RAD_FRONT_F64 : FUXI_H16_GDC_VALID_RAD_REAR_F64));
+        for (size_t off = 0x44U; off < 0x144U; ++off) {
+            assert(gdcBuf[off] == 0U); /* Zero radial distortion polynomials */
+        }
+        assert(getLe32(gdcBuf + 0x890U) == (isFront ? FUXI_H16_GDC_CXY_FRONT_F32 : FUXI_H16_GDC_CX_REAR_F32));
+        assert(getLe32(gdcBuf + 0x894U) == (isFront ? FUXI_H16_GDC_CXY_FRONT_F32 : FUXI_H16_GDC_CY_REAR_F32));
+        for (uint32_t idx = 0U; idx < 12U; ++idx) {
+            const uint64_t val = getLe64(gdcBuf + 0x8B8U + idx * 8U);
+            const uint64_t exp = (idx == 0U || idx == 5U || idx == 10U) ? FUXI_H16_F64_ONE : 0ULL;
+            assert(val == exp);
+        }
+        for (size_t off = 0x918U; off < 0x1118U; ++off) {
+            assert(gdcBuf[off] == 0U); /* Full 4,376 B tail cleanly zeroed */
+        }
+    }
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_GDC_CALIBRATION_GET, 0U, gdcBuf, 0x917U) == FUXI_H16_RC_BAD_ARGUMENT);
+    free(gdcBuf);
 
     memset(cmd, 0, sizeof(cmd));
     assert(sendCmd(ctrl, 3U, epoch, FUXI_CISP_CMD_PEARL_AUTH_061D, 3U, cmd, 104U) == FUXI_H16_RC_SUCCESS);
