@@ -719,7 +719,8 @@ typedef struct FuxiH16Controller {
     uint16_t         multicam_union_mask;
     uint16_t         multicam_num_groups;
     uint16_t         multicam_group_masks[3];
-    uint16_t         pad_mc;
+    uint8_t          last_cmd_unhandled; /* 1 if last send_command hit default: */
+    uint8_t          last_cmd_ch;        /* diag_ch (0..5 or 0xFF) for last send_command */
     uint32_t         face_extrinsics[3];
     uint8_t          work_proc_desc[24]; /* SEL 40 stored descriptor */
     uint32_t         stream_owner_ch[QCOM_CAM_ACTIVE_STREAMS]; /* 0xFF = free */

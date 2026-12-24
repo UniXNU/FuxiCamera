@@ -199,6 +199,7 @@ struct CameraBridge {
 };
 
 CameraBridge gCam;
+uint32_t gTorchLevel = 0u;
 
 inline size_t align4k(size_t n)
 {
@@ -1139,6 +1140,7 @@ void flashSetTorchOn(uint32_t ch_ma)
 
 void flashSetOff()
 {
+    __atomic_store_n(&gTorchLevel, 0u, __ATOMIC_RELEASE);
     if (!flashHookAvailable()) return;
     if (&qcom_pmic_flash_off != nullptr) {
         (void)qcom_pmic_flash_off();
@@ -2078,8 +2080,14 @@ extern "C" int qcom_camera_set_flash_mode(uint32_t idx, QcomCamFlashMode mode)
     gCam.flashMode[idx] = mode;
     if (idx != 1u) {
         if (mode == QCOM_CAM_FLASH_TORCH) {
+            if (__atomic_load_n(&gTorchLevel, __ATOMIC_ACQUIRE) == 0u) {
+                __atomic_store_n(&gTorchLevel, 500u, __ATOMIC_RELEASE);
+            }
             flashSetTorchOn(kTorchMaPerChan);
-        } else {
+        } else if (mode == QCOM_CAM_FLASH_OFF) {
+            flashSetOff();
+        } else if (__atomic_load_n(&gTorchLevel, __ATOMIC_ACQUIRE) == 0u) {
+            /* Do not kill an active torch on AUTO/ON; mode is recorded for still capture. */
             flashSetOff();
         }
     }
@@ -2096,19 +2104,21 @@ extern "C" int qcom_camera_set_torch_cct(uint32_t level_milli, uint32_t warm_per
     }
     if (level_milli > 1000u) level_milli = 1000u;
     if (warm_permille > 1000u) warm_permille = 1000u;
+    int rc = -2;
     if (&qcom_pmic_flash_set_torch_cct != nullptr) {
-        return qcom_pmic_flash_set_torch_cct(level_milli, warm_permille);
-    }
-    if (&qcom_pmic_flash_set_torch_ma != nullptr) {
+        rc = qcom_pmic_flash_set_torch_cct(level_milli, warm_permille);
+    } else if (&qcom_pmic_flash_set_torch_ma != nullptr) {
         const uint32_t total_ma = (level_milli * (kTorchMaPerChan * 2u) + 500u) / 1000u;
         const uint32_t ch0_ma   = (total_ma * warm_permille + 500u) / 1000u;
         const uint32_t ch1_ma   = (total_ma > ch0_ma) ? (total_ma - ch0_ma) : 0u;
-        return qcom_pmic_flash_set_torch_ma(ch0_ma, ch1_ma);
+        rc = qcom_pmic_flash_set_torch_ma(ch0_ma, ch1_ma);
+    } else if (&qcom_pmic_flash_set_torch != nullptr) {
+        rc = qcom_pmic_flash_set_torch(level_milli);
     }
-    if (&qcom_pmic_flash_set_torch != nullptr) {
-        return qcom_pmic_flash_set_torch(level_milli);
+    if (rc == 0) {
+        __atomic_store_n(&gTorchLevel, level_milli, __ATOMIC_RELEASE);
     }
-    return -2;
+    return rc;
 }
 
 extern "C" void qcom_camera_get_hw_telemetry(QcomCamHwTelemetry *out)
