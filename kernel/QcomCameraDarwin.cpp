@@ -868,6 +868,35 @@ extern "C" int qcom_camera_set_ois_mode(uint32_t idx, QcomCamOisMode mode)
     return rc;
 }
 
+extern "C" int qcom_camera_set_ois_gyro_role(uint32_t idx, int is_master)
+{
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    IOLockLock(gCam.lock);
+    const int rc = qcom_cam_pipeline_set_ois_gyro_role(&gCam.pipe, idx, is_master);
+    IOLockUnlock(gCam.lock);
+    return rc;
+}
+
+extern "C" int qcom_camera_get_ois_info(QcomCamSensorId id, QcomCamOisInfo *out)
+{
+    if (!gCam.initialized || !out || static_cast<unsigned>(id) >= static_cast<unsigned>(QCOM_CAM_SENSOR_COUNT)) {
+        return -1;
+    }
+    IOLockLock(gCam.lock);
+    *out = gCam.pipe.ois[id];
+    IOLockUnlock(gCam.lock);
+    return 0;
+}
+
+extern "C" int qcom_camera_read_ois_hall(uint32_t idx, uint64_t qtime_ns, QcomCamOisHallBatch *out_samples)
+{
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !out_samples) return -1;
+    IOLockLock(gCam.lock);
+    const int rc = qcom_cam_pipeline_read_ois_hall(&gCam.pipe, idx, qtime_ns, out_samples);
+    IOLockUnlock(gCam.lock);
+    return rc;
+}
+
 extern "C" int qcom_camera_get_eeprom(QcomCamSensorId id, QcomCamEepromCal *out)
 {
     if (!gCam.initialized || !out || static_cast<unsigned>(id) >= static_cast<unsigned>(QCOM_CAM_SENSOR_COUNT)) {

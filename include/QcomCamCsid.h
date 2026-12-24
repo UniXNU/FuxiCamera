@@ -59,6 +59,7 @@ extern "C" {
 #define CSID780_RDI_CTRL_START        (1U << 0)
 
 #define CSID780_DECODE_PAYLOAD_ONLY   0xFU
+#define CSID780_DT_RAW8               0x2AU
 #define CSID780_DT_RAW10              0x2BU
 #define CSID780_PHY_SEL_BASE_IDX      1U
 

@@ -137,14 +137,15 @@ uint32_t qcom_cam_cci_write(const QcomCamOps *ops, uint32_t region, uint32_t mas
     return cci_run_queue(ops, region, master, 0U);
 }
 
-uint32_t qcom_cam_cci_read(const QcomCamOps *ops, uint32_t region, uint32_t master,
-                           uint8_t addr7, uint8_t *out, uint32_t len)
+static uint32_t cci_read_common(const QcomCamOps *ops, uint32_t region, uint32_t master,
+                                uint8_t addr7, uint8_t *out, uint32_t len, uint32_t max_len)
 {
-    if (!ops || !out || master > 1U) return CCI2_ERR_BAD_ARG;
-    uint32_t words[2];
-    if (qcom_cam_cci_encode_read(addr7, len, words) == 0U) return CCI2_ERR_BAD_LEN;
-    ops->wr32(ops->ctx, region, CCI2_Q_LOAD_DATA(master, 1U), words[0]);
-    ops->wr32(ops->ctx, region, CCI2_Q_LOAD_DATA(master, 1U), words[1]);
+    if (!ops || !out || master > 1U || addr7 > 0x7FU) return CCI2_ERR_BAD_ARG;
+    if (len == 0U || len > max_len) return CCI2_ERR_BAD_LEN;
+    const uint32_t w0 = CCI2_OP_SET_PARAM | ((uint32_t)(addr7 & 0x7FU) << 4);
+    const uint32_t w1 = CCI2_OP_READ | (len << 4);
+    ops->wr32(ops->ctx, region, CCI2_Q_LOAD_DATA(master, 1U), w0);
+    ops->wr32(ops->ctx, region, CCI2_Q_LOAD_DATA(master, 1U), w1);
 
     const uint32_t err = cci_run_queue(ops, region, master, 1U);
     if (err != 0U) return err;
@@ -164,6 +165,19 @@ uint32_t qcom_cam_cci_read(const QcomCamOps *ops, uint32_t region, uint32_t mast
     return (idx == len) ? 0U : CCI2_ERR_SHORT_READ;
 }
 
+uint32_t qcom_cam_cci_read(const QcomCamOps *ops, uint32_t region, uint32_t master,
+                           uint8_t addr7, uint8_t *out, uint32_t len)
+{
+    return cci_read_common(ops, region, master, addr7, out, len, 12U);
+}
+
+uint32_t qcom_cam_cci_read_burst(const QcomCamOps *ops, uint32_t region, uint32_t master,
+                                 uint8_t addr7, uint8_t *out, uint32_t len)
+{
+    /* SM8550 CCI v2 read FIFO is 64 words (256 B); 128 B = 33 words fits in 1 I2C transaction */
+    return cci_read_common(ops, region, master, addr7, out, len, 128U);
+}
+
 uint32_t qcom_cam_cci_read_reg(const QcomCamOps *ops, uint32_t region, uint32_t master,
                                uint8_t addr7, uint16_t reg, uint8_t reg_bytes,
                                uint8_t *out, uint32_t nbytes)
@@ -179,6 +193,23 @@ uint32_t qcom_cam_cci_read_reg(const QcomCamOps *ops, uint32_t region, uint32_t 
     const uint32_t err = qcom_cam_cci_write(ops, region, master, addr7, rb, reg_bytes);
     if (err != 0U) return err;
     return qcom_cam_cci_read(ops, region, master, addr7, out, nbytes);
+}
+
+uint32_t qcom_cam_cci_read_reg_burst(const QcomCamOps *ops, uint32_t region, uint32_t master,
+                                     uint8_t addr7, uint16_t reg, uint8_t reg_bytes,
+                                     uint8_t *out, uint32_t nbytes)
+{
+    if (reg_bytes != 1U && reg_bytes != 2U) return CCI2_ERR_BAD_ARG;
+    uint8_t rb[2];
+    if (reg_bytes == 2U) {
+        rb[0] = (uint8_t)(reg >> 8);
+        rb[1] = (uint8_t)(reg & 0xFFU);
+    } else {
+        rb[0] = (uint8_t)(reg & 0xFFU);
+    }
+    const uint32_t err = qcom_cam_cci_write(ops, region, master, addr7, rb, reg_bytes);
+    if (err != 0U) return err;
+    return qcom_cam_cci_read_burst(ops, region, master, addr7, out, nbytes);
 }
 
 uint32_t qcom_cam_cci_write_reg(const QcomCamOps *ops, uint32_t region, uint32_t master,

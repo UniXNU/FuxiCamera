@@ -64,7 +64,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   xcrun clang++ $KCXXFLAGS -c "$ROOT/kernel/QcomCameraDarwin.cpp" -o "$BUILD/k_darwin.o"
 
   echo "--- Section sizes (must keep large tables in __DATA,__firmware, 0 B in __TEXT,__const) ---"
-  for obj in k_sensor.o k_csiphy.o k_isp.o; do
+  for obj in k_sensor.o k_csiphy.o k_isp.o k_focus.o; do
     xcrun size -m "$BUILD/$obj"
     TEXT_CONST=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__TEXT, __const\):/{print $4; exit}')
     FW_DATA=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__DATA, __firmware\):/{print $4; exit}')
@@ -77,7 +77,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
       exit 1
     fi
   done
-  for obj in k_focus.o k_pipeline.o k_h16abi.o; do
+  for obj in k_pipeline.o k_h16abi.o; do
     TEXT_CONST=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__TEXT, __const\):/{print $4; exit}')
     if [[ "${TEXT_CONST:-0}" != "0" ]]; then
       echo "ERROR: $obj placed ${TEXT_CONST} B in __TEXT,__const (expected 0)" >&2

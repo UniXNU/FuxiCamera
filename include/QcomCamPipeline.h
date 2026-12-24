@@ -79,6 +79,7 @@ int  qcom_cam_pipeline_attach_dma(QcomCamPipeline *p, uint32_t idx,
                                   uint8_t *va1, uint64_t pa1,
                                   uint32_t bytes, int shared);
 int  qcom_cam_pipeline_start(QcomCamPipeline *p, uint32_t idx);
+int  qcom_cam_pipeline_start_mode(QcomCamPipeline *p, uint32_t idx, QcomCamModeId mode);
 void qcom_cam_pipeline_stop(QcomCamPipeline *p, uint32_t idx);
 void qcom_cam_pipeline_idle(QcomCamPipeline *p);
 void qcom_cam_pipeline_wake(QcomCamPipeline *p);
@@ -93,6 +94,9 @@ int  qcom_cam_pipeline_set_ae_auto(QcomCamPipeline *p, uint32_t idx, int auto_en
 int  qcom_cam_pipeline_set_antibanding(QcomCamPipeline *p, uint32_t idx, QcomCamAntibandingMode mode);
 int  qcom_cam_pipeline_step_ae(QcomCamPipeline *p, uint32_t idx, uint32_t avg_luma10);
 int  qcom_cam_pipeline_set_ois_mode(QcomCamPipeline *p, uint32_t idx, QcomCamOisMode mode);
+int  qcom_cam_pipeline_set_ois_gyro_role(QcomCamPipeline *p, uint32_t idx, int is_master);
+int  qcom_cam_pipeline_read_ois_hall(QcomCamPipeline *p, uint32_t idx, uint64_t qtime_ns,
+                                     QcomCamOisHallBatch *out_samples);
 QcomCamIspConfig *qcom_cam_pipeline_isp_config(QcomCamPipeline *p, uint32_t idx);
 
 /* Frame debayer + Chromatix ISP output helpers */

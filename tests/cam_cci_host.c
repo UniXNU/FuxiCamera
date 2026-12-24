@@ -9,7 +9,7 @@ typedef struct {
     uint32_t exec_cnt[2][2];
     uint32_t irq_status;
     uint32_t scl[2], sda0[2], sda1[2], sda2[2], misc[2];
-    uint32_t rd_words[4];
+    uint32_t rd_words[16];
     uint32_t rd_level;
     uint32_t rd_idx;
     int      inject_nack_once;
@@ -26,7 +26,7 @@ static uint32_t cci_rd(void *ctx, uint32_t region, uint32_t off)
     for (uint32_t m = 0; m < 2U; m++) {
         if (off == CCI2_READ_BUF_LEVEL(m)) return c->rd_level;
         if (off == CCI2_READ_DATA(m)) {
-            uint32_t w = (c->rd_idx < 4U) ? c->rd_words[c->rd_idx++] : 0U;
+            uint32_t w = (c->rd_idx < 16U) ? c->rd_words[c->rd_idx++] : 0U;
             if (c->rd_level > 0U) c->rd_level--;
             return w;
         }
@@ -124,7 +124,26 @@ int main(void)
     assert(qcom_cam_cci_read_reg(&ops, QCOM_CAM_REG_CCI1, 1U, 0x10U, 0x300AU, 2U, id, 3U) == 0U);
     assert(id[0] == 0x56U && id[1] == 0x32U && id[2] == 0x44U);
 
-    /* 4. NACK error triggers halt + master reset recovery */
+    /* 4. 52-byte CCI v2 burst read (Hall FIFO 0xF200) strips leading dummy byte cleanly */
+    uint8_t burst_src[53];
+    burst_src[0] = 0xAAU; /* dummy status byte */
+    for (uint32_t i = 0U; i < 52U; i++) burst_src[1U + i] = (uint8_t)(0x10U + i);
+    for (uint32_t wi = 0U; wi < 14U; wi++) {
+        uint32_t word = 0U;
+        for (uint32_t b = 0U; b < 4U && wi * 4U + b < 53U; b++) {
+            word |= ((uint32_t)burst_src[wi * 4U + b]) << (b * 8U);
+        }
+        fc.rd_words[wi] = word;
+    }
+    fc.rd_level = 14U;
+    fc.rd_idx = 0U;
+    uint8_t burst_out[52];
+    memset(burst_out, 0, sizeof(burst_out));
+    assert(qcom_cam_cci_read_reg_burst(&ops, QCOM_CAM_REG_CCI0, 1U, 0x3EU, 0xF200U, 2U, burst_out, 52U) == 0U);
+    for (uint32_t i = 0U; i < 52U; i++) assert(burst_out[i] == (uint8_t)(0x10U + i));
+    assert(qcom_cam_cci_read_burst(&ops, QCOM_CAM_REG_CCI0, 1U, 0x3EU, burst_out, 129U) == CCI2_ERR_BAD_LEN);
+
+    /* 5. NACK error triggers halt + master reset recovery */
     fc.inject_nack_once = 1;
     uint32_t err = qcom_cam_cci_write_reg(&ops, QCOM_CAM_REG_CCI0, 1U, 0x10U, 0x0202U, 0x0600U, 2U);
     assert(err == CCI2_IRQ_M1_Q0_NACK_ERR);

@@ -59,6 +59,9 @@ int qcom_cam_pipeline_select_rear(QcomCamPipeline *p, QcomCamSensorId sensor_id)
     }
     if (__atomic_load_n(&p->streams[0].streaming, __ATOMIC_ACQUIRE)) return -3;
     p->streams[0].sensor_id = sensor_id;
+    if (!qcom_cam_sensor_mode_desc(sensor_id, p->streams[0].mode_id)) {
+        p->streams[0].mode_id = QCOM_CAM_MODE_VIDEO_16_9_30;
+    }
     sync_stream_isp_calibration(p, 0U);
     qcom_cam_af_init(&p->streams[0].af, sensor_id, &p->eeprom[sensor_id]);
     qcom_cam_ae_init(&p->streams[0].ae, sensor_id, p->streams[0].mode_id, p->streams[0].ae.antiband);
@@ -71,6 +74,7 @@ int qcom_cam_pipeline_set_mode(QcomCamPipeline *p, uint32_t idx, QcomCamModeId m
         return -1;
     }
     if (__atomic_load_n(&p->streams[idx].streaming, __ATOMIC_ACQUIRE)) return -3;
+    if (!qcom_cam_sensor_mode_desc(p->streams[idx].sensor_id, mode)) return -2;
     p->streams[idx].mode_id = mode;
     qcom_cam_ae_init(&p->streams[idx].ae, p->streams[idx].sensor_id, mode, p->streams[idx].ae.antiband);
     return 0;
@@ -98,6 +102,9 @@ int qcom_cam_pipeline_bringup(QcomCamPipeline *p, const uint8_t *cmd_db, uint32_
             if (qcom_cam_eeprom_read(&p->ops, QCOM_CAM_REAR_MAIN, &p->eeprom[QCOM_CAM_REAR_MAIN]) == 0U &&
                 (p->eeprom[QCOM_CAM_REAR_MAIN].module_valid || p->eeprom[QCOM_CAM_REAR_MAIN].awb_valid)) {
                 (void)qcom_cam_eeprom_read_lsc(&p->ops, QCOM_CAM_REAR_MAIN, &p->lsc[QCOM_CAM_REAR_MAIN]);
+                (void)qcom_cam_eeprom_read_ois_cal(&p->ops, QCOM_CAM_REAR_MAIN,
+                                                   p->eeprom[QCOM_CAM_REAR_MAIN].module_id,
+                                                   &p->eeprom[QCOM_CAM_REAR_MAIN].ois_cal);
             }
         }
 
@@ -129,6 +136,9 @@ int qcom_cam_pipeline_bringup(QcomCamPipeline *p, const uint8_t *cmd_db, uint32_
             if (qcom_cam_eeprom_read(&p->ops, QCOM_CAM_REAR_TELE, &p->eeprom[QCOM_CAM_REAR_TELE]) == 0U &&
                 (p->eeprom[QCOM_CAM_REAR_TELE].module_valid || p->eeprom[QCOM_CAM_REAR_TELE].awb_valid)) {
                 (void)qcom_cam_eeprom_read_lsc(&p->ops, QCOM_CAM_REAR_TELE, &p->lsc[QCOM_CAM_REAR_TELE]);
+                (void)qcom_cam_eeprom_read_ois_cal(&p->ops, QCOM_CAM_REAR_TELE,
+                                                   p->eeprom[QCOM_CAM_REAR_TELE].module_id,
+                                                   &p->eeprom[QCOM_CAM_REAR_TELE].ois_cal);
             }
         }
     }
@@ -166,16 +176,17 @@ int qcom_cam_pipeline_attach_dma(QcomCamPipeline *p, uint32_t idx,
     return 0;
 }
 
-int qcom_cam_pipeline_start(QcomCamPipeline *p, uint32_t idx)
+int qcom_cam_pipeline_start_mode(QcomCamPipeline *p, uint32_t idx, QcomCamModeId mode)
 {
     if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || !p->powered_up) return -1;
     QcomCamStreamState *s = &p->streams[idx];
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(s->sensor_id);
-    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
+    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, mode);
     if (!d || !m) return -2;
     if (!s->dma_pa[0] || !s->dma_pa[1] || s->dma_bytes < m->raw_bytes) return -3;
     if (__atomic_exchange_n(&s->streaming, 1, __ATOMIC_ACQ_REL) != 0) return 0;
 
+    s->mode_id = mode;
     if (!p->sensors_awake) qcom_cam_pipeline_wake(p);
 
     if (p->smmu_cb == 0xFFFFFFFFU) {
@@ -196,24 +207,27 @@ int qcom_cam_pipeline_start(QcomCamPipeline *p, uint32_t idx)
     s->sensor_wr_err = 0U;
     __atomic_store_n(&s->rst_done, 0, __ATOMIC_RELEASE);
 
+    const uint8_t active_lanes = (m->csi_lanes != 0U) ? m->csi_lanes : d->csi_lanes;
+    const uint8_t active_dt    = (m->raw_dt != 0U) ? m->raw_dt : CSID780_DT_RAW10;
+
     if (d->is_cphy) {
         qcom_cam_csiphy_enable_cphy(&p->ops, d->csiphy_region);
     } else if (m->settle_cnt != 0U) {
-        qcom_cam_csiphy_enable_with_settle(&p->ops, d->csiphy_region, d->csi_lanes,
+        qcom_cam_csiphy_enable_with_settle(&p->ops, d->csiphy_region, active_lanes,
                                            d->lane_pos, m->settle_cnt);
     } else {
-        qcom_cam_csiphy_enable(&p->ops, d->csiphy_region, d->csi_lanes, d->lane_pos,
+        qcom_cam_csiphy_enable(&p->ops, d->csiphy_region, active_lanes, d->lane_pos,
                                m->link_freq_hz, CSIPHY_SM8550_DEFAULT_TIMER);
     }
 
     (void)qcom_cam_csid_reset(&p->ops, d->csid_region, 0U, &s->rst_done, &s->csid_ver);
     const QcomCamCsidConfig ccfg = {
         .csiphy_id   = d->csiphy_id,
-        .lane_cnt    = d->csi_lanes,
+        .lane_cnt    = active_lanes,
         .lane_assign = d->lane_assign,
         .rdi         = 0U,
         .vc          = 0U,
-        .data_type   = CSID780_DT_RAW10,
+        .data_type   = active_dt,
         .is_cphy     = d->is_cphy,
     };
     qcom_cam_csid_configure_stream(&p->ops, d->csid_region, &ccfg, 1);
@@ -231,16 +245,25 @@ int qcom_cam_pipeline_start(QcomCamPipeline *p, uint32_t idx)
     (void)qcom_cam_sensor_start_stream_mode(&p->ops, s->sensor_id, s->mode_id,
                                             &s->sensor_wr_ok, &s->sensor_wr_err);
 
-    /* Center OIS lens & wake AK7314 VCM to calibrated focus position (Wide IMX800 & Tele S5K3K1) */
+    /* Full official OIS init + active stabilization (MOVIE for video, STILL for still) */
     if (qcom_cam_sensor_has_ois(s->sensor_id)) {
-        (void)qcom_cam_ois_init_center(&p->ops, s->sensor_id, &p->ois[s->sensor_id]);
+        if (qcom_cam_ois_init(&p->ops, s->sensor_id, &p->eeprom[s->sensor_id],
+                              &p->ois[s->sensor_id]) == 0U) {
+            const QcomCamOisMode target_ois = qcom_cam_sensor_mode_is_still(s->mode_id)
+                                                  ? QCOM_CAM_OIS_MODE_STILL
+                                                  : QCOM_CAM_OIS_MODE_MOVIE;
+            (void)qcom_cam_ois_set_mode_info(&p->ops, s->sensor_id, &p->ois[s->sensor_id], target_ois);
+        }
     }
     if (qcom_cam_sensor_has_vcm(s->sensor_id)) {
         if (qcom_cam_vcm_init(&p->ops, s->sensor_id) == 0U) {
             if (s->af.auto_enabled) {
                 qcom_cam_af_trigger(&s->af);
             }
-            (void)qcom_cam_vcm_set_dac(&p->ops, s->sensor_id, s->af.cur_dac);
+            if (qcom_cam_vcm_set_dac(&p->ops, s->sensor_id, s->af.cur_dac) == 0U) {
+                (void)qcom_cam_ois_apply_af_drift(&p->ops, s->sensor_id, &p->ois[s->sensor_id],
+                                                  &p->eeprom[s->sensor_id], s->af.cur_dac);
+            }
         }
     }
     /* Reset hardware AE state to match startup exposure/gain while preserving user antiband/auto */
@@ -249,6 +272,12 @@ int qcom_cam_pipeline_start(QcomCamPipeline *p, uint32_t idx)
     s->ae.auto_enabled = ae_auto;
     sync_stream_isp_calibration(p, idx);
     return 0;
+}
+
+int qcom_cam_pipeline_start(QcomCamPipeline *p, uint32_t idx)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    return qcom_cam_pipeline_start_mode(p, idx, p->streams[idx].mode_id);
 }
 
 void qcom_cam_pipeline_stop(QcomCamPipeline *p, uint32_t idx)
@@ -264,9 +293,8 @@ void qcom_cam_pipeline_stop(QcomCamPipeline *p, uint32_t idx)
         (void)qcom_cam_vcm_standby(&p->ops, s->sensor_id);
     }
     if (qcom_cam_sensor_has_ois(s->sensor_id) && p->ois[s->sensor_id].chip != QCOM_CAM_OIS_NONE) {
-        (void)qcom_cam_ois_set_mode(&p->ops, s->sensor_id,
-                                    p->ois[s->sensor_id].chip, QCOM_CAM_OIS_MODE_OFF);
-        p->ois[s->sensor_id].mode = QCOM_CAM_OIS_MODE_OFF;
+        (void)qcom_cam_ois_set_mode_info(&p->ops, s->sensor_id,
+                                         &p->ois[s->sensor_id], QCOM_CAM_OIS_MODE_OFF);
     }
 
     qcom_cam_sensor_stop_stream(&p->ops, s->sensor_id);
@@ -340,7 +368,10 @@ int qcom_cam_pipeline_set_focus_auto(QcomCamPipeline *p, uint32_t idx, int auto_
     if (!qcom_cam_sensor_has_vcm(s->sensor_id)) return -2;
     qcom_cam_af_set_auto(&s->af, auto_enable);
     if (auto_enable && __atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) {
-        (void)qcom_cam_vcm_set_dac(&p->ops, s->sensor_id, s->af.cur_dac);
+        if (qcom_cam_vcm_set_dac(&p->ops, s->sensor_id, s->af.cur_dac) == 0U) {
+            (void)qcom_cam_ois_apply_af_drift(&p->ops, s->sensor_id, &p->ois[s->sensor_id],
+                                              &p->eeprom[s->sensor_id], s->af.cur_dac);
+        }
     }
     return 0;
 }
@@ -355,6 +386,8 @@ int qcom_cam_pipeline_set_focus_dac(QcomCamPipeline *p, uint32_t idx, uint16_t d
     if (__atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) {
         const uint32_t err = qcom_cam_vcm_step_to(&p->ops, s->sensor_id, prev, clamped);
         if (err != 0U) return -3;
+        (void)qcom_cam_ois_apply_af_drift(&p->ops, s->sensor_id, &p->ois[s->sensor_id],
+                                          &p->eeprom[s->sensor_id], clamped);
     }
     return 0;
 }
@@ -366,7 +399,10 @@ int qcom_cam_pipeline_trigger_af(QcomCamPipeline *p, uint32_t idx)
     if (!qcom_cam_sensor_has_vcm(s->sensor_id)) return -2;
     qcom_cam_af_trigger(&s->af);
     if (__atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) {
-        (void)qcom_cam_vcm_set_dac(&p->ops, s->sensor_id, s->af.cur_dac);
+        if (qcom_cam_vcm_set_dac(&p->ops, s->sensor_id, s->af.cur_dac) == 0U) {
+            (void)qcom_cam_ois_apply_af_drift(&p->ops, s->sensor_id, &p->ois[s->sensor_id],
+                                              &p->eeprom[s->sensor_id], s->af.cur_dac);
+        }
     }
     return 0;
 }
@@ -388,7 +424,10 @@ int qcom_cam_pipeline_step_af(QcomCamPipeline *p, uint32_t idx)
     uint16_t next_dac = prev_dac;
     if (qcom_cam_af_step(&s->af, score, &next_dac)) {
         if (__atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) {
-            (void)qcom_cam_vcm_step_to(&p->ops, s->sensor_id, prev_dac, next_dac);
+            if (qcom_cam_vcm_step_to(&p->ops, s->sensor_id, prev_dac, next_dac) == 0U) {
+                (void)qcom_cam_ois_apply_af_drift(&p->ops, s->sensor_id, &p->ois[s->sensor_id],
+                                                  &p->eeprom[s->sensor_id], next_dac);
+            }
         }
         return 1;
     }
@@ -434,10 +473,31 @@ int qcom_cam_pipeline_set_ois_mode(QcomCamPipeline *p, uint32_t idx, QcomCamOisM
     if (!qcom_cam_sensor_has_ois(s->sensor_id)) return -2;
     QcomCamOisInfo *oi = &p->ois[s->sensor_id];
     if (oi->chip == QCOM_CAM_OIS_NONE) return -3;
-    const uint32_t err = qcom_cam_ois_set_mode(&p->ops, s->sensor_id, oi->chip, mode);
+    const uint32_t err = qcom_cam_ois_set_mode_info(&p->ops, s->sensor_id, oi, mode);
     if (err != 0U) return -4;
-    oi->mode = mode;
     return 0;
+}
+
+int qcom_cam_pipeline_set_ois_gyro_role(QcomCamPipeline *p, uint32_t idx, int is_master)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    QcomCamStreamState *s = &p->streams[idx];
+    if (!qcom_cam_sensor_has_ois(s->sensor_id)) return -2;
+    QcomCamOisInfo *oi = &p->ois[s->sensor_id];
+    if (oi->chip == QCOM_CAM_OIS_NONE) return -3;
+    return (qcom_cam_ois_set_gyro_role(&p->ops, s->sensor_id, oi, is_master) == 0U) ? 0 : -4;
+}
+
+int qcom_cam_pipeline_read_ois_hall(QcomCamPipeline *p, uint32_t idx, uint64_t qtime_ns,
+                                    QcomCamOisHallBatch *out_samples)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || !out_samples) return -1;
+    QcomCamStreamState *s = &p->streams[idx];
+    if (!qcom_cam_sensor_has_ois(s->sensor_id)) return -2;
+    const QcomCamOisInfo *oi = &p->ois[s->sensor_id];
+    if (oi->chip == QCOM_CAM_OIS_NONE) return -3;
+    return (qcom_cam_ois_read_hall_samples(&p->ops, s->sensor_id, oi->chip,
+                                           qtime_ns, out_samples) == 0U) ? 0 : -4;
 }
 
 QcomCamIspConfig *qcom_cam_pipeline_isp_config(QcomCamPipeline *p, uint32_t idx)

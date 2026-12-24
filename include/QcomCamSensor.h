@@ -32,12 +32,38 @@ typedef enum QcomCamBayerFmt {
 } QcomCamBayerFmt;
 
 typedef enum QcomCamModeId {
-    QCOM_CAM_MODE_VIDEO_16_9_30 = 0, /* Default binned 16:9 30fps (OV13B10 2000x1500@60) */
-    QCOM_CAM_MODE_VIDEO_16_9_60 = 1, /* High-framerate 60fps video */
-    QCOM_CAM_MODE_STILL_4_3_30  = 2, /* High-resolution 4:3 still capture */
-    QCOM_CAM_MODE_VIDEO_4K_30   = 3, /* 4K / UHD 16:9 30fps */
-    QCOM_CAM_MODE_COUNT         = 4
+    /* Core cross-sensor modes (0..3, 100% backward compatible across all 4 sensors) */
+    QCOM_CAM_MODE_VIDEO_16_9_30   = 0,  /* Default binned 16:9 30fps (OV13B10 2000x1500@60) */
+    QCOM_CAM_MODE_VIDEO_16_9_60   = 1,  /* High-framerate 60fps video */
+    QCOM_CAM_MODE_STILL_4_3_30    = 2,  /* High-resolution 4:3 still capture */
+    QCOM_CAM_MODE_VIDEO_4K_30     = 3,  /* 4K / UHD 16:9 30fps */
+    QCOM_CAM_CORE_MODE_COUNT      = 4,
+
+    /* Extended official Xiaomi 13 OS3.0.310.0 modes */
+    QCOM_CAM_MODE_STILL_FULL_RES   = 4,  /* Wide 50MP M00, Front 32MP M00, Ultra 12MP M00, Tele 10MP M00 */
+    QCOM_CAM_MODE_VIDEO_8K_30      = 5,  /* Wide M05: 7680x4320 @ 30fps remosaic */
+    QCOM_CAM_MODE_VIDEO_8K_24      = 6,  /* Wide M05 + FLL=7605: 7680x4320 @ 24fps remosaic */
+    QCOM_CAM_MODE_VIDEO_1080P_120  = 7,  /* Wide M04 + FLL=5216: 1920x1080 @ 120fps slow-mo */
+    QCOM_CAM_MODE_VIDEO_1080P_240  = 8,  /* Wide M04 + FLL=2608: 1920x1080 @ 240fps slow-mo */
+    QCOM_CAM_MODE_VIDEO_1080P_480  = 9,  /* Wide M04: 1920x1080 @ 480fps slow-mo */
+    QCOM_CAM_MODE_VIDEO_720P_120   = 10, /* Front M03: 1280x720 @ 120.4fps high-speed */
+    QCOM_CAM_MODE_VIDEO_720P_960   = 11, /* Wide M13: 1280x720 @ 960fps super slow-mo */
+    QCOM_CAM_MODE_STILL_2X_ISZ     = 12, /* Wide M06: 4096x3072 @ 30fps 1x1 remosaic 2x ISZ */
+    QCOM_CAM_MODE_VIDEO_4_3_BIN_30 = 13, /* SAT/Bokeh 4:3 crop (Wide M07, Ultra M03, Tele M03, Front M01) */
+    QCOM_CAM_MODE_STILL_SHDR_2EXP  = 14, /* Wide M08: 4096x3072 @ 30fps 2-exp SHDR (PD VC4) */
+    QCOM_CAM_MODE_VIDEO_SHDR_2EXP  = 15, /* Wide M09: 4384x2464 @ 30fps 2-exp SHDR (PD VC0) */
+    QCOM_CAM_MODE_STILL_SHDR_3EXP  = 16, /* Wide M10: 4096x3072 @ 30fps 3-exp SHDR */
+    QCOM_CAM_MODE_VIDEO_SHDR_3EXP  = 17, /* Wide M11: 4384x2464 @ 30fps 3-exp SHDR */
+    QCOM_CAM_MODE_VIDEO_SHDR_1EXP  = 18, /* Wide M12: 4384x2464 @ 30fps 1-exp seamless SHDR partner */
+    QCOM_CAM_MODE_VIDEO_AON_15     = 19, /* Front M04: 816x612 @ 15fps 1-lane RAW8 AON (slave 0x18) */
+    QCOM_CAM_MODE_COUNT            = 20
 } QcomCamModeId;
+
+#define FUXI_IMX800_OFFICIAL_MODE_COUNT   14U
+#define FUXI_OV13B10_OFFICIAL_MODE_COUNT   4U
+#define FUXI_S5K3K1_OFFICIAL_MODE_COUNT    4U
+#define FUXI_OV32C_OFFICIAL_MODE_COUNT     5U
+#define FUXI_TOTAL_OFFICIAL_MODE_COUNT    27U
 
 typedef struct QcomCamSensorModeDesc {
     QcomCamModeId mode_id;
@@ -49,7 +75,24 @@ typedef struct QcomCamSensorModeDesc {
     uint32_t      frame_length_lines;
     uint32_t      max_fps;
     uint8_t       settle_cnt;        /* Official Xiaomi sensormodule CSIPHY settle_cnt */
-    uint64_t      link_freq_hz;
+    uint8_t       official_mode_idx; /* Exact mode index (0..N-1) in Xiaomi sensormodule .bin */
+    uint8_t       remosaic_type;     /* 0 = linear/binned, 1 = full-res/ISZ remosaic */
+    uint8_t       hdr_exp_count;     /* 1 = linear, 2 = 2-exp SHDR, 3 = 3-exp SHDR */
+    uint8_t       raw_dt;            /* CSI-2 primary image Data Type (0x2B RAW10, 0x2A RAW8) */
+    uint8_t       pd_vc;             /* PDAF virtual channel (0, 1, or 4) */
+    uint8_t       pd_dt;             /* PDAF CSI-2 Data Type (0x30 IMX800, 0x2B S5K3K1, 0 none) */
+    uint8_t       csi_lanes;         /* Active CSI lanes/trios (3 C-PHY, 4 D-PHY, 1 AON) */
+    uint16_t      pd_width;          /* PDAF stream width (0 if none) */
+    uint16_t      pd_height;         /* PDAF stream height (0 if none) */
+    uint16_t      mount_roll_deg;    /* Official DT roll angle (90 rear, 270 front) */
+    uint8_t       front_mirror;      /* 1 = front-facing mirror (OV32C), 0 = rear */
+    uint8_t       binning_h;         /* Horizontal binning factor (1, 2, 4, 8) */
+    uint8_t       binning_v;         /* Vertical binning factor (1, 2, 4, 8) */
+    uint8_t       is_aon_mode;       /* 1 = OV32C M04 AON mode on slave 0x18 */
+    uint8_t       pad[2];
+    uint64_t      link_freq_hz;      /* D-PHY DDR clock Hz or C-PHY symbol rate sps/trio */
+    uint64_t      pixel_clk_hz;      /* Official vt_pixel_clk_hz (timing pixel clock) */
+    uint64_t      op_pixel_clk_hz;   /* Official op_pixel_clk_hz (output pixel clock) */
 } QcomCamSensorModeDesc;
 
 typedef struct QcomCamSensorReg {
@@ -145,11 +188,38 @@ typedef struct QcomCamSensorDesc {
 #define S5K3K1_4X3_RAW_STRIDE  4560U
 #define S5K3K1_4X3_RAW_BYTES   (S5K3K1_4X3_RAW_STRIDE * S5K3K1_4X3_RAW_HEIGHT)
 
-/* Maximum RAW10 buffer size across all 4 sensors and all supported modes (IMX800 4096x3072 = 15 MiB) */
-#define QCOM_CAM_MAX_RAW_BYTES IMX800_4X3_RAW_BYTES
+#define IMX800_50M_RAW_WIDTH   8192U
+#define IMX800_50M_RAW_HEIGHT  6144U
+#define IMX800_50M_RAW_STRIDE  10240U /* ALIGN(8192 * 10 / 8 = 10240, 16) */
+#define IMX800_50M_RAW_BYTES   (IMX800_50M_RAW_STRIDE * IMX800_50M_RAW_HEIGHT)
+
+#define IMX800_8K_RAW_WIDTH    7680U
+#define IMX800_8K_RAW_HEIGHT   4320U
+#define IMX800_8K_RAW_STRIDE   9600U
+#define IMX800_8K_RAW_BYTES    (IMX800_8K_RAW_STRIDE * IMX800_8K_RAW_HEIGHT)
+
+#define OV32C_32M_RAW_WIDTH    6528U
+#define OV32C_32M_RAW_HEIGHT   4896U
+#define OV32C_32M_RAW_STRIDE   8160U
+#define OV32C_32M_RAW_BYTES    (OV32C_32M_RAW_STRIDE * OV32C_32M_RAW_HEIGHT)
+
+/* Maximum RAW10 buffer size for default 4-mode streaming (IMX800 4096x3072 = 15 MiB) */
+#define QCOM_CAM_MAX_RAW_BYTES      IMX800_4X3_RAW_BYTES
+/* Maximum RAW10 buffer size across all 27 official modes (IMX800 50MP 8192x6144 = 60 MiB) */
+#define QCOM_CAM_MAX_FULL_RAW_BYTES IMX800_50M_RAW_BYTES
 
 const QcomCamSensorDesc     *qcom_cam_sensor_desc(QcomCamSensorId id);
 const QcomCamSensorModeDesc *qcom_cam_sensor_mode_desc(QcomCamSensorId id, QcomCamModeId mode);
+int                          qcom_cam_sensor_mode_is_still(QcomCamModeId mode);
+
+/* Complete 27-mode official Xiaomi OS3.0.310.0 sensormodule API (IMX800:14, OV13B10:4, S5K3K1:4, OV32C:5) */
+uint32_t                     qcom_cam_sensor_official_mode_count(QcomCamSensorId id);
+const QcomCamSensorModeDesc *qcom_cam_sensor_official_mode_desc(QcomCamSensorId id, uint32_t official_idx);
+const QcomCamSensorReg      *qcom_cam_sensor_official_mode_delta_regs(QcomCamSensorId id, uint32_t official_idx,
+                                                                      uint32_t *out_count);
+uint32_t                     qcom_cam_sensor_start_official_mode(const QcomCamOps *ops, QcomCamSensorId id,
+                                                                 uint32_t official_idx, uint32_t vts_override,
+                                                                 uint32_t *out_ok, uint32_t *out_first_err);
 uint32_t qcom_cam_parse_be_id(const uint8_t *bytes, uint8_t count);
 int      qcom_cam_sensor_validate_id(QcomCamSensorId id, const uint8_t *raw_id, uint8_t len);
 uint32_t qcom_cam_sensor_probe(const QcomCamOps *ops, QcomCamSensorId id, uint32_t *out_id);
