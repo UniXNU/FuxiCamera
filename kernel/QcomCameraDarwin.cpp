@@ -595,6 +595,22 @@ extern "C" int qcom_camera_copy_bgra(uint32_t idx, uint8_t *bgra_dst, uint32_t d
     return rc;
 }
 
+extern "C" int qcom_camera_copy_raw10(uint32_t idx, uint8_t *dst, uint32_t dst_stride,
+                                      uint32_t dst_h, size_t dst_bytes)
+{
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !dst) return -1;
+    IOLockLock(gCam.lock);
+    const QcomCamStreamState &s = gCam.pipe.streams[idx];
+    if (s.hw_frames == 0u || !s.dma_va[s.ready_buf & 1u]) {
+        IOLockUnlock(gCam.lock);
+        return -2;
+    }
+    dcacheInval(s.dma_va[s.ready_buf & 1u], frameInvalBytes(s));
+    const int rc = qcom_cam_pipeline_copy_raw10(&gCam.pipe, idx, dst, dst_stride, dst_h, dst_bytes);
+    IOLockUnlock(gCam.lock);
+    return rc;
+}
+
 extern "C" int qcom_camera_grab_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h,
                                      uint32_t *last_seq, uint32_t timeout_ms)
 {
@@ -628,10 +644,12 @@ extern "C" int qcom_camera_grab_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t d
     return fresh ? 1 : 0;
 }
 
-extern "C" int qcom_camera_grab_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h,
-                                     uint32_t *last_seq, uint32_t timeout_ms)
+extern "C" int qcom_camera_grab_nv12_strided(uint32_t idx, uint8_t *y_dst, uint32_t y_stride,
+                                             uint8_t *uv_dst, uint32_t uv_stride,
+                                             uint32_t dst_w, uint32_t dst_h,
+                                             uint32_t *last_seq, uint32_t timeout_ms)
 {
-    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !nv12_dst) return -1;
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !y_dst || !uv_dst) return -1;
     const uint32_t prev = last_seq ? *last_seq : 0u;
     const uint32_t cur = last_seq ? waitForFrame(idx, prev, timeout_ms)
                                   : __atomic_load_n(&gCam.frameSeq[idx], __ATOMIC_ACQUIRE);
@@ -645,7 +663,8 @@ extern "C" int qcom_camera_grab_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t d
     }
     dcacheInval(s.dma_va[s.ready_buf & 1u], frameInvalBytes(s));
     QcomCamIspMetrics met{};
-    const int rc = qcom_cam_pipeline_copy_nv12_metrics(&gCam.pipe, idx, nv12_dst, dst_w, dst_h, &met);
+    const int rc = qcom_cam_pipeline_copy_nv12_strided_metrics(
+        &gCam.pipe, idx, y_dst, y_stride, uv_dst, uv_stride, dst_w, dst_h, &met);
     if (rc == 0 && fresh) {
         if (s.ae.auto_enabled) {
             (void)qcom_cam_pipeline_step_ae(&gCam.pipe, idx, met.avg_luma10);
@@ -659,6 +678,50 @@ extern "C" int qcom_camera_grab_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t d
     if (rc != 0) return rc;
     if (last_seq) *last_seq = cur;
     return fresh ? 1 : 0;
+}
+
+extern "C" int qcom_camera_grab_bgra_strided(uint32_t idx, uint8_t *bgra_dst, uint32_t bgra_stride,
+                                             uint32_t dst_w, uint32_t dst_h,
+                                             uint32_t *last_seq, uint32_t timeout_ms)
+{
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !bgra_dst) return -1;
+    const uint32_t prev = last_seq ? *last_seq : 0u;
+    const uint32_t cur = last_seq ? waitForFrame(idx, prev, timeout_ms)
+                                  : __atomic_load_n(&gCam.frameSeq[idx], __ATOMIC_ACQUIRE);
+    const bool fresh = (cur != prev);
+
+    IOLockLock(gCam.lock);
+    const QcomCamStreamState &s = gCam.pipe.streams[idx];
+    if (s.hw_frames == 0u || !s.dma_va[s.ready_buf & 1u]) {
+        IOLockUnlock(gCam.lock);
+        return -2;
+    }
+    dcacheInval(s.dma_va[s.ready_buf & 1u], frameInvalBytes(s));
+    QcomCamIspMetrics met{};
+    const int rc = qcom_cam_pipeline_copy_bgra_strided_metrics(
+        &gCam.pipe, idx, bgra_dst, bgra_stride, dst_w, dst_h, &met);
+    if (rc == 0 && fresh) {
+        if (s.ae.auto_enabled) {
+            (void)qcom_cam_pipeline_step_ae(&gCam.pipe, idx, met.avg_luma10);
+        }
+        if (s.af.auto_enabled) {
+            (void)qcom_cam_pipeline_step_af(&gCam.pipe, idx);
+        }
+    }
+    IOLockUnlock(gCam.lock);
+
+    if (rc != 0) return rc;
+    if (last_seq) *last_seq = cur;
+    return fresh ? 1 : 0;
+}
+
+extern "C" int qcom_camera_grab_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h,
+                                     uint32_t *last_seq, uint32_t timeout_ms)
+{
+    if (!nv12_dst || dst_w < 2u || dst_h < 2u || (dst_w & 1u) || (dst_h & 1u)) return -1;
+    return qcom_camera_grab_nv12_strided(
+        idx, nv12_dst, dst_w, nv12_dst + static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h),
+        dst_w, dst_w, dst_h, last_seq, timeout_ms);
 }
 
 extern "C" int qcom_camera_set_exposure(uint32_t idx, uint32_t lines)
@@ -918,4 +981,33 @@ extern "C" void qcom_camera_get_info(QcomCameraInfo *out)
     out->rear_streaming  = static_cast<uint32_t>(gCam.pipe.streams[0].streaming);
     out->front_streaming = static_cast<uint32_t>(gCam.pipe.streams[1].streaming);
     out->bringup_error   = gCam.pipe.bringup.error;
+}
+
+extern "C" int qcom_camera_get_stream_telemetry(uint32_t idx, QcomCameraStreamTelemetry *out)
+{
+    if (!out) return -1;
+    memset(out, 0, sizeof(*out));
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    IOLockLock(gCam.lock);
+    const QcomCamStreamState &s = gCam.pipe.streams[idx];
+    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s.sensor_id, s.mode_id);
+    out->sensor_id      = static_cast<uint32_t>(s.sensor_id);
+    out->mode_id        = static_cast<uint32_t>(s.mode_id);
+    out->streaming      = static_cast<uint32_t>(__atomic_load_n(&s.streaming, __ATOMIC_ACQUIRE));
+    out->hw_frames      = s.hw_frames;
+    out->raw_width      = m ? m->raw_width : 0u;
+    out->raw_height     = m ? m->raw_height : 0u;
+    out->max_fps        = m ? m->max_fps : 0u;
+    out->exposure_lines = s.ae.cur_lines;
+    out->gain_q8        = s.ae.cur_gain_q8;
+    out->ae_settled     = s.ae.settled;
+    out->focus_dac      = s.af.cur_dac;
+    out->af_phase       = static_cast<uint32_t>(s.af.phase);
+    out->est_cct_k      = s.last_metrics.est_cct_k;
+    out->avg_luma10     = s.last_metrics.avg_luma10;
+    out->gain_r_q8      = s.last_metrics.gain_r_q8;
+    out->gain_g_q8      = s.last_metrics.gain_g_q8;
+    out->gain_b_q8      = s.last_metrics.gain_b_q8;
+    IOLockUnlock(gCam.lock);
+    return 0;
 }

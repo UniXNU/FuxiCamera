@@ -96,6 +96,18 @@ int  qcom_cam_pipeline_set_ois_mode(QcomCamPipeline *p, uint32_t idx, QcomCamOis
 QcomCamIspConfig *qcom_cam_pipeline_isp_config(QcomCamPipeline *p, uint32_t idx);
 
 /* Frame debayer + Chromatix ISP output helpers */
+int  qcom_cam_pipeline_copy_nv12_strided_metrics(QcomCamPipeline *p, uint32_t idx,
+                                                 uint8_t *y_dst, uint32_t y_stride,
+                                                 uint8_t *uv_dst, uint32_t uv_stride,
+                                                 uint32_t dst_w, uint32_t dst_h,
+                                                 QcomCamIspMetrics *out_metrics);
+int  qcom_cam_pipeline_copy_bgra_strided_metrics(QcomCamPipeline *p, uint32_t idx,
+                                                 uint8_t *bgra_dst, uint32_t bgra_stride,
+                                                 uint32_t dst_w, uint32_t dst_h,
+                                                 QcomCamIspMetrics *out_metrics);
+int  qcom_cam_pipeline_copy_raw10(const QcomCamPipeline *p, uint32_t idx,
+                                  uint8_t *dst, uint32_t dst_stride,
+                                  uint32_t dst_h, size_t dst_bytes);
 int  qcom_cam_pipeline_copy_nv12_metrics(QcomCamPipeline *p, uint32_t idx,
                                          uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h,
                                          QcomCamIspMetrics *out_metrics);
