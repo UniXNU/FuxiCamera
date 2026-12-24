@@ -50,6 +50,19 @@ typedef struct QcomCameraInfo {
     uint32_t wide_pd_frames;
     uint32_t tele_pd_frames;
     uint64_t total_dma_bytes;
+    /* Live pure-hardware Titan 780 zero-copy pipeline telemetry */
+    uint32_t hw_mode;
+    uint32_t smmu_ready;
+    uint32_t icp_ready;
+    uint32_t cdm_submits;
+    uint32_t ife_frames;
+    uint32_t ipe_frames;
+    uint32_t bps_frames;
+    uint32_t zero_copy_done;
+    uint32_t scratch_drops;
+    uint32_t afd_hz;
+    uint32_t ois_mode;
+    uint32_t eis_samples;
 } QcomCameraInfo;
 
 typedef struct QcomCameraStreamTelemetry {
@@ -97,6 +110,7 @@ typedef struct QcomCamPdafTelemetry {
 } QcomCamPdafTelemetry;
 
 extern volatile int32_t native_camera_stats[16];
+extern volatile int32_t native_camera_hw_stats[12];
 
 int  qcom_camera_probe(void);
 void qcom_camera_shutdown(void);
@@ -198,6 +212,20 @@ int  qcom_camera_get_3a_telemetry(uint32_t idx, QcomCamera3ATelemetry *out);
 
 void qcom_camera_get_info(QcomCameraInfo *out);
 int  qcom_camera_get_stream_telemetry(uint32_t idx, QcomCameraStreamTelemetry *out);
+
+/* ---- Pure-Hardware Titan 780 Zero-Copy SMMU / IFE / IPE / BPS Bridge APIs ---- */
+int      qcom_camera_smmu_map_surface(const QcomCamSmmuSgSeg *segs, size_t seg_cnt,
+                                      uint32_t cb_mask, uint64_t *out_iova, uint64_t *out_bytes);
+int      qcom_camera_smmu_unmap_surface(uint64_t iova, uint64_t bytes, uint32_t cb_mask);
+void     qcom_camera_set_completion_cb(QcomCamHwDoneFn cb, void *ctx);
+int      qcom_camera_submit_zero_copy_job(uint32_t idx, const QcomCamZeroCopyTarget *target);
+void     qcom_camera_flush_zero_copy_jobs(uint32_t idx, int status);
+int      qcom_camera_capture_still_zero_copy(uint32_t idx, const QcomCamZeroCopyTarget *target,
+                                             uint32_t timeout_ms, uint32_t *out_flash_fired,
+                                             uint32_t *out_strobe_ma, uint32_t *out_strobe_cct);
+int      qcom_camera_set_eis_enable(uint32_t idx, int enable);
+void     qcom_camera_get_hw_telemetry(QcomCamHwTelemetry *out);
+uint32_t qcom_camera_hw_process_pending(void);
 
 #ifdef __cplusplus
 }

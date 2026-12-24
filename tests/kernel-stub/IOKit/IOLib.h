@@ -39,6 +39,7 @@ static constexpr IOOptionBits kIODirectionIn               = 2u;
 static constexpr IOOptionBits kIODirectionInOut            = 3u;
 static constexpr IOOptionBits kIOMemoryPhysicallyContiguous = 4u;
 static constexpr IOOptionBits kIOMemoryMapperNone          = 8u;
+static constexpr IOOptionBits kIOMemoryIncoherentIOFlush   = 16u;
 
 extern task_t kernel_task;
 

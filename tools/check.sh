@@ -38,28 +38,41 @@ for t in cam_cci_host cam_csiphy_host cam_csid_vfe_host cam_smmu_cdm_host cam_if
 done
 
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamHw.c" -o "$BUILD/hw.o"
+"$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamSmmu.c" -o "$BUILD/smmu.o"
+"$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamCdm.c" -o "$BUILD/cdm.o"
+"$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamIcpHfi.c" -o "$BUILD/icp_hfi.o"
+"$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamIpeBps.c" -o "$BUILD/ipe_bps.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamCci.c" -o "$BUILD/cci.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamCsiphy.c" -o "$BUILD/csiphy.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamCsid.c" -o "$BUILD/csid.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamVfe.c" -o "$BUILD/vfe.o"
+"$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamIfe780.c" -o "$BUILD/ife780.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamSensor.c" -o "$BUILD/sensor.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamFocus.c" -o "$BUILD/focus.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamIsp.c" -o "$BUILD/isp.o"
-"$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamIspWorkers.c" -o "$BUILD/isp_workers.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamPipeline.c" -o "$BUILD/pipeline.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/FuxiAppleH16Abi.c" -o "$BUILD/h16abi.o"
 "$CXX" $CXXFLAGS \
-  "$BUILD/hw.o" "$BUILD/cci.o" "$BUILD/csiphy.o" "$BUILD/csid.o" \
-  "$BUILD/vfe.o" "$BUILD/sensor.o" "$BUILD/focus.o" "$BUILD/isp.o" "$BUILD/isp_workers.o" "$BUILD/pipeline.o" \
+  "$BUILD/hw.o" "$BUILD/smmu.o" "$BUILD/cdm.o" "$BUILD/icp_hfi.o" "$BUILD/ipe_bps.o" \
+  "$BUILD/cci.o" "$BUILD/csiphy.o" "$BUILD/csid.o" "$BUILD/vfe.o" "$BUILD/ife780.o" \
+  "$BUILD/sensor.o" "$BUILD/focus.o" "$BUILD/isp.o" "$BUILD/pipeline.o" \
   "$ROOT/kernel/QcomCameraDarwin.cpp" "$ROOT/tests/cam_darwin_host.cpp" \
   -o "$BUILD/cam_darwin_host"
 "$BUILD/cam_darwin_host"
 "$CXX" $CXXFLAGS \
-  "$BUILD/hw.o" "$BUILD/cci.o" "$BUILD/csiphy.o" "$BUILD/csid.o" \
-  "$BUILD/vfe.o" "$BUILD/sensor.o" "$BUILD/focus.o" "$BUILD/isp.o" "$BUILD/isp_workers.o" "$BUILD/pipeline.o" "$BUILD/h16abi.o" \
+  "$BUILD/hw.o" "$BUILD/smmu.o" "$BUILD/cdm.o" "$BUILD/icp_hfi.o" "$BUILD/ipe_bps.o" \
+  "$BUILD/cci.o" "$BUILD/csiphy.o" "$BUILD/csid.o" "$BUILD/vfe.o" "$BUILD/ife780.o" \
+  "$BUILD/sensor.o" "$BUILD/focus.o" "$BUILD/isp.o" "$BUILD/pipeline.o" "$BUILD/h16abi.o" \
   "$ROOT/kernel/QcomCameraDarwin.cpp" "$ROOT/tests/h16_protocol_host.cpp" \
   -o "$BUILD/h16_protocol_host"
 "$BUILD/h16_protocol_host"
+"$CXX" $CXXFLAGS \
+  "$BUILD/hw.o" "$BUILD/smmu.o" "$BUILD/cdm.o" "$BUILD/icp_hfi.o" "$BUILD/ipe_bps.o" \
+  "$BUILD/cci.o" "$BUILD/csiphy.o" "$BUILD/csid.o" "$BUILD/vfe.o" "$BUILD/ife780.o" \
+  "$BUILD/sensor.o" "$BUILD/focus.o" "$BUILD/isp.o" "$BUILD/pipeline.o" "$BUILD/h16abi.o" \
+  "$ROOT/kernel/QcomCameraDarwin.cpp" "$ROOT/tests/h16_camin_zc_host.cpp" \
+  -o "$BUILD/h16_camin_zc_host"
+"$BUILD/h16_camin_zc_host"
 
 echo "[2/2] Freestanding arm64e kernel compile (-mgeneral-regs-only) & section placement check..."
 if [[ "$(uname -s)" == "Darwin" ]]; then

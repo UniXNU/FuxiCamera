@@ -585,6 +585,7 @@ typedef struct FuxiH16Ops {
     int      (*set_ois_mode)(void *ctx, uint32_t stream_idx, QcomCamOisMode mode);
     int      (*set_ois_gyro_role)(void *ctx, uint32_t stream_idx, int is_master);
     int      (*read_ois_hall)(void *ctx, uint32_t stream_idx, uint64_t qtime_ns, QcomCamOisHallBatch *out);
+    int      (*set_eis_enable)(void *ctx, uint32_t stream_idx, int enable);
 
     int      (*set_isp_quality)(void *ctx, uint32_t stream_idx, QcomCamIspQuality quality);
 
@@ -655,11 +656,12 @@ typedef struct FuxiH16ChState {
     uint16_t         color_bias[4];      /* 0x0805/0x0808 */
     uint32_t         manual_awb_tag;     /* 0x0312 */
 
-    /* OIS / Sphere state */
+    /* OIS / Sphere / EIS state */
     uint32_t         sphere_mode;        /* 0x0743 enum */
     QcomCamOisMode   ois_mode;           /* Mapped QcomCamOisMode */
     uint8_t          ois_extended_stroke;/* 0x0137 */
-    uint8_t          pad_ois[3];
+    uint8_t          eis_enabled;        /* 0x0122 prop 0x090a / 0x0809 */
+    uint8_t          pad_ois[2];
     int16_t          ois_actuator[2];    /* 0x074a */
     int32_t          ois_pos[2];         /* 0x0740 */
 

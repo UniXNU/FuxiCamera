@@ -1443,6 +1443,9 @@ static void ctrl_sync_state_to_stream(FuxiH16Controller *ctrl, uint32_t ch, uint
     if (ctrl->ops.set_ois_mode != NULL) {
         (void)ctrl->ops.set_ois_mode(ctrl->ops.ctx, stream_idx, cs->ois_mode);
     }
+    if (ctrl->ops.set_eis_enable != NULL) {
+        (void)ctrl->ops.set_eis_enable(ctrl->ops.ctx, stream_idx, cs->eis_enabled ? 1 : 0);
+    }
     if (ctrl->ops.set_ae_auto != NULL) {
         (void)ctrl->ops.set_ae_auto(ctrl->ops.ctx, stream_idx, cs->ae_enabled ? 1 : 0);
     }
@@ -1670,6 +1673,7 @@ void fuxi_h16_ctrl_init(FuxiH16Controller *ctrl, uint32_t plat_id, int tele_over
         cs->af_continuous       = 1U;
         cs->sphere_mode         = FUXI_H16_SPHERE_STILL_PREVIEW;
         cs->ois_mode            = QCOM_CAM_OIS_MODE_STILL;
+        cs->eis_enabled         = 1U;
         cs->torch_warm_permille = 500U;
         cs->motion_rate_hz      = 509U;
     }
@@ -2150,10 +2154,120 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             const uint32_t prop_id = rd_u32(buf, 0x0CU);
             const uint32_t val     = rd_u32(buf, 0x10U);
             ctrl_store_prop(cs, prop_id, val);
-            if (prop_id == 0x053FU) {
+            switch (prop_id) {
+            case 0x053FU: /* ImageCaptureWaitForAEEnabled */
                 cs->wait_for_ae_still = (val != 0U) ? 1U : 0U;
-            } else if (prop_id == 0x090AU && val > 0U) {
+                break;
+            case 0x090AU: /* SetMotionDataSamplingRate -> EIS enable + gyro rate */
                 cs->motion_rate_hz = val;
+                cs->eis_enabled = (val > 0U) ? 1U : 0U;
+                if (ctrl->ops.set_eis_enable != NULL) {
+                    (void)ctrl->ops.set_eis_enable(ctrl->ops.ctx, st, cs->eis_enabled ? 1 : 0);
+                }
+                break;
+            case 0x0809U: /* Crop/Zoom/EIS scaler flag */
+                cs->eis_enabled = (val != 0U) ? 1U : 0U;
+                if (ctrl->ops.set_eis_enable != NULL) {
+                    (void)ctrl->ops.set_eis_enable(ctrl->ops.ctx, st, cs->eis_enabled ? 1 : 0);
+                }
+                break;
+            case 0x0902U: /* Motion/OIS mode property (0=startup default no-op, 1=center, 2=still, 3=movie, 4=off) */
+                if (val != 0U) {
+                    QcomCamOisMode m_ois = QCOM_CAM_OIS_MODE_CENTER;
+                    if (val == 2U)      m_ois = QCOM_CAM_OIS_MODE_STILL;
+                    else if (val == 3U) m_ois = QCOM_CAM_OIS_MODE_MOVIE;
+                    else if (val == 4U) m_ois = QCOM_CAM_OIS_MODE_OFF;
+                    cs->ois_mode = m_ois;
+                    if (ctrl->ops.set_ois_mode != NULL) {
+                        (void)ctrl->ops.set_ois_mode(ctrl->ops.ctx, st, m_ois);
+                    }
+                }
+                break;
+            case 0x05DCU: /* JasperLockAfFrequency -> AF lock (1=lock, 0=auto) */
+                cs->af_continuous = (val != 0U) ? 0U : 1U;
+                if (ctrl->ops.set_focus_auto != NULL) {
+                    (void)ctrl->ops.set_focus_auto(ctrl->ops.ctx, st, cs->af_continuous ? 1 : 0);
+                }
+                break;
+            case 0x0702U: /* Manual focus DAC property */ {
+                uint16_t dac_max = FUXI_VCM_DAC_MAX;
+                QcomCamAfState af_st;
+                if (ctrl->ops.get_focus_state != NULL &&
+                    ctrl->ops.get_focus_state(ctrl->ops.ctx, st, &af_st) == 0 && af_st.dac_max > 0U) {
+                    dac_max = af_st.dac_max;
+                }
+                const uint16_t dac = (val <= (uint32_t)dac_max) ? (uint16_t)val : dac_max;
+                cs->af_continuous    = 0U;
+                cs->manual_focus_dac = dac;
+                if (ctrl->ops.set_focus_auto != NULL) {
+                    (void)ctrl->ops.set_focus_auto(ctrl->ops.ctx, st, 0);
+                }
+                if (ctrl->ops.set_focus_dac != NULL) {
+                    (void)ctrl->ops.set_focus_dac(ctrl->ops.ctx, st, dac);
+                }
+                break;
+            }
+            case 0x841BU: /* Tap AF ROI packed (x_u8<<24)|(y_u8<<16)|(w_u8<<8)|h_u8 (0=reset center) */
+                if (ctrl->ops.set_af_roi != NULL) {
+                    if (val == 0U) {
+                        (void)ctrl->ops.set_af_roi(ctrl->ops.ctx, st, NULL);
+                    } else {
+                        QcomCamAfRoi roi;
+                        memset(&roi, 0, sizeof(roi));
+                        roi.source = QCOM_CAM_AF_ROI_TOUCH;
+                        roi.x_q16  = ((val >> 24) & 0xFFU) << 8;
+                        roi.y_q16  = ((val >> 16) & 0xFFU) << 8;
+                        roi.w_q16  = ((val >> 8)  & 0xFFU) << 8;
+                        roi.h_q16  = (val & 0xFFU) << 8;
+                        roi.weight = 1000U;
+                        (void)ctrl->ops.set_af_roi(ctrl->ops.ctx, st, &roi);
+                    }
+                }
+                break;
+            case 0x0226U: /* AE lock property */
+                cs->ae_locked = (val != 0U) ? 1U : 0U;
+                if (ctrl->ops.set_ae_lock != NULL) {
+                    (void)ctrl->ops.set_ae_lock(ctrl->ops.ctx, st, cs->ae_locked ? 1 : 0);
+                }
+                break;
+            case 0x0204U: /* EV bias compensation (signed Q7.8) */
+                cs->exp_bias_q8 = (int16_t)(val & 0xFFFFU);
+                if (ctrl->ops.set_ae_bias != NULL) {
+                    (void)ctrl->ops.set_ae_bias(ctrl->ops.ctx, st, (int32_t)cs->exp_bias_q8);
+                }
+                break;
+            case 0x030FU: /* AWB lock property */
+                cs->awb_locked = (val != 0U) ? 1U : 0U;
+                if (ctrl->ops.set_awb_lock != NULL) {
+                    (void)ctrl->ops.set_awb_lock(ctrl->ops.ctx, st, cs->awb_locked ? 1 : 0);
+                }
+                break;
+            case 0x0743U: /* Sphere / OIS mode property */
+                cs->sphere_mode = val;
+                cs->ois_mode    = fuxi_h16_sphere_mode_to_ois(val);
+                if (ctrl->ops.set_ois_mode != NULL) {
+                    (void)ctrl->ops.set_ois_mode(ctrl->ops.ctx, st, cs->ois_mode);
+                }
+                break;
+            case 0x0603U: /* Torch level property (0..1000 milli) */
+                cs->torch_level_milli = (val > 1000U) ? 1000U : val;
+                ctrl->strobe_state = (cs->torch_level_milli > 0U) ? 1U : 0U;
+                if (ctrl->ops.set_torch_cct != NULL) {
+                    (void)ctrl->ops.set_torch_cct(ctrl->ops.ctx, cs->torch_level_milli, cs->torch_warm_permille);
+                }
+                if (ctrl->ops.notify_strobe_prop != NULL) {
+                    ctrl->ops.notify_strobe_prop(ctrl->ops.ctx, (cs->torch_level_milli > 0U) ? 1 : 0);
+                }
+                break;
+            case 0x0629U: /* Flash/strobe mode property (0=OFF, 1=AUTO, 2=ON, 3=TORCH) */
+                cs->strobe_armed = (val != 0U) ? 1U : 0U;
+                cs->flash_armed  = (val == FUXI_H16_FLASH_ON || val == FUXI_H16_FLASH_AUTO) ? 1U : 0U;
+                if (ctrl->ops.set_flash_mode != NULL) {
+                    (void)ctrl->ops.set_flash_mode(ctrl->ops.ctx, st, val <= 3U ? val : FUXI_H16_FLASH_AUTO);
+                }
+                break;
+            default:
+                break;
             }
         }
         break;
