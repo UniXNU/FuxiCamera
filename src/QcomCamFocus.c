@@ -1880,6 +1880,27 @@ int qcom_cam_ae_set_roi(QcomCamAeState *ae, const QcomCamAeRoi *roi)
     return 0;
 }
 
+void qcom_cam_ae_set_metering(QcomCamAeState *ae, QcomCamAeMeterMode mode)
+{
+    if (!ae) return;
+    if (mode > QCOM_CAM_AE_METER_ROI) mode = QCOM_CAM_AE_METER_CENTER;
+    ae->metering_mode = mode;
+    if (mode != QCOM_CAM_AE_METER_ROI) {
+        ae->roi_active = 0U;
+    }
+    ae->settled = 0U;
+}
+
+void qcom_cam_ae_set_max_gain(QcomCamAeState *ae, uint32_t max_gain_q8)
+{
+    if (!ae) return;
+    const uint32_t hw_max = qcom_cam_sensor_max_gain_q8(ae->sensor_id);
+    if (max_gain_q8 < 256U) max_gain_q8 = 256U;
+    if (max_gain_q8 > hw_max) max_gain_q8 = hw_max;
+    ae->max_gain_q8 = max_gain_q8;
+    ae->settled     = 0U;
+}
+
 void qcom_cam_ae_set_manual(QcomCamAeState *ae, uint64_t shutter_ns, uint32_t again_q8)
 {
     if (!ae) return;

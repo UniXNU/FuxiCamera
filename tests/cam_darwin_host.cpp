@@ -57,6 +57,12 @@ extern "C" int  qcom_pmic_flash_set_torch(uint32_t level_milli) {
     gTorchLastCh0Ma = level_milli;
     return 0;
 }
+extern "C" int  qcom_pmic_flash_set_torch_cct(uint32_t level_milli, uint32_t warm_permille) {
+    gTorchCalls++;
+    gTorchLastCh0Ma = level_milli;
+    gTorchLastCh1Ma = warm_permille;
+    return 0;
+}
 extern "C" int  qcom_pmic_flash_set_torch_ma(uint32_t ch0_ma, uint32_t ch1_ma) {
     gTorchCalls++;
     gTorchLastCh0Ma = ch0_ma;
@@ -622,6 +628,26 @@ int main()
     assert(qcom_camera_capture_still_yuy2(0u, yuy2, 64u, 48u, 1, 20u) == 0);
     assert(gStrobeCalls == 1u && gStrobeLastTotalMa == 800u && gStrobeLastMs == 200u);
     assert(gStrobeLastWarm >= 200u && gStrobeLastWarm <= 800u && gStrobeEndCalls == 1u);
+
+    /* Verify new PR #8 QcomCameraDarwin APIs: LSC getter, AE metering/cap, torch CCT, strided still capture */
+    QcomCamLscTable lscTbl{};
+    assert(qcom_camera_get_lsc(QCOM_CAM_REAR_MAIN, &lscTbl) == 0);
+    assert(qcom_camera_get_lsc(QCOM_CAM_SENSOR_COUNT, &lscTbl) == -1);
+    assert(qcom_camera_set_ae_metering(0u, QCOM_CAM_AE_METER_SPOT) == 0);
+    assert(qcom_camera_set_ae_metering(0u, QCOM_CAM_AE_METER_CENTER) == 0);
+    assert(qcom_camera_set_ae_max_gain(0u, 2048u) == 0);
+    assert(qcom_camera_set_torch_cct(500u, 650u) == 0);
+    assert(gTorchLastCh0Ma == 500u && gTorchLastCh1Ma == 650u);
+    assert(qcom_camera_set_torch_cct(0u, 500u) == 0);
+
+    uint32_t stillFired = 0u, stillMa = 0u, stillCct = 0u;
+    assert(qcom_camera_capture_still_nv12_strided(0u, stridedNv12, yStr, stridedNv12 + uvOff, uvStr,
+                                                  64u, 48u, 1, 450u, 20u,
+                                                  &stillFired, &stillMa, &stillCct) == 0);
+    assert(stillFired == 1u && stillMa == 800u && stillCct > 0u && gStrobeCalls == 2u && gStrobeLastWarm == 450u);
+    assert(qcom_camera_capture_still_bgra_strided(0u, stridedBgra, bgraStr, 64u, 48u, 0, 0u, 20u,
+                                                  &stillFired, &stillMa, &stillCct) == 0);
+    assert(stillFired == 0u && stillMa == 0u);
 
     /* 4b. Verify persistent 4-worker Gold-core kernel ISP pool ("fuxi-cam-isp0..3")
      *     executes >=128-row frames in parallel with 100% bit-exactness vs 1-band sync! */

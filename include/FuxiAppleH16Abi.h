@@ -1,18 +1,24 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * FuxiAppleH16Abi.h - Pure-C binary ABI definitions for the V57AP iOS 27 (24A446)
- * AppleH16CamIn / AppleH16CamInUserClient pure-kernel camera bridge.
+ * FuxiAppleH16Abi.h - Pure-C V57AP iOS 27.0.1 (24A446) AppleH16CamIn /
+ * AppleH16CamInUserClient binary ABI, 79-slot META writer, calibration NVM /
+ * Q7.56 LSC polynomial builders, and full CISP protocol controller.
  *
- * Every selector count, struct size, field offset, and CISP_CMD_* opcode matches the
- * verified V57AP 24A446 AppleH16CamIn user-client contract.
+ * Every selector count, struct size, field offset, Apple sensor_id, SphereMode
+ * enum, and CISP_CMD_* opcode matches the disassembly-proven V57AP 24A446
+ * kernelcache and userspace H16ISP.mediacapture / H16ISPServices contract.
+ *
+ * 100% pure-integer freestanding C11 (-mgeneral-regs-only safe; zero float/NEON).
  */
 #ifndef FUXI_APPLE_H16_ABI_H
 #define FUXI_APPLE_H16_ABI_H
 
 #include <stddef.h>
 #include <stdint.h>
+#include "QcomCamHw.h"
 #include "QcomCamSensor.h"
 #include "QcomCamFocus.h"
+#include "QcomCamPipeline.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -21,32 +27,92 @@ extern "C" {
 #define FUXI_H16_SELECTOR_COUNT        117U
 #define FUXI_H16_MAX_CHANNELS          6U
 #define FUXI_H16_VAR_STRUCT            0xFFFFFFFFU
+#define FUXI_H16_DIAG_RING_SIZE        64U
+#define FUXI_H16_MAX_PROPS_PER_CH      32U
 
 /* Platform IDs from V57AP AppleH16CamIn platform table (overridable via h16-plat= boot-arg). */
-#define FUXI_H16_PLATFORM_V57          0x0063U /* V57AP DeviceTree /arm-io/isp sensor-type */
-#define FUXI_H16_PLATFORM_V57_PRO      0x0061U /* V57 Pro platform */
+#define FUXI_H16_PLATFORM_V57          0x0063U /* V57AP DeviceTree /arm-io/isp sensor-type (ch1 absent) */
+#define FUXI_H16_PLATFORM_V57_PRO      0x0061U /* V57 Pro 6-ch platform */
+#define FUXI_H16_PLATFORM_V57_PM       0x0062U /* V57 Pro Max 6-ch platform */
 #define FUXI_H16_PLATFORM_16PRO        0x0045U /* 6-channel legacy non-Exclave Pro platform */
 #define FUXI_H16_PLATFORM_15PRO        0x0042U /* 15 Pro platform */
 
-/* Standard Apple H16 ISP channel indices -> Xiaomi 13 (fuxi) verified physical sensors. */
-#define FUXI_H16_CH_REAR_WIDE          0U      /* 'rear' -> Sony IMX800 (0x0800, CSIPHY2) */
-#define FUXI_H16_CH_REAR_TELE          1U      /* 'retl' -> Samsung S5K3K1 (0x30B1, CSIPHY1) */
-#define FUXI_H16_CH_FRONT              2U      /* 'frnt'/'frsw' -> OmniVision OV32C (0x563243, CSIPHY4) */
-#define FUXI_H16_CH_FIRC               3U      /* 'firc' -> Front IR / FaceID (absent on fuxi) */
-#define FUXI_H16_CH_REAR_ULTRAWIDE     4U      /* 'resw' -> OmniVision OV13B10 (0x560D42, CSIPHY0) */
-#define FUXI_H16_CH_LIDAR              5U      /* 'jspr' -> Jasper / LiDAR (absent on fuxi) */
+/* Authentic V57AP CMCapture.framework/V57/ & appleh16camerad Apple sensor_id values. */
+#define FUXI_H16_APPLE_SID_V57_WIDE       0x0904U /* 2308: PortTypeBack ('rear', ch0) on V57AP 0x63 */
+#define FUXI_H16_APPLE_SID_V57_PRO_WIDE   0x0903U /* 2307: PortTypeBack ('rear', ch0) on 0x61/0x62 */
+#define FUXI_H16_APPLE_SID_V57_TELE       0x0973U /* 2419: PortTypeBackTele ('retl', ch1) on 0x61/0x62 */
+#define FUXI_H16_APPLE_SID_V57_FRONT      0x0914U /* 2324: PortTypeFrontSuperWide ('frsw', ch2) */
+#define FUXI_H16_APPLE_SID_V57_FIRC       0x5068U /* 20584: PortTypeFrontInfrared ('firc', ch3) */
+#define FUXI_H16_APPLE_SID_V57_ULTRAWIDE  0x0972U /* 2418: PortTypeBackSuperWide ('resw', ch4) */
+
+/* Standard Apple H16 ISP channel indices -> Xiaomi 13 (fuxi) independent 1:1 streams. */
+#define FUXI_H16_CH_REAR_WIDE          0U /* 'rear' -> Sony IMX800 (stream 0, CSIPHY2) */
+#define FUXI_H16_CH_REAR_TELE          1U /* 'retl' -> Samsung S5K3K1 (stream 3, CSIPHY1) */
+#define FUXI_H16_CH_FRONT              2U /* 'frsw' -> OmniVision OV32C (stream 1, CSIPHY4) */
+#define FUXI_H16_CH_FIRC               3U /* 'firc' -> Front IR / FaceID (absent on fuxi) */
+#define FUXI_H16_CH_REAR_ULTRAWIDE     4U /* 'resw' -> OmniVision OV13B10 (stream 2, CSIPHY0) */
+#define FUXI_H16_CH_LIDAR              5U /* 'jspr' -> Jasper / LiDAR (absent on fuxi) */
 
 /* Selector flags */
 #define FUXI_H16_SEL_FLAG_NONE         0U
 #define FUXI_H16_SEL_FLAG_ASYNC        (1U << 0)
 #define FUXI_H16_SEL_FLAG_UNSUPPORTED  (1U << 1)
 
+/* Exact XNU IOReturn codes used by AppleH16CamIn (pure integer for host + kernel parity). */
+#define FUXI_H16_RC_SUCCESS            ((int32_t)0)
+#define FUXI_H16_RC_ERROR              ((int32_t)0xE00002BCU)
+#define FUXI_H16_RC_NO_RESOURCES       ((int32_t)0xE00002BEU)
+#define FUXI_H16_RC_NO_DEVICE          ((int32_t)0xE00002C0U)
+#define FUXI_H16_RC_BAD_ARGUMENT       ((int32_t)0xE00002C2U)
+#define FUXI_H16_RC_UNSUPPORTED        ((int32_t)0xE00002C7U)
+#define FUXI_H16_RC_NOT_READY          ((int32_t)0xE00002D8U)
+#define FUXI_H16_RC_NOT_PERMITTED      ((int32_t)0xE00002E2U)
+#define FUXI_H16_RC_NO_POWER           ((int32_t)0xE00002E3U)
+#define FUXI_H16_RC_NO_MEDIA           ((int32_t)0xE00002E4U)
+
 /* CISP_CMD reply status field (+0x06) */
 #define FUXI_H16_CISP_STATUS_OK          0U
 #define FUXI_H16_CISP_STATUS_ERROR       1U
 #define FUXI_H16_CISP_STATUS_UNSUPPORTED 2U
 
-/* Verified host -> ISP CISP_CMD_* opcodes */
+/* Flash modes matching QcomCamFlashMode (0=OFF, 1=AUTO, 2=ON, 3=TORCH) */
+#define FUXI_H16_FLASH_OFF               0U
+#define FUXI_H16_FLASH_AUTO              1U
+#define FUXI_H16_FLASH_ON                2U
+#define FUXI_H16_FLASH_TORCH             3U
+
+/* Authentic V57AP 0x0743 SphereMode enum (H16ISP.mediacapture 0x24eb9a520..0x24eb9aab0) */
+#define FUXI_H16_SPHERE_INACTIVE         0U
+#define FUXI_H16_SPHERE_ACTIVE           1U
+#define FUXI_H16_SPHERE_LOCK             2U
+#define FUXI_H16_SPHERE_CENTER_LOCK      3U
+#define FUXI_H16_SPHERE_OFF              4U
+#define FUXI_H16_SPHERE_VIDEO            5U
+#define FUXI_H16_SPHERE_CENTER_SAG_LOCK  7U
+#define FUXI_H16_SPHERE_STILL_PREVIEW    9U
+#define FUXI_H16_SPHERE_VIDEO_HIGH_RANGE 10U
+
+/* Seamless ch0 zoom thresholds in Q8 (256 = 1.0x) */
+#define FUXI_H16_ZOOM_1X_Q8              256U
+#define FUXI_H16_ZOOM_2X_ISZ_Q8          512U /* 2.0x -> IMX800 M06 2x ISZ remosaic */
+#define FUXI_H16_ZOOM_TELE_PREWARM_Q8    691U /* ~2.7x -> pre-warm S5K3K1 stream 3 */
+#define FUXI_H16_ZOOM_TELE_SWITCH_Q8     768U /* 3.0x -> switch ch0 backing to physical S5K3K1 stream 3 */
+#define FUXI_H16_ZOOM_TELE_OPTICAL_Q8    819U /* ~3.2x optical tele */
+
+/* Exact IEEE-754 float32 bit patterns for SensorConfig.ISOBase (+0x6c), ZERO float instructions. */
+#define FUXI_H16_ISO_BASE_50_F32_BITS    0x42480000U /* 50.0f */
+#define FUXI_H16_ISO_BASE_100_F32_BITS   0x42C80000U /* 100.0f */
+
+/* Exact SEL 95 (GetChannelCalibrationNVM) and SEL 102 (GetChannelLSCPolyCoeffs) constants */
+#define FUXI_H16_CAL_NVM_BYTES           8476U       /* 0x211c */
+#define FUXI_H16_CAL_NVM_TYPE_CIC        0U
+#define FUXI_H16_CAL_NVM_TYPE_LSC        1U
+#define FUXI_H16_CAL_NVM_TYPE_LUMA       2U
+#define FUXI_H16_CAL_NVM_TYPE_GIC        3U
+#define FUXI_H16_LSC_POLY_BYTES          72U         /* 0x48 */
+#define FUXI_H16_LSC_Q56_ONE             ((int64_t)(1ULL << 56))
+
+/* Verified host -> ISP CISP_CMD_* opcodes (V57AP kernel.macho + H16ISP.mediacapture) */
 enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_START                     = 0x0000U,
     FUXI_CISP_CMD_STOP                      = 0x0001U,
@@ -63,6 +129,8 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_TUNABLE_APPLY             = 0x0025U,
     FUXI_CISP_CMD_CED_DISABLE               = 0x0026U,
     FUXI_CISP_CMD_ALS_SENSOR_POWER_SET      = 0x0027U,
+
+    /* Channel lifecycle, config, pools & properties (0x01xx) */
     FUXI_CISP_CMD_CH_START                  = 0x0100U,
     FUXI_CISP_CMD_CH_STOP                   = 0x0101U,
     FUXI_CISP_CMD_CH_BUFFER_RETURN          = 0x0104U,
@@ -71,33 +139,126 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_CH_INFO_GET               = 0x010DU,
     FUXI_CISP_CMD_CH_SET_FILE_LOAD          = 0x0111U,
     FUXI_CISP_CMD_PROCESS_RAW_RELEASE       = 0x0113U,
+    FUXI_CISP_CMD_CH_STREAM_PARAM           = 0x0115U,
     FUXI_CISP_CMD_CH_BUFFER_POOL_IDS_GET    = 0x0116U,
+    FUXI_CISP_CMD_CH_BUFFER_POOL_CONFIG     = 0x0117U,
     FUXI_CISP_CMD_CH_DATA_FILE_LOAD         = 0x0118U,
+    FUXI_CISP_CMD_CH_PROPERTY_READ          = 0x0121U,
     FUXI_CISP_CMD_CH_PROPERTY_WRITE         = 0x0122U,
-    FUXI_CISP_CMD_MULTICAM_SESSION_DESTROY  = 0x0134U,
+    FUXI_CISP_CMD_CH_STILL_AUX_0132         = 0x0132U,
+    FUXI_CISP_CMD_CH_STILL_AUX_0135         = 0x0135U,
+    FUXI_CISP_CMD_CH_OIS_EXTENDED_STROKE    = 0x0137U,
+    FUXI_CISP_CMD_CH_CAPTURE_CONFIG         = 0x0140U,
     FUXI_CISP_CMD_CH_LSC_POLY_COEFFS_GET    = 0x0142U,
+    FUXI_CISP_CMD_CH_SYSCFG_KEY_SET         = 0x014AU,
+    FUXI_CISP_CMD_CH_STILL_AUX_014F         = 0x014FU,
     FUXI_CISP_CMD_CH_DATA_FILE_MULTI_LOAD   = 0x0153U,
+    FUXI_CISP_CMD_CH_MANUAL_AWB_GAINS       = 0x0158U,
+    FUXI_CISP_CMD_CH_FLASH_AUX_AWB_GAINS    = 0x0159U,
     FUXI_CISP_CMD_ROMEO_STATUS_GET          = 0x0168U,
+
+    /* AE, Frame Rate, Flash AE & Bracket Capture (0x02xx / 0x82xx) */
+    FUXI_CISP_CMD_AE_ENABLE                 = 0x0200U,
+    FUXI_CISP_CMD_AE_DISABLE                = 0x0201U,
+    FUXI_CISP_CMD_AE_EXPOSURE_BIAS          = 0x0204U,
+    FUXI_CISP_CMD_SET_MAX_FRAMERATE         = 0x0208U,
+    FUXI_CISP_CMD_GET_MAX_FRAMERATE         = 0x0209U,
+    FUXI_CISP_CMD_SET_MIN_FRAMERATE         = 0x020AU,
+    FUXI_CISP_CMD_GET_MIN_FRAMERATE         = 0x020BU,
+    FUXI_CISP_CMD_AE_MAX_GAIN               = 0x020CU,
+    FUXI_CISP_CMD_AE_LOCK_NOW               = 0x0226U,
+    FUXI_CISP_CMD_AE_UNLOCK_NOW             = 0x0227U,
+    FUXI_CISP_CMD_FLASH_PREFLASH_CONFIG     = 0x0234U,
+    FUXI_CISP_CMD_AE_LIMIT_RANGE_LO         = 0x0235U,
+    FUXI_CISP_CMD_AE_LIMIT_RANGE_HI         = 0x0237U,
+    FUXI_CISP_CMD_AE_MANUAL_NOW             = 0x023CU,
+    FUXI_CISP_CMD_STILL_BRACKET_TRIGGER     = 0x023DU,
+    FUXI_CISP_CMD_FLASH_AE_METERING         = 0x024AU,
+    FUXI_CISP_CMD_STILL_BRACKET_TRIGGER_EXT = 0x024DU,
+    FUXI_CISP_CMD_AE_WINDOW_PARAMS          = 0x8200U,
+    FUXI_CISP_CMD_AE_METERING_MODE          = 0x8206U,
+
+    /* AWB & Color Lock (0x03xx / 0x0Axx) */
+    FUXI_CISP_CMD_AWB_LOCK_NOW              = 0x030FU,
+    FUXI_CISP_CMD_AWB_UNLOCK_NOW            = 0x0310U,
+    FUXI_CISP_CMD_AWB_1ST_GAIN_MANUAL       = 0x0311U,
+    FUXI_CISP_CMD_AWB_MANUAL_GAIN           = 0x0312U,
+    FUXI_CISP_CMD_COLOR_LOCK_A2B            = 0x0A2BU,
+    FUXI_CISP_CMD_COLOR_UNLOCK_A2C          = 0x0A2CU,
+    FUXI_CISP_CMD_COLOR_LSC_LOCK_A32        = 0x0A32U,
+    FUXI_CISP_CMD_STILL_CAPTURE_PARAMS      = 0x0A3FU,
+
+    /* Autofocus (0x04xx / 0x84xx) */
+    FUXI_CISP_CMD_AF_ASSIST_ENABLE          = 0x0400U,
+    FUXI_CISP_CMD_AF_EARLY_OUT              = 0x0403U,
+    FUXI_CISP_CMD_AF_NOW                    = 0x8408U,
+    FUXI_CISP_CMD_AF_MODE_SET               = 0x8409U,
+    FUXI_CISP_CMD_AF_CONTINUOUS_OR_LOCK     = 0x840FU,
+    FUXI_CISP_CMD_AF_HINT_NOW               = 0x8413U,
+    FUXI_CISP_CMD_AF_WINDOW_PARAMS          = 0x841BU,
+    FUXI_CISP_CMD_AF_GROUP_WINDOW_PARAMS    = 0x841CU,
+
+    /* NVM / Sensor Boot (0x05xx) */
     FUXI_CISP_CMD_CH_NVM_READ               = 0x0501U,
     FUXI_CISP_CMD_CH_SENSOR_BOOT            = 0x0523U,
+
+    /* Torch / Strobe / Pearl / ISP Version (0x06xx) */
+    FUXI_CISP_CMD_TORCH_OFF                 = 0x0602U,
+    FUXI_CISP_CMD_TORCH_LEVEL               = 0x0603U,
+    FUXI_CISP_CMD_TORCH_COLOR_SET           = 0x0606U,
+    FUXI_CISP_CMD_TORCH_LEVEL_OVERRIDE      = 0x0612U,
     FUXI_CISP_CMD_PEARL_AUTH_061D           = 0x061DU,
+    FUXI_CISP_CMD_STROBE_STATE_SET          = 0x0629U,
+    FUXI_CISP_CMD_STROBE_STATE_GET          = 0x062AU,
     FUXI_CISP_CMD_ISP_VERSION_REV_GET       = 0x0632U,
+
+    /* Focus Actuator & OIS / Sphere (0x07xx) */
     FUXI_CISP_CMD_CH_EXTRA_INFO_GET         = 0x0701U,
+    FUXI_CISP_CMD_MANUAL_FOCUS_NOW          = 0x0702U,
+    FUXI_CISP_CMD_OIS_POSITION_SET          = 0x0740U,
+    FUXI_CISP_CMD_SPHERE_MODE_SET           = 0x0743U,
+    FUXI_CISP_CMD_OIS_ACTUATOR_SET          = 0x074AU,
+
+    /* Crop, Color Biases & Zoom (0x08xx) */
+    FUXI_CISP_CMD_CH_CROP_SET               = 0x0801U,
+    FUXI_CISP_CMD_COLOR_CAL_BIAS_HI         = 0x0805U,
+    FUXI_CISP_CMD_COLOR_CAL_BIAS_LO         = 0x0808U,
+    FUXI_CISP_CMD_ZOOM_FACTOR_SET           = 0x0810U,
+
+    /* Output Config & Still Pools (0x0Bxx) */
+    FUXI_CISP_CMD_OUTPUT_CONFIG_SET         = 0x0B01U,
+    FUXI_CISP_CMD_STILL_RAW_POOL_ACTIVATE   = 0x0B07U,
+    FUXI_CISP_CMD_STILL_META_POOL_ACTIVATE  = 0x0B0AU,
+    FUXI_CISP_CMD_STILL_POOL_ACTIVATE       = 0x0B0BU,
+
+    /* Face / Scalar / Still Trigger / MultiCam (0x0Dxx / 0x20xx / 0x30xx / 0x34xx) */
     FUXI_CISP_CMD_CH_FACE_EXTRINSICS        = 0x0D0EU,
     FUXI_CISP_CMD_SCALAR_200D               = 0x200DU,
+    FUXI_CISP_CMD_STILL_FLASH_TRIGGER       = 0x3003U,
     FUXI_CISP_CMD_IPC_ENDPOINT_SET2         = 0x300CU,
+    FUXI_CISP_CMD_MULTICAM_SESSION_CREATE   = 0x3400U,
+    FUXI_CISP_CMD_MULTICAM_SESSION_DESTROY  = 0x3401U, /* Exact V57AP SEL 69 opcode! */
 };
 
-/* Buffer pool types reported by CISP_CMD 0x0116 */
+/* Buffer pool types reported by CISP_CMD 0x0116 & FrameReceiver */
 #define FUXI_H16_POOL_TYPE_META             0U
 #define FUXI_H16_POOL_TYPE_VIDEO            1U
 #define FUXI_H16_POOL_TYPE_PREVIEW          2U
+#define FUXI_H16_POOL_TYPE_STILL            3U
+#define FUXI_H16_POOL_TYPE_STILL_RAW        4U
 #define FUXI_H16_POOL_TYPE_STILL_META       8U
 
 /* Stable pool IDs assigned per channel (ch * 16 + type) */
 #define FUXI_H16_MAKE_POOL_ID(ch, ptype)    ((uint16_t)(((ch) << 4) | ((ptype) & 0x0FU)))
 #define FUXI_H16_POOL_CH(pool_id)           (((uint32_t)(pool_id) >> 4) & 0x0FU)
 #define FUXI_H16_POOL_TYPE(pool_id)         ((uint32_t)(pool_id) & 0x0FU)
+
+/* Capture paths separating PREVIEW, VIDEO, and STILL behavior */
+typedef enum FuxiH16CapturePath {
+    FUXI_H16_PATH_PREVIEW = 0,
+    FUXI_H16_PATH_VIDEO   = 1,
+    FUXI_H16_PATH_STILL   = 2,
+} FuxiH16CapturePath;
 
 /* Selector specification entry (exact V57AP dispatch dimensions) */
 typedef struct FuxiH16SelectorSpec {
@@ -119,32 +280,32 @@ typedef struct __attribute__((packed)) FuxiH16ChannelInfo {
     uint32_t reserved0;         /* +0x00 */
     uint8_t  valid;             /* +0x04: MUST be 1 or SEL 14 returns 0xe00002e4 */
     uint8_t  pad5;              /* +0x05 */
-    uint16_t sensor_id;         /* +0x06: sensor ID from 0x010d +0x20 */
-    uint16_t field08;           /* +0x08 */
-    uint16_t field0a;           /* +0x0a */
+    uint16_t sensor_id;         /* +0x06: authentic Apple V57AP sensor_id from 0x010d +0x20 */
+    uint16_t field08;           /* +0x08: from 0x010d +0x14 */
+    uint16_t field0a;           /* +0x0a: from 0x010d +0x18 */
     uint8_t  pad0c[8];          /* +0x0c..0x13 */
     uint8_t  nvm_prefix[16];    /* +0x14..0x23: first 16B of sensor EEPROM NVM */
-    uint8_t  sensor_sn[8];      /* +0x24..0x2b */
-    char     module_sn[32];     /* +0x2c..0x4b */
-    char     camera_snum[19];   /* +0x4c..0x5e */
-    uint8_t  field5f;           /* +0x5f */
-    uint32_t field60;           /* +0x60 */
-    uint8_t  focus_actuator_id; /* +0x64 */
+    uint8_t  sensor_sn[8];      /* +0x24..0x2b: from 0x010d +0x84 */
+    char     module_sn[32];     /* +0x2c..0x4b: from 0x010d +0x9e */
+    char     camera_snum[19];   /* +0x4c..0x5e: from 0x010d +0x150 */
+    uint8_t  field5f;           /* +0x5f: from 0x010d +0x1a */
+    uint32_t field60;           /* +0x60: from 0x010d +0x34 */
+    uint8_t  focus_actuator_id; /* +0x64: from 0x010d +0x1b */
     uint8_t  pad65;             /* +0x65 */
-    uint32_t field66;           /* +0x66 (unaligned in wire format) */
+    uint32_t field66;           /* +0x66: from 0x0701 +0x0c (unaligned in wire format) */
     uint16_t pad6a;             /* +0x6a */
-    uint32_t has_focus_actuator;/* +0x6c */
-    uint32_t field70;           /* +0x70 */
-    uint16_t field74;           /* +0x74 */
+    uint32_t has_focus_actuator;/* +0x6c: from 0x010d +0x30 & 1 */
+    uint32_t field70;           /* +0x70: (uint32_t)(uint8_t)0x010d +0x3c */
+    uint16_t field74;           /* +0x74: from 0x010d +0xd0 */
     uint16_t pad76;             /* +0x76 */
-    uint32_t field78;           /* +0x78 */
-    uint32_t field7c;           /* +0x7c */
-    int32_t  field80;           /* +0x80 */
-    uint16_t field84;           /* +0x84 */
-    uint16_t field86;           /* +0x86 */
-    uint8_t  field88;           /* +0x88 */
+    uint32_t field78;           /* +0x78: from 0x010d +0xd4 */
+    uint32_t field7c;           /* +0x7c: from 0x010d +0x2c */
+    int32_t  field80;           /* +0x80: (int32_t)(int8_t)0x010d +0xfc */
+    uint16_t field84;           /* +0x84: from 0x010d +0x9c */
+    uint16_t field86;           /* +0x86: from 0x010d +0x118 */
+    uint8_t  field88;           /* +0x88: from 0x010d +0x163 */
     uint8_t  pad89[3];          /* +0x89..0x8b */
-    uint32_t field8c[4];        /* +0x8c..0x9b */
+    uint32_t field8c[4];        /* +0x8c..0x9b: 0x010d +0x168..+0x177 interleaved [w0,w2,w1,w3] */
 } FuxiH16ChannelInfo;
 
 /* SEL 15: GetISPInfo (24 bytes) */
@@ -160,7 +321,7 @@ typedef struct FuxiH16IspInfo {
     uint8_t  pad[3];
 } FuxiH16IspInfo;
 
-/* SEL 28: SensorConfig (212 bytes, opaque firmware struct copied from 0x0106 +0x10..+0xe3) */
+/* SEL 28 / 0x0106: SensorConfig (212 bytes = 53 words, exact H16ISP.mediacapture consumer layout) */
 typedef struct FuxiH16SensorConfig {
     uint32_t words[53];
 } FuxiH16SensorConfig;
@@ -194,6 +355,343 @@ typedef struct FuxiH16PoolEntry {
     uint32_t words[7];          /* +0x04..0x1f */
 } FuxiH16PoolEntry;
 
+/* SEL 95 type=1: GetChannelCalibrationNVM LSC layout (8,476 bytes = 0x211c) */
+typedef struct __attribute__((packed)) FuxiH16CalNvmLsc {
+    uint16_t num_x;             /* +0x0000: horizontal grid nodes (1..27; Xiaomi 13 = 17) */
+    uint16_t num_y;             /* +0x0002: vertical grid nodes   (1..38; Xiaomi 13 = 13) */
+    uint32_t x_nodes[27];       /* +0x0004..+0x006f: X node sensor pixel positions */
+    uint32_t y_nodes[38];       /* +0x0070..+0x0107: Y node sensor pixel positions */
+    uint8_t  lsc_table[0x2010]; /* +0x0108..+0x2117: 8,208 B packed 4-ch LSC gains */
+    uint16_t data_len;          /* +0x2118: active byte length inside lsc_table (<= 0x2010) */
+    uint8_t  bit_depth;         /* +0x211a: gain bit depth (>= 8; 10 for Q10) */
+    uint8_t  valid;             /* +0x211b: 1 = valid, else SEL 95 returns kIOReturnNoMedia */
+} FuxiH16CalNvmLsc;
+
+/* SEL 102 / CISP 0x0142: GetChannelLSCPolyCoeffs (72 bytes = 0x48, 7 x int64_t Q7.56!) */
+typedef struct __attribute__((packed)) FuxiH16LscPolyCoeffs {
+    uint32_t status;            /* +0x00 */
+    uint16_t opcode;            /* +0x04 = 0x0142 */
+    uint16_t flags;             /* +0x06 */
+    uint32_t channel;           /* +0x08 */
+    uint32_t config_idx;        /* +0x0c */
+    int64_t  coeffs[7];         /* +0x10..+0x47: 7 x signed Q7.56 fixed-point! */
+} FuxiH16LscPolyCoeffs;
+
+/* SEL 68: CreateMultiCameraSession input (52 bytes) */
+typedef struct __attribute__((packed)) FuxiH16MultiCamSessionIn {
+    uint16_t num_groups;        /* +0x00: 1..3 */
+    uint16_t pad02;             /* +0x02 */
+    uint32_t chan_params[6];    /* +0x04..+0x1b */
+    struct __attribute__((packed)) {
+        uint16_t ch_mask;       /* +0x00 */
+        uint16_t field2;        /* +0x02 */
+        uint32_t field4;        /* +0x04 */
+    } groups[3];                /* +0x1c..+0x33 */
+} FuxiH16MultiCamSessionIn;
+
+/* CISP_CMD 0x3400: MultiCam Session Create (76 bytes = 0x4c) */
+typedef struct __attribute__((packed)) FuxiH16CispMultiCamCreate {
+    FuxiH16CispCmdHeader hdr;   /* +0x00..+0x07: opcode = 0x3400 */
+    uint16_t total_channels;    /* +0x08: popcount(union_mask) */
+    uint16_t union_mask;        /* +0x0a: OR of all group masks */
+    uint32_t chan_params[6];    /* +0x0c..+0x23 */
+    uint16_t num_groups;        /* +0x24 */
+    uint16_t pad26;             /* +0x26 */
+    struct __attribute__((packed)) {
+        uint16_t popcount;      /* +0x00 */
+        uint16_t mask;          /* +0x02 */
+        uint32_t field4;        /* +0x04 */
+        uint16_t field2;        /* +0x08 */
+        uint16_t pad0a;         /* +0x0a */
+    } groups[3];                /* +0x28..+0x4b */
+} FuxiH16CispMultiCamCreate;
+
+/* Authentic V57AP 79-slot META / STILL_META header (336 bytes = 0x150) */
+#define FUXI_H16_META_MAX_SLOTS            79U
+#define FUXI_H16_META_SLOT_INPUT           0U
+#define FUXI_H16_META_SLOT_OUTPUT          1U
+#define FUXI_H16_META_SLOT_AE              2U
+#define FUXI_H16_META_SLOT_AF              3U
+#define FUXI_H16_META_SLOT_AWB             4U
+#define FUXI_H16_META_SLOT_OIS             13U
+#define FUXI_H16_META_SLOT_MOTION_INFO     21U
+
+/* Proven section sizes inside META / STILL_META */
+#define FUXI_H16_META_SZ_INPUT             0x0300U /* 768 B */
+#define FUXI_H16_META_SZ_OUTPUT            0x0100U /* 256 B */
+#define FUXI_H16_META_SZ_AE                0x1704U /* 5,892 B (ispDGain at +0x1484) */
+#define FUXI_H16_META_SZ_AF                0x0EB8U /* 3,768 B */
+#define FUXI_H16_META_SZ_AWB               0x054CU /* 1,356 B */
+#define FUXI_H16_META_SZ_OIS               0xEE70U /* 61,040 B (510 x 0x5c Hall samples at +0x08) */
+#define FUXI_H16_META_SZ_MOTION            0x2B00U /* 11,008 B */
+#define FUXI_H16_META_OIS_SAMPLE_STRIDE    0x5CU   /* 92 B */
+#define FUXI_H16_META_OIS_MAX_SAMPLES      510U
+
+/* Slot 1 (Shared Output) internal offsets */
+#define FUXI_H16_META_OUT_OFF_WIDTH        0x0004U
+#define FUXI_H16_META_OUT_OFF_HEIGHT       0x0006U
+#define FUXI_H16_META_OUT_OFF_HIST_EN      0x0008U
+#define FUXI_H16_META_OUT_OFF_HIST_BIN     0x000AU
+#define FUXI_H16_META_OUT_OFF_LUX_F64      0x0010U
+#define FUXI_H16_META_OUT_OFF_SCALER_RECT  0x0018U
+#define FUXI_H16_META_OUT_OFF_PREV_PRI     0x0020U
+#define FUXI_H16_META_OUT_OFF_PREV_SEC     0x0028U
+#define FUXI_H16_META_OUT_OFF_STILL_RECT   0x0030U
+#define FUXI_H16_META_OUT_OFF_STILL_FLAG   0x0038U /* bStillCapture: 1=still, 0=preview/video */
+
+typedef struct __attribute__((packed)) FuxiH16MetaHeader {
+    uint32_t meta_version;              /* +0x00 */
+    uint64_t capture_timestamp;         /* +0x04 (unaligned Mach/ISP ticks) */
+    uint32_t frame_counter;             /* +0x0c */
+    uint32_t total_descriptors;         /* +0x10 (<= 79) */
+    uint32_t section_offsets[FUXI_H16_META_MAX_SLOTS]; /* +0x14..+0x14f */
+} FuxiH16MetaHeader;
+
+/* 64-entry hardware diagnostic ring */
+typedef struct FuxiH16DiagEntry {
+    uint32_t seq;
+    uint16_t sel_or_op;
+    uint8_t  channel;
+    uint8_t  is_cisp;
+    int32_t  rc;
+} FuxiH16DiagEntry;
+
+typedef struct FuxiH16DiagRing {
+    uint32_t         write_idx;
+    uint32_t         total_events;
+    FuxiH16DiagEntry entries[FUXI_H16_DIAG_RING_SIZE];
+} FuxiH16DiagRing;
+
+/* Input snapshot used to synthesize an authentic 79-slot V57AP META / STILL_META buffer */
+typedef struct FuxiH16MetaSnapshot {
+    uint32_t              channel;
+    uint16_t              apple_sensor_id;
+    uint8_t               cfg_idx;
+    uint8_t               is_still;
+    uint8_t               capture_path;     /* FuxiH16CapturePath */
+    uint8_t               bayer_phase;      /* 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR */
+    uint8_t               has_vcm;
+    uint8_t               has_ois;
+    uint8_t               flash_available;
+    uint8_t               flash_fired;
+    uint8_t               lsc_from_eeprom;
+    uint8_t               pdaf_active;
+    uint16_t              raw_width;
+    uint16_t              raw_height;
+    uint16_t              raw_stride;
+    uint16_t              full_width;
+    uint16_t              full_height;
+    uint16_t              bin_h;
+    uint16_t              bin_v;
+    uint16_t              out_width;
+    uint16_t              out_height;
+    uint16_t              crop[4];          /* x, y, w, h */
+    uint16_t              zoom_q8;
+    uint16_t              strobe_current_ma;
+    uint16_t              strobe_cct_k;
+    uint16_t              af_mode;
+    uint16_t              ae_metering_mode;
+    uint16_t              color_bias[4];    /* hiRg, hiBg, loRg, loBg */
+    uint32_t              frame_seq;
+    uint32_t              fps_q8;
+    uint32_t              readout_time_us;
+    uint32_t              black_level10;
+    uint32_t              sphere_mode;
+    uint32_t              sphere_status;
+    uint32_t              exp_bias_tag;
+    uint32_t              manual_ae_tag;
+    uint32_t              manual_focus_tag;
+    uint32_t              af_now_tag;
+    uint32_t              manual_awb_tag;
+    uint8_t               bracketing_active;
+    uint8_t               bracketing_count;
+    uint8_t               bracketing_last;
+    uint8_t               pad_b;
+    uint64_t              capture_ts;
+    uint64_t              torch_on_ts;
+    uint64_t              torch_off_ts;
+    uint64_t              preflash_on_ts;
+    uint64_t              preflash_off_ts;
+    QcomCamSensorId       phys_sensor;
+    QcomCamera3ATelemetry t3a;
+    QcomCamAfState        af;
+    QcomCamEepromCal      eeprom;
+    QcomCamOisHallBatch   hall;
+} FuxiH16MetaSnapshot;
+
+/* Backend callback table bridging pure-C FuxiH16Controller to QcomCameraDarwin / host mocks. */
+typedef struct FuxiH16Ops {
+    void *ctx;
+    int      (*channel_probed)(void *ctx, uint32_t ch, uint32_t *out_chip_id);
+    int      (*tele_hw_probed)(void *ctx); /* Physical S5K3K1 Tele availability for 3.2x zoom */
+    int      (*get_eeprom)(void *ctx, QcomCamSensorId sid, QcomCamEepromCal *out);
+    int      (*get_lsc)(void *ctx, QcomCamSensorId sid, QcomCamLscTable *out);
+
+    int      (*start_stream)(void *ctx, uint32_t stream_idx, QcomCamModeId mode);
+    void     (*stop_stream)(void *ctx, uint32_t stream_idx);
+    int      (*set_mode)(void *ctx, uint32_t stream_idx, QcomCamModeId mode);
+
+    int      (*set_focus_auto)(void *ctx, uint32_t stream_idx, int auto_enable);
+    int      (*set_focus_dac)(void *ctx, uint32_t stream_idx, uint16_t dac);
+    int      (*set_af_roi)(void *ctx, uint32_t stream_idx, const QcomCamAfRoi *roi);
+    int      (*update_face_roi)(void *ctx, uint32_t stream_idx, const QcomCamAfRoi *roi, int present);
+    int      (*trigger_af)(void *ctx, uint32_t stream_idx);
+
+    int      (*set_ae_auto)(void *ctx, uint32_t stream_idx, int auto_enable);
+    int      (*set_ae_lock)(void *ctx, uint32_t stream_idx, int lock);
+    int      (*set_ae_bias)(void *ctx, uint32_t stream_idx, int32_t bias_ev_q8);
+    int      (*set_ae_roi)(void *ctx, uint32_t stream_idx, const QcomCamAeRoi *roi);
+    int      (*set_ae_metering)(void *ctx, uint32_t stream_idx, QcomCamAeMeterMode mode);
+    int      (*set_ae_max_gain)(void *ctx, uint32_t stream_idx, uint32_t max_gain_q8);
+    int      (*set_manual_ae)(void *ctx, uint32_t stream_idx, uint64_t shutter_ns, uint32_t again_q8);
+
+    int      (*set_awb_lock)(void *ctx, uint32_t stream_idx, int lock);
+    int      (*set_wb_auto)(void *ctx, uint32_t stream_idx, int auto_enable);
+    int      (*set_manual_awb)(void *ctx, uint32_t stream_idx, uint32_t r_q12, uint32_t g_q12, uint32_t b_q12);
+
+    int      (*set_ois_mode)(void *ctx, uint32_t stream_idx, QcomCamOisMode mode);
+    int      (*set_ois_gyro_role)(void *ctx, uint32_t stream_idx, int is_master);
+    int      (*read_ois_hall)(void *ctx, uint32_t stream_idx, uint64_t qtime_ns, QcomCamOisHallBatch *out);
+
+    int      (*set_isp_quality)(void *ctx, uint32_t stream_idx, QcomCamIspQuality quality);
+
+    int      (*flash_available)(void *ctx);
+    int      (*set_flash_mode)(void *ctx, uint32_t stream_idx, uint32_t flash_mode);
+    int      (*set_torch_cct)(void *ctx, uint32_t level_milli, uint32_t warm_permille);
+    void     (*notify_strobe_prop)(void *ctx, int enabled);
+
+    int      (*get_3a_telemetry)(void *ctx, uint32_t stream_idx, QcomCamera3ATelemetry *out);
+    int      (*get_focus_state)(void *ctx, uint32_t stream_idx, QcomCamAfState *out);
+    int      (*get_pdaf_telemetry)(void *ctx, uint32_t stream_idx, uint8_t *out_pd_active);
+
+    uint64_t (*now_abs_ns)(void *ctx);
+    uint64_t (*now_cont_ns)(void *ctx);
+} FuxiH16Ops;
+
+typedef struct FuxiH16PropEntry {
+    uint32_t prop_id;
+    uint32_t value;
+    uint8_t  valid;
+    uint8_t  pad[3];
+} FuxiH16PropEntry;
+
+/* Complete per-channel runtime state (heap-allocated inside FuxiH16Controller). */
+typedef struct FuxiH16ChState {
+    uint32_t         selected_cfg;
+    uint32_t         setfile_size;
+    uint32_t         backing_stream;     /* Active stream index (0..3); ch0 switches 0 <-> 3 on >=3.0x zoom */
+    QcomCamModeId    base_mode;          /* User/FPS selected mode before zoom override */
+    QcomCamModeId    active_mode;        /* Currently programmed hardware sensor mode */
+    uint8_t          capture_path;       /* FuxiH16CapturePath */
+    uint8_t          tele_zoom_active;   /* 1 when ch0 is backed by physical S5K3K1 stream 3 */
+    uint8_t          tele_prewarmed;     /* 1 when ch0 pre-warmed stream 3 near 2.7x..3.0x */
+    uint8_t          isz_2x_active;      /* 1 when ch0 is using IMX800 M06 2x ISZ */
+    uint16_t         zoom_q8;            /* Current zoom factor in Q8 (256 = 1.0x) */
+    uint16_t         crop[4];            /* Active 0x0801 crop {x, y, w, h} */
+    uint32_t         out_w;              /* Last 0x0b01 output width */
+    uint32_t         out_h;              /* Last 0x0b01 output height */
+    uint32_t         out_fmt;            /* Last 0x0b01 pixelFormatId */
+    uint32_t         max_fps_q8;         /* Last 0x0208 max FPS (Q24.8) */
+    uint32_t         min_fps_q8;         /* Last 0x020a min FPS (Q24.8) */
+
+    /* AF state */
+    uint16_t         af_mode;            /* 0x8409: 0=WeightedSum, 1=Matrix */
+    uint8_t          af_continuous;      /* 0x840f */
+    uint8_t          af_assist;          /* 0x0400 */
+    uint32_t         af_now_tag;         /* 0x8408 */
+    uint32_t         manual_focus_tag;   /* 0x0702 */
+    uint16_t         manual_focus_dac;   /* 0x0702 */
+    uint16_t         pad_af;
+
+    /* AE state */
+    uint8_t          ae_enabled;         /* 0x0200/0x0201 */
+    uint8_t          ae_locked;          /* 0x0226/0x0227 */
+    uint8_t          ae_metering_mode;   /* 0x8206 */
+    uint8_t          wait_for_ae_still;  /* 0x0122 prop 0x053f */
+    int16_t          exp_bias_q8;        /* 0x0204 */
+    uint16_t         ae_range_lo;        /* 0x0235 */
+    uint16_t         ae_range_hi;        /* 0x0237 */
+    uint16_t         pad_ae;
+    uint32_t         ae_max_gain_q8;     /* 0x020c */
+    uint32_t         exp_bias_tag;       /* 0x0204 */
+    uint32_t         manual_ae_tag;      /* 0x023c */
+
+    /* AWB / Color state */
+    uint8_t          awb_locked;         /* 0x030f/0x0310 */
+    uint8_t          lsc_color_locked;   /* 0x0a2b/0x0a2c/0x0a32 */
+    uint16_t         color_bias[4];      /* 0x0805/0x0808 */
+    uint32_t         manual_awb_tag;     /* 0x0312 */
+
+    /* OIS / Sphere state */
+    uint32_t         sphere_mode;        /* 0x0743 enum */
+    QcomCamOisMode   ois_mode;           /* Mapped QcomCamOisMode */
+    uint8_t          ois_extended_stroke;/* 0x0137 */
+    uint8_t          pad_ois[3];
+    int16_t          ois_actuator[2];    /* 0x074a */
+    int32_t          ois_pos[2];         /* 0x0740 */
+
+    /* Flash / Strobe / Torch state */
+    uint8_t          strobe_flags[2];    /* 0x0629 / 0x062a */
+    uint8_t          strobe_armed;       /* 0x0629 */
+    uint8_t          flash_armed;        /* 0x0234 / 0x024a */
+    uint32_t         torch_level_milli;  /* 0x0603 / 0x0612 */
+    uint32_t         torch_warm_permille;/* 0x0606 (default 500) */
+    uint64_t         torch_on_ts;
+    uint64_t         torch_off_ts;
+    uint64_t         preflash_on_ts;
+    uint64_t         preflash_off_ts;
+
+    /* Still / Bracket state */
+    uint16_t         still_pending_frames;
+    uint16_t         still_capture_tag;
+    uint8_t          still_use_flash;
+    uint8_t          still_pools_active;
+    uint8_t          still_params_loaded;
+    uint8_t          bracketing_total;
+    uint8_t          bracketing_idx;
+    uint8_t          last_flash_fired;
+    uint16_t         last_strobe_ma;
+    uint16_t         last_strobe_cct;
+    uint16_t         pad_still;
+
+    /* Per-channel timing & 0x0122 property store */
+    uint64_t         stream_start_abs;
+    uint64_t         stream_total_abs;
+    uint32_t         motion_rate_hz;     /* 0x0122 prop 0x090a */
+    FuxiH16PropEntry props[FUXI_H16_MAX_PROPS_PER_CH];
+} FuxiH16ChState;
+
+typedef struct FuxiH16Controller {
+    FuxiH16Ops       ops;
+    uint32_t         platform_id;
+    uint32_t         isp_version;
+    uint32_t         isp_revision;
+    uint32_t         num_channels;
+    uint8_t          tele_enabled;       /* Default 0 on plat=0x63, 1 on 0x61/0x62/0x45/0x42 */
+    uint8_t          front_af_dt;        /* SEL 83 DT /product/camera/front-auto-focus */
+    uint8_t          preloaded_dt;       /* SEL 15 +0x14 DT /arm-io/isp/pre-loaded */
+    uint8_t          powered_on;
+    uint8_t          firmware_loaded;
+    uint8_t          strobe_state;
+    uint8_t          lidar_state;
+    uint8_t          multicam_active;
+    uint32_t         power_ref_count;
+    uint32_t         power_up_count;
+    uint64_t         power_on_time_ns;
+    uint32_t         active_sensor_mask;
+    uint32_t         streaming_mask;
+    uint32_t         reserved_mask;
+    uint16_t         multicam_union_mask;
+    uint16_t         multicam_num_groups;
+    uint16_t         multicam_group_masks[3];
+    uint16_t         pad_mc;
+    uint32_t         face_extrinsics[3];
+    uint8_t          work_proc_desc[24]; /* SEL 40 stored descriptor */
+    uint32_t         stream_owner_ch[QCOM_CAM_ACTIVE_STREAMS]; /* 0xFF = free */
+    FuxiH16ChState   ch[FUXI_H16_MAX_CHANNELS];
+    FuxiH16DiagRing  diag;
+} FuxiH16Controller;
+
 #ifdef __cplusplus
 #define FUXI_H16_STATIC_ASSERT(cond, msg) static_assert((cond), msg)
 #else
@@ -208,9 +706,19 @@ FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, nvm_prefix) == 0x14U, "Chann
 FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, sensor_sn) == 0x24U, "ChannelInfo.sensor_sn offset");
 FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, module_sn) == 0x2CU, "ChannelInfo.module_sn offset");
 FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, camera_snum) == 0x4CU, "ChannelInfo.camera_snum offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, field5f) == 0x5FU, "ChannelInfo.field5f offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, field60) == 0x60U, "ChannelInfo.field60 offset");
 FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, focus_actuator_id) == 0x64U, "ChannelInfo.focus_actuator_id offset");
 FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, field66) == 0x66U, "ChannelInfo.field66 offset");
 FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, has_focus_actuator) == 0x6CU, "ChannelInfo.has_focus_actuator offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, field70) == 0x70U, "ChannelInfo.field70 offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, field74) == 0x74U, "ChannelInfo.field74 offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, field78) == 0x78U, "ChannelInfo.field78 offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, field7c) == 0x7CU, "ChannelInfo.field7c offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, field80) == 0x80U, "ChannelInfo.field80 offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, field84) == 0x84U, "ChannelInfo.field84 offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, field86) == 0x86U, "ChannelInfo.field86 offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, field88) == 0x88U, "ChannelInfo.field88 offset");
 FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16ChannelInfo, field8c) == 0x8CU, "ChannelInfo.field8c offset");
 FUXI_H16_STATIC_ASSERT(sizeof(FuxiH16IspInfo) == 24U, "FuxiH16IspInfo must be 24 bytes");
 FUXI_H16_STATIC_ASSERT(sizeof(FuxiH16SensorConfig) == 212U, "FuxiH16SensorConfig must be 212 bytes");
@@ -220,41 +728,112 @@ FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16SendBufferItem, pool_id) == 0x20U, "SendB
 FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16SendBufferItem, flags) == 0x30U, "SendBufferItem.flags offset");
 FUXI_H16_STATIC_ASSERT(sizeof(FuxiH16CispCmdHeader) == 8U, "FuxiH16CispCmdHeader must be 8 bytes");
 FUXI_H16_STATIC_ASSERT(sizeof(FuxiH16PoolEntry) == 32U, "FuxiH16PoolEntry must be 32 bytes");
+FUXI_H16_STATIC_ASSERT(sizeof(FuxiH16CalNvmLsc) == 8476U, "FuxiH16CalNvmLsc must be 8476 (0x211c) bytes");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16CalNvmLsc, x_nodes) == 0x0004U, "CalNvmLsc.x_nodes offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16CalNvmLsc, y_nodes) == 0x0070U, "CalNvmLsc.y_nodes offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16CalNvmLsc, lsc_table) == 0x0108U, "CalNvmLsc.lsc_table offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16CalNvmLsc, data_len) == 0x2118U, "CalNvmLsc.data_len offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16CalNvmLsc, bit_depth) == 0x211AU, "CalNvmLsc.bit_depth offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16CalNvmLsc, valid) == 0x211BU, "CalNvmLsc.valid offset");
+FUXI_H16_STATIC_ASSERT(sizeof(FuxiH16LscPolyCoeffs) == 72U, "FuxiH16LscPolyCoeffs must be 72 bytes");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16LscPolyCoeffs, coeffs) == 0x10U, "LscPolyCoeffs.coeffs offset");
+FUXI_H16_STATIC_ASSERT(sizeof(FuxiH16MultiCamSessionIn) == 52U, "FuxiH16MultiCamSessionIn must be 52 bytes");
+FUXI_H16_STATIC_ASSERT(sizeof(FuxiH16CispMultiCamCreate) == 76U, "FuxiH16CispMultiCamCreate must be 76 bytes");
+FUXI_H16_STATIC_ASSERT(sizeof(FuxiH16MetaHeader) == 0x150U, "FuxiH16MetaHeader must be 336 (0x150) bytes");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16MetaHeader, capture_timestamp) == 0x04U, "MetaHeader.capture_timestamp offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16MetaHeader, frame_counter) == 0x0CU, "MetaHeader.frame_counter offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16MetaHeader, total_descriptors) == 0x10U, "MetaHeader.total_descriptors offset");
+FUXI_H16_STATIC_ASSERT(offsetof(FuxiH16MetaHeader, section_offsets) == 0x14U, "MetaHeader.section_offsets offset");
 
-/* Pure-C ABI helpers (tested on host with ASan+UBSan and linked into kernel). */
+/* ---- Pure-C ABI & Mapping Helpers ---- */
 const FuxiH16SelectorSpec *fuxi_h16_selector_spec(uint32_t selector);
 
-/* Map H16 channel (0..5) to Xiaomi 13 physical sensor + active stream slot (0=rear, 1=front).
- * Returns 1 if the channel corresponds to a physical sensor on Xiaomi 13, 0 otherwise. */
-int fuxi_h16_channel_to_sensor(uint32_t ch, QcomCamSensorId *out_sensor, uint32_t *out_stream_idx);
+/* Map H16 channel (0..5) -> physical sensor & dedicated 1:1 hardware stream (0..3, ZERO rear eviction). */
+int      fuxi_h16_channel_to_sensor(uint32_t ch, QcomCamSensorId *out_sensor, uint32_t *out_stream_idx);
 
-/* Populate 156-byte SEL 14 FuxiH16ChannelInfo from verified sensor chip ID & EEPROM data.
- * Returns 1 if channel is present and populated (valid=1), 0 if absent. */
-int fuxi_h16_fill_channel_info(uint32_t ch, uint32_t probed, uint32_t chip_id,
-                               const QcomCamEepromCal *eeprom, FuxiH16ChannelInfo *out);
+/* Authentic V57AP / Pro Apple sensor_id lookup for channel ch under platform plat_id. */
+uint16_t fuxi_h16_apple_sensor_id(uint32_t plat_id, uint32_t ch);
 
-/* Populate 212-byte SEL 28 FuxiH16SensorConfig for a channel and config index (0..3).
- * Returns 1 on success, 0 if channel or config index is out of range. */
-int fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConfig *out);
-
-/* Populate CISP_CMD 0x0116 buffer pool ID reply payload (up to max_entries).
- * Returns the number of pool entries written. */
-uint32_t fuxi_h16_build_pool_reply(uint32_t ch, FuxiH16PoolEntry *entries, uint32_t max_entries);
-
-/* Return number of supported sensor configs for channel ch (4 for physical sensors, 0 for absent). */
-uint32_t fuxi_h16_channel_num_configs(uint32_t ch, uint32_t probed);
+/* Default h16-tele enablement for platform (0 on V57AP 0x63, 1 on 0x61/0x62/0x45/0x42). */
+uint32_t fuxi_h16_platform_default_tele(uint32_t plat_id);
 
 /* Map Apple H16 platform ID to verified V57AP ISP (version, revision) pair. */
-void fuxi_h16_platform_isp_ver_rev(uint32_t plat_id, uint32_t *out_ver, uint32_t *out_rev);
+void     fuxi_h16_platform_isp_ver_rev(uint32_t plat_id, uint32_t *out_ver, uint32_t *out_rev);
 
-/* Populate 72-byte CISP_CMD 0x0142 / SEL 102 LSC polynomial reply (identity curve).
- * Returns 1 if channel is probed and cfg_idx < QCOM_CAM_MODE_COUNT, 0 otherwise. */
-int fuxi_h16_fill_lsc_poly(uint32_t ch, uint32_t cfg_idx, uint32_t probed, uint8_t out_72[72]);
+/* Map dense H16 config index (0..numConfigs-1) -> valid QcomCamModeId for channel ch. */
+uint32_t fuxi_h16_channel_num_configs(uint32_t ch, uint32_t probed);
+int      fuxi_h16_config_to_mode(uint32_t ch, uint32_t cfg_idx, QcomCamModeId *out_mode);
 
-/* Populate CISP_CMD 0x010d (CH_INFO_GET) bidirectional command buffer (>= 400B).
- * Zeroes buf[12..size] first; absent channels keep STATUS_OK with numConfigs=0 at +0x60. */
+/* Select best official mode from PR #5's 27-mode matrix for requested FPS/dims/still flag. */
+QcomCamModeId fuxi_h16_select_mode_for_fps(QcomCamSensorId sid, uint32_t fps, int is_still,
+                                           uint32_t out_w, uint32_t out_h);
+
+/* Map V57AP 0x0743 SphereMode enum -> QcomCamOisMode. */
+QcomCamOisMode fuxi_h16_sphere_mode_to_ois(uint32_t sphere_mode);
+
+/* ---- SEL 14 / 0x010d / SEL 28 / 0x0106 / SEL 95 / SEL 102 / 0x0116 Builders ---- */
+int      fuxi_h16_fill_channel_info_plat(uint32_t plat_id, uint32_t ch, uint32_t probed,
+                                         uint32_t chip_id, const QcomCamEepromCal *eeprom,
+                                         FuxiH16ChannelInfo *out);
+int      fuxi_h16_fill_channel_info(uint32_t ch, uint32_t probed, uint32_t chip_id,
+                                    const QcomCamEepromCal *eeprom, FuxiH16ChannelInfo *out);
+
+uint16_t fuxi_h16_fill_ch_info_cmd_plat(uint32_t plat_id, uint32_t ch, uint32_t probed,
+                                        uint32_t chip_id, const QcomCamEepromCal *eeprom,
+                                        uint8_t *buf, uint32_t size);
 uint16_t fuxi_h16_fill_ch_info_cmd(uint32_t ch, uint32_t probed, uint32_t chip_id,
                                    const QcomCamEepromCal *eeprom, uint8_t *buf, uint32_t size);
+
+int      fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConfig *out);
+uint16_t fuxi_h16_fill_sensor_config_cmd(uint32_t ch, uint32_t cfg_idx, uint32_t probed,
+                                         uint8_t *buf, uint32_t size);
+
+uint32_t fuxi_h16_build_pool_reply(uint32_t ch, FuxiH16PoolEntry *entries, uint32_t max_entries);
+
+/* SEL 95 type=1: Build 8,476-byte LSC calibration NVM payload from 17x13 factory EEPROM mesh. */
+int      fuxi_h16_fill_cal_nvm_lsc(uint32_t ch, uint32_t probed, const QcomCamLscTable *lsc,
+                                   FuxiH16CalNvmLsc *out);
+
+/* SEL 102 / 0x0142: Build 72-byte LSC polynomial reply (7 x int64_t Q7.56, pure integer). */
+int      fuxi_h16_fill_lsc_poly_from_lsc(uint32_t ch, uint32_t cfg_idx, uint32_t probed,
+                                         const QcomCamLscTable *lsc, uint8_t out_72[72]);
+int      fuxi_h16_fill_lsc_poly(uint32_t ch, uint32_t cfg_idx, uint32_t probed, uint8_t out_72[72]);
+
+/* SEL 68 -> 0x3400 converter (pure integer popcount & validation). */
+int      fuxi_h16_build_multicam_create(const FuxiH16MultiCamSessionIn *in,
+                                        FuxiH16CispMultiCamCreate *out);
+
+/* ---- Authentic 79-Slot V57AP META / STILL_META Writer (strictly bounds-checked) ---- */
+size_t   fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16MetaSnapshot *snap);
+
+/* ---- 64-Entry Diagnostic Ring ---- */
+void     fuxi_h16_diag_record(FuxiH16DiagRing *ring, uint16_t sel_or_op, uint8_t channel,
+                              uint8_t is_cisp, int32_t rc);
+uint32_t fuxi_h16_diag_snapshot(const FuxiH16DiagRing *ring, FuxiH16DiagEntry *out_entries,
+                                uint32_t max_entries);
+
+/* ---- Pure-C V57AP Protocol Controller (tested end-to-end on host + used in kernel) ---- */
+void     fuxi_h16_ctrl_init(FuxiH16Controller *ctrl, uint32_t plat_id, int tele_override,
+                            const FuxiH16Ops *ops);
+int32_t  fuxi_h16_ctrl_power_on(FuxiH16Controller *ctrl, uint32_t *out_epoch);
+int32_t  fuxi_h16_ctrl_power_off(FuxiH16Controller *ctrl);
+int32_t  fuxi_h16_ctrl_start_camera(FuxiH16Controller *ctrl, uint32_t ch_mask);
+int32_t  fuxi_h16_ctrl_stop_camera(FuxiH16Controller *ctrl, uint32_t ch_mask);
+int32_t  fuxi_h16_ctrl_create_multicam(FuxiH16Controller *ctrl, const FuxiH16MultiCamSessionIn *in);
+int32_t  fuxi_h16_ctrl_destroy_multicam(FuxiH16Controller *ctrl);
+int32_t  fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type,
+                                    uint32_t client_sync_epoch, uint8_t *buf, uint32_t size,
+                                    uint16_t *out_cisp_status);
+uint32_t fuxi_h16_ctrl_active_stream(const FuxiH16Controller *ctrl, uint32_t ch);
+int      fuxi_h16_ctrl_ch_wants_still(const FuxiH16Controller *ctrl, uint32_t ch,
+                                      uint32_t pool_type, int *out_use_flash,
+                                      uint32_t *out_warm_permille);
+void     fuxi_h16_ctrl_record_still_result(FuxiH16Controller *ctrl, uint32_t ch,
+                                           uint32_t flash_fired, uint32_t strobe_ma,
+                                           uint32_t strobe_cct);
+size_t   fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t frame_seq,
+                                 uint8_t is_still, uint16_t out_w, uint16_t out_h,
+                                 uint8_t *meta_buf, size_t meta_len);
 
 #ifdef __cplusplus
 }

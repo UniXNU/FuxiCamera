@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * FuxiAppleH16CamIn.h - Public kernel entry point and telemetry for the pure-kernel
- * AppleH16CamIn / AppleH16CamInUserClient bridge in UniXNU/FuxiCamera.
+ * FuxiAppleH16CamIn.h - Public kernel entry point and telemetry/diagnostics for the
+ * pure-kernel AppleH16CamIn / AppleH16CamInUserClient bridge in UniXNU/FuxiCamera.
  */
 #ifndef FUXI_APPLE_H16_CAMIN_H
 #define FUXI_APPLE_H16_CAMIN_H
 
 #include <stdint.h>
+#include "FuxiAppleH16Abi.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -35,6 +36,12 @@ extern volatile int32_t native_h16_stats[16];
 
 /* Register AppleH16CamIn + AppleH16CamInUserClient on /arm-io/isp (late-init safe). */
 void fuxi_apple_h16_camin_start(void);
+
+/* Copy snapshot of the 16 summary counters above. */
+void fuxi_apple_h16_get_stats(int32_t out_stats[16]);
+
+/* Copy chronological snapshot (oldest -> newest) of up to 64 (sel/op, ch, rc) events. */
+uint32_t fuxi_apple_h16_get_diag_ring(FuxiH16DiagEntry *out_entries, uint32_t max_entries);
 
 #ifdef __cplusplus
 }

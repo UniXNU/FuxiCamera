@@ -1,0 +1,3 @@
+#ifndef STUB_LIBKERN_OSKEXTLIB_H
+#define STUB_LIBKERN_OSKEXTLIB_H
+#endif

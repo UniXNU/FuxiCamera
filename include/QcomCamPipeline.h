@@ -183,6 +183,8 @@ int  qcom_cam_pipeline_set_ae_auto(QcomCamPipeline *p, uint32_t idx, int auto_en
 int  qcom_cam_pipeline_set_ae_lock(QcomCamPipeline *p, uint32_t idx, int lock);
 int  qcom_cam_pipeline_set_ae_bias(QcomCamPipeline *p, uint32_t idx, int32_t bias_ev_q8);
 int  qcom_cam_pipeline_set_ae_roi(QcomCamPipeline *p, uint32_t idx, const QcomCamAeRoi *roi);
+int  qcom_cam_pipeline_set_ae_metering(QcomCamPipeline *p, uint32_t idx, QcomCamAeMeterMode mode);
+int  qcom_cam_pipeline_set_ae_max_gain(QcomCamPipeline *p, uint32_t idx, uint32_t max_gain_q8);
 int  qcom_cam_pipeline_set_manual_ae(QcomCamPipeline *p, uint32_t idx,
                                      uint64_t shutter_ns, uint32_t again_q8);
 int  qcom_cam_pipeline_set_awb_lock(QcomCamPipeline *p, uint32_t idx, int lock);
