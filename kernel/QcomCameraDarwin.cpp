@@ -540,7 +540,7 @@ struct RegEntry {
     size_t   sz;
 };
 
-static const RegEntry kRegs[QCOM_CAM_REG_COUNT] QCOM_CAM_RO_DATA = {
+static const RegEntry kRegs[] QCOM_CAM_RO_DATA = {
     { QCOM_CAM_REG_APPS_RSC,     SM8550_CAM_PA_APPS_RSC,     SM8550_CAM_SZ_APPS_RSC },
     { QCOM_CAM_REG_GCC,          SM8550_CAM_PA_GCC,          SM8550_CAM_SZ_GCC },
     { QCOM_CAM_REG_TLMM,         SM8550_CAM_PA_TLMM,         SM8550_CAM_SZ_TLMM },
@@ -562,10 +562,11 @@ static const RegEntry kRegs[QCOM_CAM_REG_COUNT] QCOM_CAM_RO_DATA = {
     { QCOM_CAM_REG_VFE0,         SM8550_CAM_PA_VFE0,         SM8550_CAM_SZ_VFE },
     { QCOM_CAM_REG_VFE1,         SM8550_CAM_PA_VFE1,         SM8550_CAM_SZ_VFE },
 };
+static constexpr uint32_t kCoreRegCount = static_cast<uint32_t>(sizeof(kRegs) / sizeof(kRegs[0]));
 
 bool mapAllHardware()
 {
-    for (uint32_t i = 0u; i < QCOM_CAM_REG_COUNT; i++) {
+    for (uint32_t i = 0u; i < kCoreRegCount; i++) {
         if (!mapRegion(gCam.reg[kRegs[i].id], kRegs[i].pa, kRegs[i].sz)) return false;
     }
     return mapRegion(gCam.cmdDb, SM8550_CAM_PA_CMD_DB, SM8550_CAM_SZ_CMD_DB);

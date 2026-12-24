@@ -605,7 +605,7 @@ void qcom_cam_pipeline_idle(QcomCamPipeline *p)
     for (uint32_t i = 0U; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
         qcom_cam_pipeline_stop(p, i);
     }
-    qcom_cam_hw_power_down_safe(&p->ops);
+    qcom_cam_hw_idle_collapse(&p->ops, &p->power);
     p->power.imx800_sram_valid = 0U;
     p->sensors_awake           = 0U;
 }
@@ -613,7 +613,7 @@ void qcom_cam_pipeline_idle(QcomCamPipeline *p)
 void qcom_cam_pipeline_wake(QcomCamPipeline *p)
 {
     if (!p || !p->powered_up || p->sensors_awake) return;
-    qcom_cam_hw_wake_sensors(&p->ops);
+    (void)qcom_cam_hw_idle_resume(&p->ops, &p->power);
     p->power.imx800_sram_valid = 0U;
     p->sensors_awake           = 1U;
 }
