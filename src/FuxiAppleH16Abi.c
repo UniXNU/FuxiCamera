@@ -348,10 +348,12 @@ static const uint16_t kV57SensorDimH[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
     (uint16_t)S5K3K1_4X3_RAW_HEIGHT, /* QCOM_CAM_REAR_TELE  (ch1, 0x0973) */
 };
 
-static const uint16_t kPoolTypes[4] QCOM_CAM_RO_DATA = {
+static const uint16_t kPoolTypes[6] QCOM_CAM_RO_DATA = {
     FUXI_H16_POOL_TYPE_META,
     FUXI_H16_POOL_TYPE_VIDEO,
     FUXI_H16_POOL_TYPE_PREVIEW,
+    FUXI_H16_POOL_TYPE_STILL,
+    FUXI_H16_POOL_TYPE_STILL_RAW,
     FUXI_H16_POOL_TYPE_STILL_META,
 };
 
@@ -846,7 +848,8 @@ uint32_t fuxi_h16_build_pool_reply(uint32_t ch, FuxiH16PoolEntry *entries, uint3
     if (entries == NULL || max_entries == 0U || ch >= FUXI_H16_MAX_CHANNELS) {
         return 0U;
     }
-    const uint32_t count = max_entries < 4U ? max_entries : 4U;
+    const uint32_t num_pools = (uint32_t)(sizeof(kPoolTypes) / sizeof(kPoolTypes[0]));
+    const uint32_t count = max_entries < num_pools ? max_entries : num_pools;
     for (uint32_t i = 0U; i < count; ++i) {
         memset(&entries[i], 0, sizeof(entries[i]));
         entries[i].pool_type = kPoolTypes[i];
@@ -1941,6 +1944,156 @@ void fuxi_h16_ctrl_record_still_result(FuxiH16Controller *ctrl, uint32_t ch,
     }
 }
 
+static void ctrl_sync_torch_currents(FuxiH16ChState *cs)
+{
+    const uint32_t total = (cs->torch_level_milli * 510U + 500U) / 1000U;
+    uint32_t warm_p = cs->torch_warm_permille;
+    if (warm_p > 1000U) warm_p = 1000U;
+    const uint32_t warm = (total * warm_p + 500U) / 1000U;
+    const uint32_t cool = (total >= warm) ? (total - warm) : 0U;
+    cs->torch_cool_current = (uint16_t)cool;
+    cs->torch_warm_current = (uint16_t)warm;
+}
+
+static void ctrl_record_opcode(FuxiH16Controller *ctrl, uint16_t opcode, uint8_t ch,
+                               uint8_t unhandled, int32_t rc)
+{
+    const uint32_t ridx = ctrl->recent_op_write_idx % FUXI_H16_RECENT_OPS_SIZE;
+    ctrl->recent_ops[ridx].opcode    = opcode;
+    ctrl->recent_ops[ridx].unhandled = unhandled;
+    ctrl->recent_ops[ridx].channel   = ch;
+    ctrl->recent_ops[ridx].rc        = rc;
+    ctrl->recent_op_write_idx        = (ridx + 1U) % FUXI_H16_RECENT_OPS_SIZE;
+    ctrl->recent_op_total++;
+
+    for (uint32_t i = 0U; i < ctrl->opcode_hist_count; ++i) {
+        if (ctrl->opcode_hist[i].opcode == opcode) {
+            ctrl->opcode_hist[i].count++;
+            ctrl->opcode_hist[i].last_ch = ch;
+            ctrl->opcode_hist[i].last_rc = rc;
+            if (unhandled != 0U) {
+                ctrl->opcode_hist[i].unhandled = 1U;
+            }
+            if (rc != FUXI_H16_RC_SUCCESS) {
+                ctrl->opcode_hist[i].err_count++;
+            }
+            return;
+        }
+    }
+    if (ctrl->opcode_hist_count < FUXI_H16_OPCODE_HIST_SIZE) {
+        FuxiH16OpcodeStat *st = &ctrl->opcode_hist[ctrl->opcode_hist_count++];
+        st->opcode    = opcode;
+        st->unhandled = unhandled;
+        st->last_ch   = ch;
+        st->count     = 1U;
+        st->err_count = (rc != FUXI_H16_RC_SUCCESS) ? 1U : 0U;
+        st->last_rc   = rc;
+    } else {
+        ctrl->opcode_hist_overflow++;
+    }
+}
+
+static size_t diag_append_ch(char *out, size_t cap, size_t pos, char c)
+{
+    if (pos + 1U < cap) {
+        out[pos] = c;
+    }
+    return pos + 1U;
+}
+
+static size_t diag_append_str(char *out, size_t cap, size_t pos, const char *s)
+{
+    while (*s != '\0') {
+        pos = diag_append_ch(out, cap, pos, *s++);
+    }
+    return pos;
+}
+
+static size_t diag_append_u32(char *out, size_t cap, size_t pos, uint32_t v)
+{
+    char tmp[10];
+    uint32_t n = 0U;
+    if (v == 0U) {
+        return diag_append_ch(out, cap, pos, '0');
+    }
+    while (v > 0U && n < 10U) {
+        tmp[n++] = (char)('0' + (v % 10U));
+        v /= 10U;
+    }
+    while (n > 0U) {
+        pos = diag_append_ch(out, cap, pos, tmp[--n]);
+    }
+    return pos;
+}
+
+static size_t diag_append_hex16(char *out, size_t cap, size_t pos, uint16_t v)
+{
+    static const char kHex[16] QCOM_CAM_RO_DATA = {
+        '0','1','2','3','4','5','6','7','8','9','a','b','c','d','e','f'
+    };
+    pos = diag_append_str(out, cap, pos, "0x");
+    int started = 0;
+    for (int shift = 12; shift >= 0; shift -= 4) {
+        const uint32_t nib = ((uint32_t)v >> (uint32_t)shift) & 0xFU;
+        if (nib != 0U || started || shift == 0) {
+            started = 1;
+            pos = diag_append_ch(out, cap, pos, kHex[nib]);
+        }
+    }
+    return pos;
+}
+
+uint32_t fuxi_h16_format_diag_summary(const FuxiH16Controller *ctrl, char *out, size_t out_len)
+{
+    if (ctrl == NULL || out == NULL || out_len == 0U) {
+        return 0U;
+    }
+    size_t pos = 0U;
+    pos = diag_append_str(out, out_len, pos, "cf=");
+    pos = diag_append_u32(out, out_len, pos, ctrl->cmd_fail_count);
+    pos = diag_append_str(out, out_len, pos, " ef=");
+    pos = diag_append_u32(out, out_len, pos, ctrl->ext_fail_count);
+    pos = diag_append_str(out, out_len, pos, " u=");
+    pos = diag_append_u32(out, out_len, pos, ctrl->opcode_hist_count);
+    pos = diag_append_str(out, out_len, pos, " ov=");
+    pos = diag_append_u32(out, out_len, pos, ctrl->opcode_hist_overflow);
+
+    /* Last up to 8 dispatched opcodes (oldest -> newest). */
+    pos = diag_append_str(out, out_len, pos, " rc=");
+    const uint32_t rtot = ctrl->recent_op_total;
+    const uint32_t rcnt = (rtot < 8U) ? rtot : 8U;
+    const uint32_t rstart = (ctrl->recent_op_write_idx + FUXI_H16_RECENT_OPS_SIZE - rcnt) % FUXI_H16_RECENT_OPS_SIZE;
+    for (uint32_t i = 0U; i < rcnt; ++i) {
+        const FuxiH16RecentOp *ro = &ctrl->recent_ops[(rstart + i) % FUXI_H16_RECENT_OPS_SIZE];
+        if (i > 0U) pos = diag_append_ch(out, out_len, pos, ',');
+        pos = diag_append_hex16(out, out_len, pos, ro->opcode);
+        if (ro->unhandled != 0U) pos = diag_append_ch(out, out_len, pos, '*');
+        if (ro->rc != FUXI_H16_RC_SUCCESS) pos = diag_append_ch(out, out_len, pos, '!');
+    }
+
+    /* Full bounded unique opcode histogram (up to FUXI_H16_OPCODE_HIST_SIZE). */
+    pos = diag_append_str(out, out_len, pos, " h=");
+    for (uint32_t i = 0U; i < ctrl->opcode_hist_count; ++i) {
+        const FuxiH16OpcodeStat *st = &ctrl->opcode_hist[i];
+        if (pos + 20U >= out_len) break;
+        if (i > 0U) pos = diag_append_ch(out, out_len, pos, ',');
+        pos = diag_append_hex16(out, out_len, pos, st->opcode);
+        pos = diag_append_ch(out, out_len, pos, ':');
+        pos = diag_append_u32(out, out_len, pos, st->count);
+        if (st->err_count > 0U) {
+            pos = diag_append_ch(out, out_len, pos, '/');
+            pos = diag_append_u32(out, out_len, pos, st->err_count);
+        }
+        if (st->unhandled != 0U) {
+            pos = diag_append_ch(out, out_len, pos, '*');
+        }
+    }
+
+    const size_t written = (pos < out_len) ? pos : (out_len - 1U);
+    out[written] = '\0';
+    return (uint32_t)written;
+}
+
 int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type,
                                    uint32_t client_sync_epoch, uint8_t *buf, uint32_t size,
                                    uint16_t *out_cisp_status)
@@ -1954,25 +2107,33 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
     memcpy(&hdr, buf, sizeof(hdr));
     const uint16_t opcode = hdr.opcode;
     const uint32_t raw_w0 = (size >= 12U) ? rd_u32(buf, 8U) : 0U;
-    /* Some opcodes (0x0158/0x0159/0x023d/0x024d/0x014f/0x7002) pack channel in low 16 bits of +0x08. */
-    const uint32_t ch = (opcode == FUXI_CISP_CMD_CH_MANUAL_AWB_GAINS ||
-                         opcode == FUXI_CISP_CMD_CH_FLASH_AUX_AWB_GAINS ||
-                         opcode == FUXI_CISP_CMD_STILL_BRACKET_TRIGGER ||
-                         opcode == FUXI_CISP_CMD_STILL_BRACKET_TRIGGER_EXT ||
-                         opcode == FUXI_CISP_CMD_CH_STILL_AUX_014F ||
-                         opcode == FUXI_CISP_CMD_GDC_CALIBRATION_GET)
-                            ? (raw_w0 & 0xFFFFU) : raw_w0;
+    /* Some opcodes (0x0158/0x0159/0x023d/0x024d/0x014f/0x7002) pack channel in low 16 bits of +0x08.
+     * Sideband TimeSync (0x000c) has u64 hostTime at +0x08; SendDeviceImpacts (0x07b3) has u8 count at +0x08. */
+    const int no_ch_op = (opcode == FUXI_CISP_CMD_SIDEBAND_TIME_SYNC ||
+                          opcode == FUXI_CISP_CMD_DEVICE_IMPACTS);
+    const uint32_t ch = no_ch_op ? 0xFFFFFFFFU :
+                        ((opcode == FUXI_CISP_CMD_CH_MANUAL_AWB_GAINS ||
+                          opcode == FUXI_CISP_CMD_CH_FLASH_AUX_AWB_GAINS ||
+                          opcode == FUXI_CISP_CMD_STILL_BRACKET_TRIGGER ||
+                          opcode == FUXI_CISP_CMD_STILL_BRACKET_TRIGGER_EXT ||
+                          opcode == FUXI_CISP_CMD_CH_STILL_AUX_014F ||
+                          opcode == FUXI_CISP_CMD_GDC_CALIBRATION_GET)
+                             ? (raw_w0 & 0xFFFFU) : raw_w0);
     const uint8_t diag_ch = (ch < FUXI_H16_MAX_CHANNELS) ? (uint8_t)ch : 0xFFU;
     ctrl->last_cmd_unhandled = 0U;
     ctrl->last_cmd_ch        = diag_ch;
 
     /* V57AP ISP_SendCommand_gated (08d9cb78) power gate: MUST return kIOReturnNoPower (0xe00002e3)! */
     if (!ctrl->powered_on) {
+        ctrl->cmd_fail_count++;
+        ctrl_record_opcode(ctrl, opcode, diag_ch, 0U, FUXI_H16_RC_NO_POWER);
         fuxi_h16_diag_record(&ctrl->diag, opcode, diag_ch, 1U, FUXI_H16_RC_NO_POWER);
         return FUXI_H16_RC_NO_POWER;
     }
     /* V57AP client power epoch check for cameracaptured / mediaserverd (cls == 2). */
     if (client_type == 2U && client_sync_epoch != ctrl->power_up_count) {
+        ctrl->cmd_fail_count++;
+        ctrl_record_opcode(ctrl, opcode, diag_ch, 0U, FUXI_H16_RC_NO_POWER);
         fuxi_h16_diag_record(&ctrl->diag, opcode, diag_ch, 1U, FUXI_H16_RC_NO_POWER);
         return FUXI_H16_RC_NO_POWER;
     }
@@ -1987,6 +2148,12 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
         if (size >= 16U) {
             wr_u32(buf, 8U, 600000000U);
             wr_u32(buf, 12U, ctrl->num_channels);
+        }
+        break;
+    case FUXI_CISP_CMD_SIDEBAND_TIME_SYNC: /* 0x000c (24 B: +0x08 u64 hostTime, +0x10 u64 ispTime) */
+        if (size < 24U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
         }
         break;
     case FUXI_CISP_CMD_FW_VERSION_GET:
@@ -2253,6 +2420,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
                 break;
             case 0x0603U: /* Torch level property (0..1000 milli) */
                 cs->torch_level_milli = (val > 1000U) ? 1000U : val;
+                ctrl_sync_torch_currents(cs);
                 ctrl->strobe_state = (cs->torch_level_milli > 0U) ? 1U : 0U;
                 if (ctrl->ops.set_torch_cct != NULL) {
                     (void)ctrl->ops.set_torch_cct(ctrl->ops.ctx, cs->torch_level_milli, cs->torch_warm_permille);
@@ -2494,6 +2662,14 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             }
         }
         break;
+    case FUXI_CISP_CMD_AE_MATRIX_META_SET: /* 0x820b (16 B: +0x08 u32 ch, +0x0c u32 enable) */
+        if (size < 16U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else if (cs != NULL) {
+            cs->ae_matrix_meta_en = (rd_u32(buf, 0x0CU) != 0U) ? 1U : 0U;
+        }
+        break;
     case FUXI_CISP_CMD_AE_MAX_GAIN: /* 0x020c (16 B) */
         if (cs != NULL && size >= 16U) {
             cs->ae_max_gain_q8 = rd_u32(buf, 0x0CU);
@@ -2531,6 +2707,14 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
         break;
     case FUXI_CISP_CMD_COLOR_LSC_LOCK_A32: /* 0x0a32 */
         if (cs != NULL && size >= 16U) cs->lsc_color_locked = (rd_u32(buf, 0x0CU) != 0U) ? 1U : 0U;
+        break;
+    case FUXI_CISP_CMD_LSC_IDEAL_PCT_SET: /* 0x0a4e (16 B: +0x08 u32 ch, +0x0c u16 idealPct) */
+        if (size < 14U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else if (cs != NULL) {
+            cs->lsc_ideal_pct = rd_u16(buf, 0x0CU);
+        }
         break;
     case FUXI_CISP_CMD_AWB_1ST_GAIN_MANUAL: /* 0x0311 (24 B) */
         if (cs != NULL && size >= 22U) {
@@ -2628,12 +2812,26 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             cs->ois_extended_stroke = buf[0x0CU] ? 1U : 0U;
         }
         break;
+    case FUXI_CISP_CMD_DEVICE_IMPACTS: /* 0x07b3 (232 B: +0x08 u8 count, +0x0c count * 20 B records) */
+        if (size < 12U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else {
+            const uint32_t count = (uint32_t)buf[0x08U];
+            if (0x0CU + count * 20U > size) {
+                cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+                cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+            }
+        }
+        break;
 
     /* ---- Flash / Strobe / Torch Control ---- */
     case FUXI_CISP_CMD_TORCH_OFF: /* 0x0602 (12 B) */
         if (cs != NULL) {
-            cs->torch_level_milli = 0U;
-            cs->torch_off_ts      = ctrl_now_cont(ctrl);
+            cs->torch_level_milli  = 0U;
+            cs->torch_cool_current = 0U;
+            cs->torch_warm_current = 0U;
+            cs->torch_off_ts       = ctrl_now_cont(ctrl);
         }
         ctrl->strobe_state = 0U;
         if (ctrl->ops.set_torch_cct != NULL) {
@@ -2643,12 +2841,12 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             ctrl->ops.notify_strobe_prop(ctrl->ops.ctx, 0);
         }
         break;
-    case FUXI_CISP_CMD_TORCH_LEVEL:          /* 0x0603 (16 B) */
-    case FUXI_CISP_CMD_TORCH_LEVEL_OVERRIDE: /* 0x0612 (16 B) */
+    case FUXI_CISP_CMD_TORCH_LEVEL: /* 0x0603 (16 B, 0..1000 milli scalar) */
         if (cs != NULL && size >= 16U) {
             uint32_t lvl = rd_u32(buf, 0x0CU);
             if (lvl > 1000U) lvl = 1000U;
             cs->torch_level_milli = lvl;
+            ctrl_sync_torch_currents(cs);
             if (lvl > 0U) {
                 cs->torch_on_ts    = ctrl_now_cont(ctrl);
                 ctrl->strobe_state = 1U;
@@ -2664,15 +2862,55 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             }
         }
         break;
+    case FUXI_CISP_CMD_TORCH_LEVEL_OVERRIDE: /* 0x0612 (16 B: +0x0c = 4 x uint8_t LED currents 0..255) */
+        if (size < 16U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else if (cs != NULL) {
+            const uint32_t cool = (uint32_t)buf[0x0CU] + (uint32_t)buf[0x0DU];
+            const uint32_t warm = (uint32_t)buf[0x0EU] + (uint32_t)buf[0x0FU];
+            const uint32_t sum  = cool + warm;
+            uint32_t lvl = 0U;
+            if (sum > 0U) {
+                lvl = (sum * 1000U + 255U) / 510U;
+                if (lvl > 1000U) lvl = 1000U;
+                cs->torch_warm_permille = (warm * 1000U + sum / 2U) / sum;
+                cs->torch_on_ts         = ctrl_now_cont(ctrl);
+                ctrl->strobe_state      = 1U;
+            } else {
+                cs->torch_off_ts        = ctrl_now_cont(ctrl);
+                ctrl->strobe_state      = 0U;
+            }
+            cs->torch_cool_current = (uint16_t)cool;
+            cs->torch_warm_current = (uint16_t)warm;
+            cs->torch_level_milli  = lvl;
+            if (ctrl->ops.set_torch_cct != NULL) {
+                (void)ctrl->ops.set_torch_cct(ctrl->ops.ctx, lvl, cs->torch_warm_permille);
+            }
+            if (ctrl->ops.notify_strobe_prop != NULL) {
+                ctrl->ops.notify_strobe_prop(ctrl->ops.ctx, (lvl > 0U) ? 1 : 0);
+            }
+        }
+        break;
     case FUXI_CISP_CMD_TORCH_COLOR_SET: /* 0x0606 (16 B) */
         if (cs != NULL && size >= 14U) {
             uint32_t warm = (uint32_t)rd_u16(buf, 0x0CU);
             if (warm <= 100U) warm *= 10U;
             if (warm > 1000U) warm = 1000U;
             cs->torch_warm_permille = warm;
+            ctrl_sync_torch_currents(cs);
             if (cs->torch_level_milli > 0U && ctrl->ops.set_torch_cct != NULL) {
                 (void)ctrl->ops.set_torch_cct(ctrl->ops.ctx, cs->torch_level_milli, warm);
             }
+        }
+        break;
+    case FUXI_CISP_CMD_TORCH_CURRENTS_GET: /* 0x0607 (16 B: reply +0x0c u16 cool, +0x0e u16 warm) */
+        if (size < 16U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else {
+            wr_u16(buf, 0x0CU, (cs != NULL) ? cs->torch_cool_current : 0U);
+            wr_u16(buf, 0x0EU, (cs != NULL) ? cs->torch_warm_current : 0U);
         }
         break;
     case FUXI_CISP_CMD_STROBE_STATE_GET: /* 0x062a (24 B) */
@@ -2899,6 +3137,10 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
         if (cisp_status == FUXI_H16_CISP_STATUS_UNSUPPORTED) final_rc = FUXI_H16_RC_UNSUPPORTED;
         else if (cisp_status != FUXI_H16_CISP_STATUS_OK)     final_rc = FUXI_H16_RC_ERROR;
     }
+    if (final_rc != FUXI_H16_RC_SUCCESS) {
+        ctrl->cmd_fail_count++;
+    }
+    ctrl_record_opcode(ctrl, opcode, diag_ch, ctrl->last_cmd_unhandled, final_rc);
     fuxi_h16_diag_record(&ctrl->diag, opcode, diag_ch, 1U, final_rc);
     return final_rc;
 }

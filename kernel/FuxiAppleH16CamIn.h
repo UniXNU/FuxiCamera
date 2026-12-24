@@ -43,6 +43,9 @@ void fuxi_apple_h16_get_stats(int32_t out_stats[16]);
 /* Copy chronological snapshot (oldest -> newest) of up to 64 (sel/op, ch, rc) events. */
 uint32_t fuxi_apple_h16_get_diag_ring(FuxiH16DiagEntry *out_entries, uint32_t max_entries);
 
+/* Format compact bounded opcode histogram + recent ops + fail counters (freestanding). */
+uint32_t fuxi_apple_h16_format_diag(char *out_buf, uint32_t max_len);
+
 #ifdef __cplusplus
 }
 #endif

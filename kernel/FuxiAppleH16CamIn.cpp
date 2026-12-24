@@ -124,7 +124,8 @@ namespace {
 constexpr uint32_t kPreMapCap       = 256U;
 constexpr uint32_t kPendingBufCap   = 128U;
 constexpr uint32_t kMaxSendItems    = 128U;
-constexpr uint32_t kMaxCmdBytes     = 8192U;
+constexpr uint32_t kMaxCmdBytes     = 65536U;
+constexpr uint32_t kDiagBufBytes    = 1024U;
 constexpr uint32_t kMaxLogCmds      = 512U;
 constexpr uint32_t kMaxLogSels      = 512U;
 constexpr uint32_t kMaxLogBufs      = 96U;
@@ -495,6 +496,8 @@ class AppleH16CamIn : public IOService {
     uint32_t           fSeenUnhandledCount = 0U;
     uint32_t           fSeenErrSelKeys[kMaxSeenErrSel]{};
     uint32_t           fSeenErrSelCount = 0U;
+    uint32_t           fLastDiagPubFail = 0U;
+    uint32_t           fLastDiagPubUnique = 0U;
 
     PreMappedSurface  *fPreMapped = nullptr;
     InflightHwJob     *fInflightJobs = nullptr;
@@ -1179,12 +1182,48 @@ public:
 
         __atomic_store_n(&gH16Service, this, __ATOMIC_RELEASE);
         native_h16_stats[0] = 1;
+        publishDiagProperties();
         registerService();
         IOLog("[fuxi-h16] AppleH16CamIn registered plat=%#x ver=%#x rev=%#x ch=%u tele=%u frontAF=%u surfRoot=%d\n",
               fCtrl->platform_id, fCtrl->isp_version, fCtrl->isp_revision, fCtrl->num_channels,
               static_cast<unsigned>(fCtrl->tele_enabled), static_cast<unsigned>(fCtrl->front_af_dt),
               native_h16_stats[15]);
         return true;
+    }
+
+    uint32_t formatDiagSummary(char *out, uint32_t max_len) {
+        if (!fCtrl || !out || max_len == 0U) return 0U;
+        IOLockLock(fCtrlLock);
+        const uint32_t n = fuxi_h16_format_diag_summary(fCtrl, out, max_len);
+        IOLockUnlock(fCtrlLock);
+        return n;
+    }
+
+    void publishDiagProperties() {
+        if (!fCtrl) return;
+        char *buf = static_cast<char *>(IOMalloc(kDiagBufBytes));
+        if (!buf) return;
+        IOLockLock(fCtrlLock);
+        const uint32_t fail_total = fCtrl->cmd_fail_count + fCtrl->ext_fail_count;
+        const uint32_t uniq_total = fCtrl->opcode_hist_count;
+        fLastDiagPubFail   = fail_total;
+        fLastDiagPubUnique = uniq_total;
+        (void)fuxi_h16_format_diag_summary(fCtrl, buf, kDiagBufBytes);
+        IOLockUnlock(fCtrlLock);
+        setProperty("H16DiagSummary", buf);
+        IOFree(buf, kDiagBufBytes);
+    }
+
+    void noteCmdFail() {
+        if (!fCtrl) return;
+        bool pub = false;
+        IOLockLock(fCtrlLock);
+        fCtrl->cmd_fail_count++;
+        if (fCtrl->cmd_fail_count <= 32U) {
+            pub = true;
+        }
+        IOLockUnlock(fCtrlLock);
+        if (pub) publishDiagProperties();
     }
 
     uint32_t copyDiagSnapshot(FuxiH16DiagEntry *out, uint32_t max_entries) {
@@ -1201,6 +1240,7 @@ public:
         const int32_t rc = fuxi_h16_ctrl_power_on(fCtrl, &epoch);
         native_h16_stats[3] = static_cast<int32_t>(epoch);
         IOLockUnlock(fCtrlLock);
+        publishDiagProperties();
         if (out_epoch) *out_epoch = epoch;
         return static_cast<IOReturn>(rc);
     }
@@ -1219,6 +1259,7 @@ public:
         if (went_off && prev_mask != 0U) {
             flushChannelBuffers(0xFFFFFFFFU, kIOReturnAborted);
         }
+        publishDiagProperties();
         return static_cast<IOReturn>(rc);
     }
 
@@ -1252,6 +1293,7 @@ public:
                                uint32_t sync_epoch, uint64_t user_va, uint32_t size,
                                uint32_t queue_idx, uint32_t timeout_sec) {
         if (!task || user_va == 0ULL || size < sizeof(FuxiH16CispCmdHeader) || size > kMaxCmdBytes) {
+            noteCmdFail();
             return kIOReturnBadArgument;
         }
 
@@ -1262,6 +1304,7 @@ public:
         IOLockUnlock(fCtrlLock);
         if (!pwr || (client_type == 2U && sync_epoch != cur_epoch)) {
             IOLockLock(fCtrlLock);
+            fCtrl->cmd_fail_count++;
             fuxi_h16_diag_record(&fCtrl->diag, 10U, 0xFFU, 0U, FUXI_H16_RC_NO_POWER);
             IOLockUnlock(fCtrlLock);
             return kIOReturnNoPower;
@@ -1269,10 +1312,14 @@ public:
 
         IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(
             user_va, size, kIODirectionInOut, task);
-        if (!md) return kIOReturnNoMemory;
+        if (!md) {
+            noteCmdFail();
+            return kIOReturnNoMemory;
+        }
         IOReturn pr = md->prepare(kIODirectionInOut);
         if (pr != kIOReturnSuccess) {
             md->release();
+            noteCmdFail();
             return pr;
         }
 
@@ -1280,12 +1327,14 @@ public:
         if (!buf) {
             md->complete(kIODirectionInOut);
             md->release();
+            noteCmdFail();
             return kIOReturnNoMemory;
         }
         if (md->readBytes(0U, buf, size) != size) {
             IOFree(buf, size);
             md->complete(kIODirectionInOut);
             md->release();
+            noteCmdFail();
             return kIOReturnVMError;
         }
 
@@ -1312,12 +1361,19 @@ public:
         uint16_t cisp_status = FUXI_H16_CISP_STATUS_OK;
         int32_t rc = 0;
         bool log_unhandled = false;
+        bool pub_diag = false;
         uint8_t unhandled_ch = 0xFFU;
         {
             CtrlLockGuard cg(this);
             rc = fuxi_h16_ctrl_send_command(
                 fCtrl, client_type, sync_epoch, buf, size, &cisp_status);
             native_h16_stats[14] = static_cast<int32_t>(fCtrl->streaming_mask);
+            const uint32_t fail_total = fCtrl->cmd_fail_count + fCtrl->ext_fail_count;
+            if (fCtrl->opcode_hist_count != fLastDiagPubUnique ||
+                (fail_total != fLastDiagPubFail && fail_total <= 32U) ||
+                ((cmd_seq & 63) == 0)) {
+                pub_diag = true;
+            }
             if (fCtrl->last_cmd_unhandled != 0U) {
                 unhandled_ch = fCtrl->last_cmd_ch;
                 const uint32_t key = (static_cast<uint32_t>(opcode) << 8) | static_cast<uint32_t>(unhandled_ch);
@@ -1363,6 +1419,9 @@ public:
         IOFree(buf, size);
         md->complete(kIODirectionInOut);
         md->release();
+        if (pub_diag) {
+            publishDiagProperties();
+        }
         return static_cast<IOReturn>(rc);
     }
 
@@ -1742,6 +1801,7 @@ class AppleH16CamInUserClient : public IOUserClient {
                                      ch, 0U, static_cast<int32_t>(rc));
             }
             if (rc != kIOReturnSuccess) {
+                fProvider->fCtrl->ext_fail_count++;
                 log_err = fProvider->noteSelErrorLocked(selector);
             }
             IOLockUnlock(fProvider->fCtrlLock);
@@ -1785,6 +1845,7 @@ public:
     IOReturn clientClose() override {
         if (fProvider) {
             fProvider->cleanupClientResources(this, fTask);
+            fProvider->publishDiagProperties();
             if (fIsOpen) {
                 fIsOpen = false;
             }
@@ -1800,6 +1861,11 @@ public:
     IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
                             IOExternalMethodDispatch *, OSObject *, void *) override {
         if (!args || !fProvider || !fProvider->fCtrl || selector >= FUXI_H16_SELECTOR_COUNT) {
+            if (fProvider && fProvider->fCtrl) {
+                IOLockLock(fProvider->fCtrlLock);
+                fProvider->fCtrl->ext_fail_count++;
+                IOLockUnlock(fProvider->fCtrlLock);
+            }
             return kIOReturnBadArgument;
         }
 
@@ -2198,6 +2264,13 @@ extern "C" uint32_t fuxi_apple_h16_get_diag_ring(FuxiH16DiagEntry *out_entries, 
     AppleH16CamIn *svc = __atomic_load_n(&gH16Service, __ATOMIC_ACQUIRE);
     if (!svc) return 0U;
     return svc->copyDiagSnapshot(out_entries, max_entries);
+}
+
+extern "C" uint32_t fuxi_apple_h16_format_diag(char *out_buf, uint32_t max_len)
+{
+    AppleH16CamIn *svc = __atomic_load_n(&gH16Service, __ATOMIC_ACQUIRE);
+    if (!svc) return 0U;
+    return svc->formatDiagSummary(out_buf, max_len);
 }
 
 extern "C" void fuxi_apple_h16_camin_start(void)
