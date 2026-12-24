@@ -71,10 +71,14 @@ static uint32_t gStrobeLastWarm    = 0U;
 static uint32_t gStrobeLastMs      = 0U;
 static uint32_t gStrobeEndCalls    = 0U;
 
-/* GIC SPI attach registry */
+/* GIC SPI attach & mask registry */
 static void (*gIrqHandlers[1024])(void *);
 static void *gIrqCtx[1024];
+static bool  gIrqEdge[1024];
+static bool  gIrqMasked[1024];
 static int   gIrqAttachedCnt = 0;
+static int   gIrqMaskCalls   = 0;
+static int   gIrqUnmaskCalls = 0;
 
 /* Tracked HLOS ICP HFI uncached 7 MiB slab & stream stats slabs */
 static uint8_t *gIcpHfiBuf       = nullptr;
@@ -498,6 +502,7 @@ static void initTitan780HardwareMocks()
     }
     const uint32_t cbcrs[] = {
         CAMCC_CORE_AHB_CBCR, CAMCC_GDSC_CLK_CBCR, CAMCC_SLEEP_CLK_CBCR,
+        CAMCC_DRV_XO_CBCR, CAMCC_DRV_AHB_CBCR,
         CAMCC_CPAS_AHB_CBCR, CAMCC_CPAS_FAST_AHB_CBCR,
         CAMCC_CAMNOC_AXI_CBCR, CAMCC_CAMNOC_DCD_XO_CBCR, CAMCC_CAMNOC_XO_CBCR,
         CAMCC_CCI0_CBCR, CAMCC_CCI1_CBCR, CAMCC_CCI2_CBCR,
@@ -565,7 +570,8 @@ static void initTitan780HardwareMocks()
     *regWord(SM8550_CAM_PA_ICP_CSR, QCOM_CAM_ICP_CSR_GP9_API_VERSION)  = 0x00020001U;
     *regWord(SM8550_CAM_PA_ICP_CSR, QCOM_CAM_ICP_CSR_GP3_FW_INIT_DONE) = 1U;
 
-    /* APPS SMMU (70 CBs, 105 SMRs, CB 69 = shared pass-through preserved!) */
+    /* APPS SMMU (70 CBs, 105 SMRs, realistic Xiaomi 13 board layout:
+     * CB 3=DPU, CB 6=Video, CB 66=USB M=0 coherent, CB 67/68=TZ/HYP, CB 69=shared bypass!) */
     *regWord(SM8550_CAM_PA_APPS_SMMU, 0x000U) = 0x002F0406U;
     *regWord(SM8550_CAM_PA_APPS_SMMU, 0x020U) = 0x4C017E69U;
     *regWord(SM8550_CAM_PA_APPS_SMMU, 0x024U) = 0x60000046U;
@@ -573,10 +579,28 @@ static void initTitan780HardwareMocks()
     for (uint32_t i = 0U; i < 105U; i++) {
         *regWord(SM8550_CAM_PA_APPS_SMMU, 0x0C00U + 4U * i) = 0x00020000U;
     }
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x0800U + 4U * 0U)   = 0x80000801U; /* DPU */
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x0C00U + 4U * 0U)   = 3U;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x1000U + 4U * 3U)   = 0x0001F300U;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x1800U + 4U * 3U)   = 1U;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x80000U + 3U * 0x1000U) = 1U;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x80000U + 3U * 0x1000U + 0x24U) = (1U << 16);
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x0800U + 4U * 102U) = 0x80001940U; /* Iris Video */
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x0C00U + 4U * 102U) = 6U;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x1000U + 4U * 6U)   = 0x0001F300U;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x1800U + 4U * 6U)   = 1U;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x80000U + 6U * 0x1000U) = 1U;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x80000U + 6U * 0x1000U + 0x24U) = (2U << 16);
     *regWord(SM8550_CAM_PA_APPS_SMMU, 0x0800U + 4U * 103U) = 0x80001401U;
     *regWord(SM8550_CAM_PA_APPS_SMMU, 0x0C00U + 4U * 103U) = 69U;
     *regWord(SM8550_CAM_PA_APPS_SMMU, 0x0800U + 4U * 104U) = 0x80000060U;
     *regWord(SM8550_CAM_PA_APPS_SMMU, 0x0C00U + 4U * 104U) = 69U;
+    /* High banks: CB 66 = USB M=0 coherent override, CB 67/68 = TZ/HYP owned, CB 69 = shared bypass */
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x1000U + 4U * 66U)  = 0x0001F300U;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x1800U + 4U * 66U)  = 1U;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x80000U + 66U * 0x1000U) = 0x0A5F00E0U;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x1000U + 4U * 67U)  = 0x00010000U;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x1800U + 4U * 68U)  = 1U;
     *regWord(SM8550_CAM_PA_APPS_SMMU, 0x1000U + 4U * 69U)  = 0x00010000U;
     *regWord(SM8550_CAM_PA_APPS_SMMU, 0x1800U + 4U * 69U)  = 1U;
     *regWord(SM8550_CAM_PA_APPS_SMMU, 0x80000U + 69U * 0x1000U) = 0U;
@@ -660,7 +684,9 @@ private:
 IOBufferMemoryDescriptor *IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
     task_t, IOOptionBits, size_t capacity, uint64_t physicalMask)
 {
-    assert(physicalMask == 0x000000FFFFFFF000ULL || physicalMask == 0x000000FFFFFFFF00ULL);
+    assert(physicalMask == 0x0000000FFFFFF000ULL ||
+           physicalMask == 0x000000FFFFFFF000ULL ||
+           physicalMask == 0x000000FFFFFFFF00ULL);
     assert((capacity & 4095U) == 0U && capacity >= 4096U);
     static std::atomic<uint64_t> nextPa{ 0x0000000240000000ULL };
     const uint64_t stride = (capacity <= 4096U) ? 0x10000ULL
@@ -672,6 +698,13 @@ IOBufferMemoryDescriptor *IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
 /* Hardware-accurate MMIO write side-effect emulator (QCOM_CAM_HOST_STUB ONLY!) */
 extern "C" void qcom_cam_host_mmio_write_hook(uint32_t region, uint32_t off, uint32_t val)
 {
+    if (region == QCOM_CAM_REG_APPS_SMMU) {
+        /* Emulate ARM SMMUv2 W1C semantics on CB_FSR (+0x58 inside every context bank page). */
+        if (off >= 0x80000U && (off & 0xFFFU) == QCOM_CAM_SMMU_CB_FSR && val != 0U) {
+            if (uint32_t *fsr = regWord(SM8550_CAM_PA_APPS_SMMU, off)) *fsr = 0U;
+        }
+        return;
+    }
     if (region == QCOM_CAM_REG_ICP_CIRQ) {
         if (off == QCOM_CAM_ICP_CIRQ_OB_IRQ_CMD && val == QCOM_CAM_ICP_OB_IRQ_CMD_CLEAR) {
             std::lock_guard<std::mutex> lk(gMockIcpMtx);
@@ -714,6 +747,8 @@ extern "C" void qcom_cam_host_mmio_write_hook(uint32_t region, uint32_t off, uin
 }
 
 /* ---- XNU Lock, Delay, Thread & SPI Stubs ---- */
+void IOLog(const char *, ...) {}
+
 void IODelay(uint32_t)
 {
     mockRefreshStickyHwBits();
@@ -875,15 +910,26 @@ static void freeAllHostRegions()
 extern "C" bool sm8550_apps_smmu_lock(void) { gSmmuLockCnt++; return true; }
 extern "C" void sm8550_apps_smmu_unlock(void) { gSmmuUnlockCnt++; }
 
-extern "C" int armcpu_spi_attach(uint32_t intid, bool, void (*handler)(void *), void *ctx,
+extern "C" int armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *ctx,
                                  uint32_t *out_intid, uint64_t *out_flags)
 {
     assert(intid >= 32U && intid < 1024U && handler != nullptr);
     gIrqHandlers[intid] = handler;
-    gIrqCtx[intid] = ctx;
+    gIrqCtx[intid]      = ctx;
+    gIrqEdge[intid]     = edge;
+    gIrqMasked[intid]   = false;
     if (out_intid) *out_intid = intid;
     if (out_flags) *out_flags = 0U;
     gIrqAttachedCnt++;
+    return 0;
+}
+
+extern "C" int armcpu_spi_mask(uint32_t intid, bool masked)
+{
+    assert(intid >= 32U && intid < 1024U);
+    gIrqMasked[intid] = masked;
+    if (masked) gIrqMaskCalls++;
+    else gIrqUnmaskCalls++;
     return 0;
 }
 

@@ -150,7 +150,7 @@ static int pt_alloc_table_page(const QcomCamSmmu *smmu, QcomCamSmmuDomain *dom,
 /* ---- TLBSYNC Poll Helper ---- */
 static int cb_tlbsync(const QcomCamOps *ops, QcomCamSmmuDomain *dom)
 {
-    smmu_wr32(ops, dom->cb_mmio_base + QCOM_CAM_SMMU_CB_TLBSYNC, 0xFFFFFFFFU);
+    smmu_wr32(ops, dom->cb_mmio_base + QCOM_CAM_SMMU_CB_TLBSYNC, 0U);
     dom->tlbsync_ops++;
     for (uint32_t i = 0U; i < 2000U; i++) {
         if ((smmu_rd32(ops, dom->cb_mmio_base + QCOM_CAM_SMMU_CB_TLBSTATUS) & 1U) == 0U) {
@@ -341,12 +341,22 @@ static int smr_overlaps_sid(uint32_t smr, uint16_t sid)
     return (((uint32_t)sid & ~mask) == (id & ~mask)) ? 1 : 0;
 }
 
-static int asid_is_used(const uint16_t *used, uint32_t used_cnt, uint16_t cand)
+static void mark_asid_used(uint32_t used_bits[8], uint32_t asid)
 {
-    for (uint32_t i = 0U; i < used_cnt; i++) {
-        if (used[i] == cand) return 1;
+    if (asid < 256U) {
+        used_bits[asid >> 5] |= (1U << (asid & 31U));
     }
-    return 0;
+}
+
+static uint16_t alloc_free_asid8(uint32_t used_bits[8])
+{
+    for (uint32_t cand = 1U; cand < 256U; cand++) {
+        if ((used_bits[cand >> 5] & (1U << (cand & 31U))) == 0U) {
+            used_bits[cand >> 5] |= (1U << (cand & 31U));
+            return (uint16_t)cand;
+        }
+    }
+    return 0U;
 }
 
 static void free_domain_pt_pages(const QcomCamSmmu *smmu, QcomCamSmmuDomain *dom)
@@ -396,12 +406,18 @@ int qcom_cam_smmu_init(QcomCamSmmu *smmu, const QcomCamOps *ops, const QcomCamSm
         rc = QCOM_CAM_SMMU_ERR_GLOBAL_BYPASS;
         goto fail_unlock;
     }
+    if ((scr0 & QCOM_CAM_SMMU_SCR0_USFCFG) == 0U) {
+        rc = QCOM_CAM_SMMU_ERR_CAPS;
+        goto fail_unlock;
+    }
 
     const uint32_t idr0 = smmu_rd32(ops, QCOM_CAM_SMMU_GR0_IDR0);
     const uint32_t idr1 = smmu_rd32(ops, QCOM_CAM_SMMU_GR0_IDR1);
     const uint32_t idr2 = smmu_rd32(ops, QCOM_CAM_SMMU_GR0_IDR2);
     if ((idr0 & QCOM_CAM_SMMU_IDR0_S1TS) == 0U ||
         (idr0 & QCOM_CAM_SMMU_IDR0_SMS) == 0U ||
+        (idr0 & QCOM_CAM_SMMU_IDR0_EXIDS) != 0U ||
+        (idr1 & QCOM_CAM_SMMU_IDR1_PAGESIZE_64K) != 0U ||
         (idr2 & QCOM_CAM_SMMU_IDR2_PTFS_4KB) == 0U) {
         rc = QCOM_CAM_SMMU_ERR_CAPS;
         goto fail_unlock;
@@ -409,13 +425,18 @@ int qcom_cam_smmu_init(QcomCamSmmu *smmu, const QcomCamOps *ops, const QcomCamSm
 
     const uint32_t num_smr   = idr0 & 0xFFU;
     const uint32_t num_cb    = idr1 & 0xFFU;
-    const uint32_t page_size = (idr1 & QCOM_CAM_SMMU_IDR1_PAGESIZE_64K) ? 0x10000U : 0x1000U;
+    const uint32_t s2_banks  = (idr1 >> 16) & 0xFFU;
+    const uint32_t page_size = 0x1000U;
     const uint32_t num_page  = 1U << (((idr1 >> 28) & 7U) + 1U);
     const uint32_t ias_code  = idr2 & 0x0FU;
     const uint32_t oas_code  = (idr2 >> 4) & 0x0FU;
+    const uint32_t ubs_code  = (idr2 >> 8) & 0x0FU;
     if (num_smr > 128U || num_smr < QCOM_CAM_SMMU_SID_COUNT ||
         num_cb > 128U || num_cb < (QCOM_CAM_SMMU_CB_COUNT + 2U) ||
-        ias_code >= 6U || oas_code >= 6U || kSmmuAddrBits[ias_code] < 36U) {
+        num_cb > num_page || s2_banks >= num_cb ||
+        (num_page + num_cb) * page_size > SM8550_CAM_SZ_APPS_SMMU ||
+        ias_code >= 6U || oas_code >= 6U || ubs_code >= 6U ||
+        kSmmuAddrBits[ias_code] < 36U || kSmmuAddrBits[ubs_code] < 36U) {
         rc = QCOM_CAM_SMMU_ERR_CAPS;
         goto fail_unlock;
     }
@@ -428,12 +449,17 @@ int qcom_cam_smmu_init(QcomCamSmmu *smmu, const QcomCamOps *ops, const QcomCamSm
     smmu->oas_bits  = kSmmuAddrBits[oas_code];
     smmu->oas_code  = (uint8_t)oas_code;
 
-    /* Scan existing SMR/S2CR/CB state: preserve num_cb-1 (shared bypass), CB 0, and every valid SMR/CB! */
-    uint8_t  cb_used[128];
-    uint16_t used_asids[132];
-    uint32_t used_asid_cnt = 0U;
+    /* Match proven SM8550 apps_smmu discovery (QcomIpaSmmu.c / Sm8550AppsSmmu.c):
+     *   1. Scan SMRs bottom-up (0 .. num_smr - 1), preserving every valid SMR and marking referenced CBs used.
+     *   2. Scan Context Banks bottom-up (max(1, s2_banks) .. num_cb - 2), preserving CB 0, num_cb - 1,
+     *      and skipping ANY bank with non-zero CBAR, CBA2R, SCTLR.M, or FSR fault bits (avoids TZ/HYP/USB banks!).
+     *   3. Allocate 8-bit ASIDs (1..255) checking BOTH TTBR0_HI>>16 and TTBR1_HI>>16 on every active/used bank. */
+    uint8_t s2cr_cb_used[128];
+    uint8_t cb_used[128];
+    zero_bytes(s2cr_cb_used, sizeof(s2cr_cb_used));
     zero_bytes(cb_used, sizeof(cb_used));
     cb_used[0] = 1U;
+    for (uint32_t b = 0U; b < s2_banks && b < num_cb; b++) cb_used[b] = 1U;
     cb_used[num_cb - 1U] = 1U; /* Strictly preserve shared pass-through bank (num_cb - 1)! */
 
     uint16_t free_smrs[QCOM_CAM_SMMU_SID_COUNT];
@@ -441,27 +467,24 @@ int qcom_cam_smmu_init(QcomCamSmmu *smmu, const QcomCamOps *ops, const QcomCamSm
 
     for (uint32_t s = 0U; s < num_smr; s++) {
         const uint32_t smr = smmu_rd32(ops, QCOM_CAM_SMMU_GR0_SMR(s));
-        if ((smr & QCOM_CAM_SMMU_SMR_VALID) != 0U) {
-            for (uint32_t k = 0U; k < QCOM_CAM_SMMU_SID_COUNT; k++) {
-                if (smr_overlaps_sid(smr, kCamSmmuSids[k].sid)) {
-                    rc = QCOM_CAM_SMMU_ERR_SID_CONFLICT;
-                    goto fail_unlock;
-                }
+        if ((smr & QCOM_CAM_SMMU_SMR_VALID) == 0U) {
+            if (free_smr_cnt < QCOM_CAM_SMMU_SID_COUNT) {
+                free_smrs[free_smr_cnt++] = (uint16_t)s;
             }
-            const uint32_t s2cr = smmu_rd32(ops, QCOM_CAM_SMMU_GR0_S2CR(s));
-            const uint32_t stype = (s2cr & QCOM_CAM_SMMU_S2CR_TYPE_MASK) >> QCOM_CAM_SMMU_S2CR_TYPE_SHIFT;
-            const uint32_t cb_i  = s2cr & QCOM_CAM_SMMU_S2CR_CBNDX_MASK;
-            if (stype == QCOM_CAM_SMMU_S2CR_TYPE_TRANS && cb_i < num_cb) {
-                cb_used[cb_i] = 1U;
+            continue;
+        }
+        for (uint32_t k = 0U; k < QCOM_CAM_SMMU_SID_COUNT; k++) {
+            if (smr_overlaps_sid(smr, kCamSmmuSids[k].sid)) {
+                rc = QCOM_CAM_SMMU_ERR_SID_CONFLICT;
+                goto fail_unlock;
             }
         }
-    }
-
-    /* Top-down free SMR slot discovery (skipping every SMR.VALID == 1). */
-    for (uint32_t s = num_smr; s > 0U && free_smr_cnt < QCOM_CAM_SMMU_SID_COUNT; s--) {
-        const uint32_t idx = s - 1U;
-        if ((smmu_rd32(ops, QCOM_CAM_SMMU_GR0_SMR(idx)) & QCOM_CAM_SMMU_SMR_VALID) == 0U) {
-            free_smrs[free_smr_cnt++] = (uint16_t)idx;
+        const uint32_t s2cr  = smmu_rd32(ops, QCOM_CAM_SMMU_GR0_S2CR(s));
+        const uint32_t stype = (s2cr & QCOM_CAM_SMMU_S2CR_TYPE_MASK) >> QCOM_CAM_SMMU_S2CR_TYPE_SHIFT;
+        const uint32_t cb_i  = s2cr & QCOM_CAM_SMMU_S2CR_CBNDX_MASK;
+        if (stype == QCOM_CAM_SMMU_S2CR_TYPE_TRANS && cb_i < num_cb) {
+            s2cr_cb_used[cb_i] = 1U;
+            cb_used[cb_i]      = 1U;
         }
     }
     if (free_smr_cnt < QCOM_CAM_SMMU_SID_COUNT) {
@@ -469,94 +492,122 @@ int qcom_cam_smmu_init(QcomCamSmmu *smmu, const QcomCamOps *ops, const QcomCamSm
         goto fail_unlock;
     }
 
-    /* Inspect all CBs for active SCTLR.M == 1 and collect active ASIDs. */
-    for (uint32_t cb = 1U; cb + 1U < num_cb; cb++) {
-        const uint32_t cb_base = (num_page + cb) * page_size;
-        const uint32_t sctlr   = smmu_rd32(ops, cb_base + QCOM_CAM_SMMU_CB_SCTLR);
-        if ((sctlr & QCOM_CAM_SMMU_SCTLR_M) != 0U) {
-            cb_used[cb] = 1U;
-            if (used_asid_cnt < 128U) {
-                const uint32_t ttbr0_hi = smmu_rd32(ops, cb_base + QCOM_CAM_SMMU_CB_TTBR0_HI);
-                used_asids[used_asid_cnt++] = (uint16_t)(ttbr0_hi >> 16);
-            }
-        }
-    }
-
-    /* Top-down free CB discovery: num_cb - 2 down to 1. */
+    const uint32_t gr1_base = page_size;
+    const uint32_t first_cb = (s2_banks > 1U) ? s2_banks : 1U;
     uint8_t picked_cbs[QCOM_CAM_SMMU_CB_COUNT];
     uint32_t picked_cnt = 0U;
-    for (uint32_t cb = num_cb - 1U; cb > 1U && picked_cnt < QCOM_CAM_SMMU_CB_COUNT; cb--) {
-        const uint32_t idx = cb - 1U;
-        if (!cb_used[idx]) {
-            picked_cbs[picked_cnt++] = (uint8_t)idx;
-            cb_used[idx] = 1U;
+    for (uint32_t cb = first_cb; cb + 1U < num_cb && picked_cnt < QCOM_CAM_SMMU_CB_COUNT; cb++) {
+        if (cb_used[cb]) continue;
+        const uint32_t cb_base = (num_page + cb) * page_size;
+        if (smmu_rd32(ops, gr1_base + QCOM_CAM_SMMU_GR1_CBAR(cb)) != 0U ||
+            smmu_rd32(ops, gr1_base + QCOM_CAM_SMMU_GR1_CBA2R(cb)) != 0U ||
+            (smmu_rd32(ops, cb_base + QCOM_CAM_SMMU_CB_SCTLR) & QCOM_CAM_SMMU_SCTLR_M) != 0U ||
+            (smmu_rd32(ops, cb_base + QCOM_CAM_SMMU_CB_FSR) & QCOM_CAM_SMMU_FSR_FAULT_MASK) != 0U) {
+            continue;
         }
+        picked_cbs[picked_cnt++] = (uint8_t)cb;
+        cb_used[cb] = 1U;
     }
     if (picked_cnt < QCOM_CAM_SMMU_CB_COUNT) {
         rc = QCOM_CAM_SMMU_ERR_NO_FREE_CB;
         goto fail_unlock;
     }
 
+    /* Collect all active 8-bit ASIDs (TTBR0_HI>>16 AND TTBR1_HI>>16) across active/used banks. */
+    uint32_t used_asid_bits[8];
+    zero_bytes(used_asid_bits, sizeof(used_asid_bits));
+    mark_asid_used(used_asid_bits, 0U);
+    for (uint32_t cb = 0U; cb < num_cb; cb++) {
+        const uint32_t cb_base = (num_page + cb) * page_size;
+        if (!s2cr_cb_used[cb] &&
+            (smmu_rd32(ops, cb_base + QCOM_CAM_SMMU_CB_SCTLR) & QCOM_CAM_SMMU_SCTLR_M) == 0U) {
+            continue;
+        }
+        const uint32_t a0 = smmu_rd32(ops, cb_base + QCOM_CAM_SMMU_CB_TTBR0_HI) >> 16;
+        const uint32_t a1 = smmu_rd32(ops, cb_base + QCOM_CAM_SMMU_CB_TTBR1_HI) >> 16;
+        mark_asid_used(used_asid_bits, a0);
+        mark_asid_used(used_asid_bits, a1);
+    }
+
     /* Allocate zeroed & PoC-cleaned root L1 table pages for all 4 CBs BEFORE enabling hardware! */
+    uint32_t touched_domains = 0U;
     for (uint32_t d = 0U; d < QCOM_CAM_SMMU_CB_COUNT; d++) {
         QcomCamSmmuDomain *dom = &smmu->domains[d];
         dom->cb_idx       = picked_cbs[d];
         dom->input_bits   = kCamSmmuCbInputBits[d];
         dom->cb_mmio_base = (num_page + (uint32_t)dom->cb_idx) * page_size;
 
-        uint16_t asid = (uint16_t)(0x0100U + (uint32_t)dom->cb_idx);
-        while (asid_is_used(used_asids, used_asid_cnt, asid)) {
-            asid = (uint16_t)((asid + 1U) & 0xFFFFU);
-            if (asid == 0U) asid = 1U;
+        const uint16_t asid = alloc_free_asid8(used_asid_bits);
+        if (asid == 0U) {
+            rc = QCOM_CAM_SMMU_ERR_NO_FREE_CB;
+            goto fail_cleanup_domains;
         }
         dom->asid = asid;
-        used_asids[used_asid_cnt++] = asid;
 
         rc = pt_alloc_table_page(smmu, dom, &dom->root_va, &dom->root_pa);
         if (rc != QCOM_CAM_SMMU_OK) goto fail_cleanup_domains;
     }
 
-    /* Activate all 4 Context Banks while still detached from SMRs. */
-    const uint32_t gr1_base = page_size;
+    /* Activate all 4 Context Banks while still detached from SMRs (verbatim ArmSmmu4KProgram order). */
     for (uint32_t d = 0U; d < QCOM_CAM_SMMU_CB_COUNT; d++) {
         QcomCamSmmuDomain *dom = &smmu->domains[d];
         const uint32_t cb_i = (uint32_t)dom->cb_idx;
         const uint32_t cbb  = dom->cb_mmio_base;
+        touched_domains = d + 1U;
 
-        /* Ensure disabled during configuration. */
+        /* Ensure disabled during configuration. TCR2/TCR MUST precede TTBR0/TTBR1. */
         smmu_wr32(ops, cbb + QCOM_CAM_SMMU_CB_SCTLR, 0U);
         smmu_wr32(ops, gr1_base + QCOM_CAM_SMMU_GR1_CBA2R(cb_i), QCOM_CAM_SMMU_CBA2R_VA64);
         smmu_wr32(ops, gr1_base + QCOM_CAM_SMMU_GR1_CBAR(cb_i),  QCOM_CAM_SMMU_CBAR_S1_DEFAULT);
 
-        const uint32_t tcr2 = (7U << 15) | (1U << 4) | ((uint32_t)smmu->oas_code & 7U);
-        const uint32_t tcr  = (dom->input_bits == 36U)
-                                  ? QCOM_CAM_SMMU_TCR_36BIT_NC
-                                  : QCOM_CAM_SMMU_TCR_32BIT_NC;
-        const uint64_t ttbr0 = ((uint64_t)dom->asid << 48) | (dom->root_pa & QCOM_CAM_SMMU_PTE_ADDR_MASK);
+        const uint32_t tcr2  = (7U << 15) | (1U << 4) | ((uint32_t)smmu->oas_code & 7U);
+        const uint32_t tcr   = (dom->input_bits == 36U)
+                                   ? QCOM_CAM_SMMU_TCR_36BIT_NC
+                                   : QCOM_CAM_SMMU_TCR_32BIT_NC;
+        const uint64_t ttbr1 = ((uint64_t)dom->asid << 48);
+        const uint64_t ttbr0 = ttbr1 | (dom->root_pa & QCOM_CAM_SMMU_PTE_ADDR_MASK);
 
         smmu_wr32(ops, cbb + QCOM_CAM_SMMU_CB_TCR2,  tcr2);
-        smmu_wr64(ops, cbb + QCOM_CAM_SMMU_CB_TTBR0_LO, ttbr0);
-        smmu_wr64(ops, cbb + QCOM_CAM_SMMU_CB_TTBR1_LO, 0ULL);
         smmu_wr32(ops, cbb + QCOM_CAM_SMMU_CB_TCR,   tcr);
+        smmu_wr64(ops, cbb + QCOM_CAM_SMMU_CB_TTBR0_LO, ttbr0);
+        smmu_wr64(ops, cbb + QCOM_CAM_SMMU_CB_TTBR1_LO, ttbr1);
         smmu_wr32(ops, cbb + QCOM_CAM_SMMU_CB_MAIR0, QCOM_CAM_SMMU_MAIR0_VALUE);
         smmu_wr32(ops, cbb + QCOM_CAM_SMMU_CB_MAIR1, QCOM_CAM_SMMU_MAIR1_VALUE);
         smmu_wr32(ops, cbb + QCOM_CAM_SMMU_CB_FSR,   0xFFFFFFFFU);
 
-        /* Invalidate stale TLB entries for this bank before enabling SCTLR.M. */
+        /* Invalidate stale TLB entries for this bank before verifying and enabling SCTLR.M. */
         smmu_wr32(ops, cbb + QCOM_CAM_SMMU_CB_TLBIALL, 0U);
         rc = cb_tlbsync(ops, dom);
         if (rc != QCOM_CAM_SMMU_OK) goto fail_cleanup_domains;
 
+        /* Pre-enable readback verification while M == 0 (tolerating TCR2.TBI0/1 0->1). */
+        const uint32_t pre_cbar  = smmu_rd32(ops, gr1_base + QCOM_CAM_SMMU_GR1_CBAR(cb_i));
+        const uint32_t pre_cba2r = smmu_rd32(ops, gr1_base + QCOM_CAM_SMMU_GR1_CBA2R(cb_i));
+        const uint32_t pre_tcr2  = smmu_rd32(ops, cbb + QCOM_CAM_SMMU_CB_TCR2);
+        const uint32_t pre_tcr   = smmu_rd32(ops, cbb + QCOM_CAM_SMMU_CB_TCR);
+        const uint64_t pre_ttbr0 = smmu_rd64(ops, cbb + QCOM_CAM_SMMU_CB_TTBR0_LO);
+        const uint64_t pre_ttbr1 = smmu_rd64(ops, cbb + QCOM_CAM_SMMU_CB_TTBR1_LO);
+        const uint32_t pre_mair0 = smmu_rd32(ops, cbb + QCOM_CAM_SMMU_CB_MAIR0);
+        const uint32_t pre_mair1 = smmu_rd32(ops, cbb + QCOM_CAM_SMMU_CB_MAIR1);
+        const uint32_t pre_sctlr = smmu_rd32(ops, cbb + QCOM_CAM_SMMU_CB_SCTLR);
+        const uint32_t tbi_set   = pre_tcr2 & ~tcr2 & QCOM_CAM_SMMU_TCR2_TBI_MASK;
+        if (pre_cbar != QCOM_CAM_SMMU_CBAR_S1_DEFAULT || pre_cba2r != QCOM_CAM_SMMU_CBA2R_VA64 ||
+            ((pre_tcr2 ^ tcr2) & ~tbi_set) != 0U || pre_tcr != tcr ||
+            pre_ttbr0 != ttbr0 || pre_ttbr1 != ttbr1 ||
+            pre_mair0 != QCOM_CAM_SMMU_MAIR0_VALUE || pre_mair1 != QCOM_CAM_SMMU_MAIR1_VALUE ||
+            pre_sctlr != 0U) {
+            rc = QCOM_CAM_SMMU_ERR_VERIFY;
+            goto fail_cleanup_domains;
+        }
+
         smmu_wr32(ops, cbb + QCOM_CAM_SMMU_CB_SCTLR, QCOM_CAM_SMMU_SCTLR_ENABLE);
 
-        /* Verify critical readbacks (tolerating MMU-500 ASIDPNE=0 and TBI bits in TCR2). */
-        const uint32_t rb_sctlr = smmu_rd32(ops, cbb + QCOM_CAM_SMMU_CB_SCTLR);
-        const uint32_t rb_tcr   = smmu_rd32(ops, cbb + QCOM_CAM_SMMU_CB_TCR);
-        const uint32_t rb_mair0 = smmu_rd32(ops, cbb + QCOM_CAM_SMMU_CB_MAIR0);
-        const uint64_t rb_ttbr0 = smmu_rd64(ops, cbb + QCOM_CAM_SMMU_CB_TTBR0_LO);
-        if ((rb_sctlr & QCOM_CAM_SMMU_SCTLR_VERIFY_MASK) !=
-                (QCOM_CAM_SMMU_SCTLR_ENABLE & QCOM_CAM_SMMU_SCTLR_VERIFY_MASK) ||
-            rb_tcr != tcr || rb_mair0 != QCOM_CAM_SMMU_MAIR0_VALUE || rb_ttbr0 != ttbr0) {
+        /* Post-enable verification (tolerating MMU-500 ASIDPNE 1->0 and verifying zero active faults). */
+        const uint32_t rb_sctlr      = smmu_rd32(ops, cbb + QCOM_CAM_SMMU_CB_SCTLR);
+        const uint32_t rb_fsr        = smmu_rd32(ops, cbb + QCOM_CAM_SMMU_CB_FSR);
+        const uint32_t asidpne_clear = QCOM_CAM_SMMU_SCTLR_ENABLE & ~rb_sctlr & QCOM_CAM_SMMU_SCTLR_ASIDPNE;
+        if (((rb_sctlr ^ QCOM_CAM_SMMU_SCTLR_ENABLE) & ~asidpne_clear) != 0U ||
+            (rb_fsr & QCOM_CAM_SMMU_FSR_FAULT_MASK) != 0U) {
             rc = QCOM_CAM_SMMU_ERR_VERIFY;
             goto fail_cleanup_domains;
         }
@@ -600,13 +651,15 @@ fail_cleanup_smrs:
                   QCOM_CAM_SMMU_S2CR_TYPE_FAULT << QCOM_CAM_SMMU_S2CR_TYPE_SHIFT);
     }
 fail_cleanup_domains:
-    for (uint32_t d = 0U; d < QCOM_CAM_SMMU_CB_COUNT; d++) {
+    for (uint32_t d = 0U; d < touched_domains; d++) {
         QcomCamSmmuDomain *dom = &smmu->domains[d];
-        if (dom->active) {
-            smmu_wr32(ops, dom->cb_mmio_base + QCOM_CAM_SMMU_CB_SCTLR, 0U);
-            smmu_wr32(ops, dom->cb_mmio_base + QCOM_CAM_SMMU_CB_TLBIALL, 0U);
-            (void)cb_tlbsync(ops, dom);
-        }
+        const uint32_t cb_i = (uint32_t)dom->cb_idx;
+        smmu_wr32(ops, dom->cb_mmio_base + QCOM_CAM_SMMU_CB_SCTLR, 0U);
+        smmu_wr32(ops, dom->cb_mmio_base + QCOM_CAM_SMMU_CB_FSR, 0xFFFFFFFFU);
+        smmu_wr32(ops, dom->cb_mmio_base + QCOM_CAM_SMMU_CB_TLBIALL, 0U);
+        (void)cb_tlbsync(ops, dom);
+        smmu_wr32(ops, gr1_base + QCOM_CAM_SMMU_GR1_CBAR(cb_i), 0U);
+        smmu_wr32(ops, gr1_base + QCOM_CAM_SMMU_GR1_CBA2R(cb_i), 0U);
     }
     smmu_unlock(ops);
     for (uint32_t d = 0U; d < QCOM_CAM_SMMU_CB_COUNT; d++) {
@@ -623,6 +676,7 @@ void qcom_cam_smmu_teardown(QcomCamSmmu *smmu)
 {
     if (!smmu || !smmu->initialized || !smmu->ops || !smmu->mem) return;
     const QcomCamOps *ops = smmu->ops;
+    const uint32_t gr1_base = smmu->page_size;
 
     if (smmu_lock(ops)) {
         for (uint32_t k = 0U; k < QCOM_CAM_SMMU_SID_COUNT; k++) {
@@ -634,10 +688,13 @@ void qcom_cam_smmu_teardown(QcomCamSmmu *smmu)
         for (uint32_t d = 0U; d < QCOM_CAM_SMMU_CB_COUNT; d++) {
             QcomCamSmmuDomain *dom = &smmu->domains[d];
             if (dom->active) {
+                const uint32_t cb_i = (uint32_t)dom->cb_idx;
                 smmu_wr32(ops, dom->cb_mmio_base + QCOM_CAM_SMMU_CB_SCTLR, 0U);
                 smmu_wr32(ops, dom->cb_mmio_base + QCOM_CAM_SMMU_CB_FSR, 0xFFFFFFFFU);
                 smmu_wr32(ops, dom->cb_mmio_base + QCOM_CAM_SMMU_CB_TLBIALL, 0U);
                 (void)cb_tlbsync(ops, dom);
+                smmu_wr32(ops, gr1_base + QCOM_CAM_SMMU_GR1_CBAR(cb_i), 0U);
+                smmu_wr32(ops, gr1_base + QCOM_CAM_SMMU_GR1_CBA2R(cb_i), 0U);
             }
         }
         smmu_unlock(ops);

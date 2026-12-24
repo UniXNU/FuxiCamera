@@ -1245,12 +1245,13 @@ void qcom_cam_pipeline_idle_icp(QcomCamPipeline *p)
     p->icp_ready = 0U;
 }
 
-int qcom_cam_pipeline_init_hw_zero_copy(QcomCamPipeline *p,
-                                        const QcomCamSmmuMemOps *smmu_mem,
-                                        const QcomCamIcpPilOps *icp_pil,
-                                        const QcomCamIcpMemMap *icp_mem,
-                                        QcomCamGyroWindowFn gyro_fn, void *gyro_ctx,
-                                        QcomCamHwDoneFn done_fn, void *done_ctx)
+int qcom_cam_pipeline_init_hw_zero_copy_ex(QcomCamPipeline *p,
+                                           const QcomCamSmmuMemOps *smmu_mem,
+                                           const QcomCamIcpPilOps *icp_pil,
+                                           const QcomCamIcpMemMap *icp_mem,
+                                           QcomCamGyroWindowFn gyro_fn, void *gyro_ctx,
+                                           QcomCamHwDoneFn done_fn, void *done_ctx,
+                                           QcomCamHwInitStageFn stage_fn, void *stage_ctx)
 {
     if (!p || !smmu_mem) return -1;
     p->gyro_fn  = gyro_fn;
@@ -1268,9 +1269,11 @@ int qcom_cam_pipeline_init_hw_zero_copy(QcomCamPipeline *p,
         p->smmu_cb         = (uint32_t)p->smmu.domains[QCOM_CAM_SMMU_CB_IFE].cb_idx;
         p->bringup.smmu_cb = p->smmu_cb;
     }
+    if (stage_fn) stage_fn(stage_ctx, 12);
 
     /* 2. Program 13-NIU CAMNOC static QoS & SmartQoS baseline */
     (void)qcom_cam_camnoc_init_qos(&p->ops, &p->camnoc_qos);
+    if (stage_fn) stage_fn(stage_ctx, 13);
 
     /* 3. Initialize all 5 standalone RT-CDM 2.1 engines (0x0AC25000..0x0AC29000) */
     uint32_t cdm_ok = 0U;
@@ -1283,6 +1286,7 @@ int qcom_cam_pipeline_init_hw_zero_copy(QcomCamPipeline *p,
     if (!p->cdm_ready) {
         return -20;
     }
+    if (stage_fn) stage_fn(stage_ctx, 14);
 
     qcom_cam_ife780_router_init(&p->ife_router);
 
@@ -1291,6 +1295,18 @@ int qcom_cam_pipeline_init_hw_zero_copy(QcomCamPipeline *p,
         (void)qcom_cam_pipeline_boot_icp(p, icp_pil, icp_mem, QCOM_CAM_CLK_SVS);
     }
     return 0;
+}
+
+int qcom_cam_pipeline_init_hw_zero_copy(QcomCamPipeline *p,
+                                        const QcomCamSmmuMemOps *smmu_mem,
+                                        const QcomCamIcpPilOps *icp_pil,
+                                        const QcomCamIcpMemMap *icp_mem,
+                                        QcomCamGyroWindowFn gyro_fn, void *gyro_ctx,
+                                        QcomCamHwDoneFn done_fn, void *done_ctx)
+{
+    return qcom_cam_pipeline_init_hw_zero_copy_ex(p, smmu_mem, icp_pil, icp_mem,
+                                                  gyro_fn, gyro_ctx, done_fn, done_ctx,
+                                                  NULL, NULL);
 }
 
 void qcom_cam_pipeline_teardown_hw_zero_copy(QcomCamPipeline *p)
