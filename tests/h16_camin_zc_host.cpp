@@ -533,11 +533,30 @@ int main()
     assert(svc->fSeenErrSelCount == errBefore);
     assert(svc->fCtrl->ext_fail_count == efBefore + 2U);
 
-    char diagSummary[1024]{};
+    char diagSummary[140]{};
     const uint32_t dsLen = svc->formatDiagSummary(diagSummary, sizeof(diagSummary));
     assert(dsLen > 0U && dsLen < sizeof(diagSummary));
     assert(strstr(diagSummary, "cf=") != nullptr && strstr(diagSummary, "ef=") != nullptr);
-    assert(strstr(diagSummary, "0x840e:") != nullptr);
+    char opsJoined[1024]{};
+    size_t opsPos = 0U;
+    uint32_t opsNext = 0U;
+    for (uint32_t c = 0U; c < 8U && opsNext < svc->fCtrl->opcode_hist_count; ++c) {
+        char chunk[140]{};
+        const uint32_t prev = opsNext;
+        const uint32_t clen = fuxi_h16_format_ops_chunk(svc->fCtrl, prev, &opsNext, chunk, sizeof(chunk));
+        assert(clen > 0U && clen < sizeof(chunk) && opsNext > prev);
+        if (opsPos > 0U && opsPos + 1U < sizeof(opsJoined)) opsJoined[opsPos++] = ',';
+        assert(opsPos + clen < sizeof(opsJoined));
+        memcpy(opsJoined + opsPos, chunk, clen);
+        opsPos += clen;
+        opsJoined[opsPos] = '\0';
+    }
+    assert(opsNext == svc->fCtrl->opcode_hist_count);
+    assert(strstr(opsJoined, "0x840e:") != nullptr);
+    /* Verify publishDiagProperties() emits compact IORegistry properties (<140 chars each). */
+    svc->publishDiagProperties();
+    assert(svc->fSel6FailCount == 0U && svc->fSel13FailCount == 0U);
+    assert(svc->fLastStartRc == 0 && svc->fLastZcRc == 0);
 
     uint8_t propCmd[20]{};
     mockPutLe16(propCmd + 4U, FUXI_CISP_CMD_CH_PROPERTY_WRITE);

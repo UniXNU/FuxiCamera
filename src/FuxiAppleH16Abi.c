@@ -348,13 +348,27 @@ static const uint16_t kV57SensorDimH[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
     (uint16_t)S5K3K1_4X3_RAW_HEIGHT, /* QCOM_CAM_REAR_TELE  (ch1, 0x0973) */
 };
 
-static const uint16_t kPoolTypes[6] QCOM_CAM_RO_DATA = {
+static const uint16_t kPoolTypes[20] QCOM_CAM_RO_DATA = {
     FUXI_H16_POOL_TYPE_META,
     FUXI_H16_POOL_TYPE_VIDEO,
     FUXI_H16_POOL_TYPE_PREVIEW,
     FUXI_H16_POOL_TYPE_STILL,
     FUXI_H16_POOL_TYPE_STILL_RAW,
     FUXI_H16_POOL_TYPE_STILL_META,
+    FUXI_H16_POOL_TYPE_13,
+    FUXI_H16_POOL_TYPE_1A,
+    FUXI_H16_POOL_TYPE_20,
+    FUXI_H16_POOL_TYPE_21,
+    FUXI_H16_POOL_TYPE_DEGHOST_A,
+    FUXI_H16_POOL_TYPE_23,
+    FUXI_H16_POOL_TYPE_24,
+    FUXI_H16_POOL_TYPE_25,
+    FUXI_H16_POOL_TYPE_26,
+    FUXI_H16_POOL_TYPE_DEGHOST_B,
+    FUXI_H16_POOL_TYPE_29,
+    FUXI_H16_POOL_TYPE_PREPOST_LTM_THUMB,
+    FUXI_H16_POOL_TYPE_2C,
+    FUXI_H16_POOL_TYPE_WSEG_THUMB,
 };
 
 static const uint16_t kSensorFullW[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
@@ -848,14 +862,113 @@ uint32_t fuxi_h16_build_pool_reply(uint32_t ch, FuxiH16PoolEntry *entries, uint3
     if (entries == NULL || max_entries == 0U || ch >= FUXI_H16_MAX_CHANNELS) {
         return 0U;
     }
+    QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
+    (void)fuxi_h16_channel_to_sensor(ch, &sid, NULL);
+    /* Default binned sensor dimensions for active channel pools (non-zero, 16x4 aligned). */
+    const uint32_t base_w = ((uint32_t)kSensorFullW[sid] >> 1) & ~15U;
+    const uint32_t base_h = ((uint32_t)kSensorFullH[sid] >> 1) & ~3U;
+
     const uint32_t num_pools = (uint32_t)(sizeof(kPoolTypes) / sizeof(kPoolTypes[0]));
     const uint32_t count = max_entries < num_pools ? max_entries : num_pools;
     for (uint32_t i = 0U; i < count; ++i) {
-        memset(&entries[i], 0, sizeof(entries[i]));
-        entries[i].pool_type = kPoolTypes[i];
-        entries[i].pool_id   = FUXI_H16_MAKE_POOL_ID(ch, kPoolTypes[i]);
+        const uint16_t pt = kPoolTypes[i];
+        uint32_t w = base_w ? base_w : 1280U;
+        uint32_t h = base_h ? base_h : 960U;
+        uint32_t stride = w;
+        uint32_t flags_18 = 4U;
+
+        if (pt == FUXI_H16_POOL_TYPE_META || pt == FUXI_H16_POOL_TYPE_STILL_META) {
+            w = 16384U;
+            h = 1U;
+            stride = 16384U;
+        } else if (pt == FUXI_H16_POOL_TYPE_PREPOST_LTM_THUMB ||
+                   pt == FUXI_H16_POOL_TYPE_2C ||
+                   pt == FUXI_H16_POOL_TYPE_WSEG_THUMB) {
+            w = 320U;
+            h = 240U;
+            stride = (pt == FUXI_H16_POOL_TYPE_2C) ? (w * 4U) : w;
+        } else if (pt >= FUXI_H16_POOL_TYPE_DEGHOST_A && pt <= FUXI_H16_POOL_TYPE_DEGHOST_B) {
+            w = 1008U;
+            h = 756U;
+            stride = w;
+        } else if (pt == FUXI_H16_POOL_TYPE_21) {
+            /* H16ISP 0x24ebfdc2c validates entry+0x18 == 0x23. */
+            w = 640U;
+            h = 480U;
+            stride = w;
+            flags_18 = 0x23U;
+        } else if (pt == FUXI_H16_POOL_TYPE_STILL_RAW) {
+            stride = ((w * 10U) + 7U) / 8U;
+        }
+
+        uint8_t *e = (uint8_t *)&entries[i];
+        memset(e, 0, sizeof(entries[i]));
+        wr_u16(e, 0x00U, pt);                               /* +0x00: pool_type */
+        wr_u16(e, 0x02U, FUXI_H16_MAKE_POOL_ID(ch, pt));    /* +0x02: pool_id */
+        wr_u16(e, 0x04U, (uint16_t)h);                      /* +0x04: height */
+        wr_u16(e, 0x06U, (uint16_t)w);                      /* +0x06: width */
+        wr_u32(e, 0x08U, stride);                           /* +0x08: stride / bytesPerRow */
+        wr_u16(e, 0x0CU, 3U);                               /* +0x0c: max_buf_idx (H16ISP adds +1 => 4) */
+        wr_u16(e, 0x0EU, (uint16_t)((stride > 0xFFFFU) ? 0xFFFFU : stride)); /* +0x0e: plane_stride */
+        wr_u32(e, 0x10U, (pt >= FUXI_H16_POOL_TYPE_DEGHOST_A && pt <= FUXI_H16_POOL_TYPE_DEGHOST_B)
+                             ? (w >> 3) : w);               /* +0x10: width (or w/8 for 0x22..0x27) */
+        wr_u32(e, 0x14U, h);                                /* +0x14: height */
+        wr_u32(e, 0x18U, flags_18);                         /* +0x18: pool class / flags */
     }
     return count;
+}
+
+uint16_t fuxi_h16_fill_shared_raw_pool_info(const FuxiH16Controller *ctrl, uint8_t *buf, uint32_t size)
+{
+    if (ctrl == NULL || buf == NULL || size < 0x34U) {
+        return FUXI_H16_CISP_STATUS_ERROR;
+    }
+    const uint16_t group_id  = rd_u16(buf, 0x08U);
+    const uint16_t ch_mask   = rd_u16(buf, 0x0AU);
+    const uint16_t pool_type = rd_u16(buf, 0x0CU);
+
+    uint32_t max_w = 0U;
+    uint32_t max_h = 0U;
+    uint32_t max_stride = 0U;
+    uint32_t primary_ch = 0U;
+    uint32_t found = 0U;
+
+    const uint32_t mask = (ch_mask != 0U) ? (uint32_t)ch_mask : 1U;
+    for (uint32_t ch = 0U; ch < ctrl->num_channels && ch < FUXI_H16_MAX_CHANNELS; ++ch) {
+        if ((mask & (1U << ch)) == 0U) continue;
+        QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
+        if (!fuxi_h16_channel_to_sensor(ch, &sid, NULL)) continue;
+        const QcomCamSensorModeDesc *md = qcom_cam_sensor_mode_desc(sid, ctrl->ch[ch].active_mode);
+        const uint32_t w = (md && md->raw_width)  ? md->raw_width  : ((uint32_t)kSensorFullW[sid] >> 1);
+        const uint32_t h = (md && md->raw_height) ? md->raw_height : ((uint32_t)kSensorFullH[sid] >> 1);
+        const uint32_t st = (md && md->raw_stride) ? md->raw_stride : (((w * 10U) + 7U) / 8U);
+        if (!found) {
+            primary_ch = ch;
+            found = 1U;
+        }
+        if (w > max_w) max_w = w;
+        if (h > max_h) max_h = h;
+        if (st > max_stride) max_stride = st;
+    }
+
+    if (max_w == 0U || max_h == 0U) {
+        max_w = 4032U;
+        max_h = 3024U;
+        max_stride = ((max_w * 10U) + 7U) / 8U;
+    }
+
+    /* Exact V57AP 0x3409 reply payload at msg+0x10..+0x33 (36 B; verified in H16ISP 0x24ebb6dbc / 0x24ebb715c). */
+    memset(buf + 0x10U, 0, 0x24U);
+    wr_u32(buf, 0x10U, (uint32_t)FUXI_H16_MAKE_POOL_ID(primary_ch, pool_type)); /* +0x10: pool_id */
+    wr_u16(buf, 0x16U, (uint16_t)(group_id + 1U));  /* +0x16: groupID (1-based) */
+    wr_u16(buf, 0x18U, pool_type);                  /* +0x18: pool_type (1/7/8) */
+    wr_u16(buf, 0x20U, (uint16_t)((max_stride > 0xFFFFU) ? 0xFFFFU : max_stride)); /* +0x20: stride */
+    wr_u32(buf, 0x24U, max_w);                      /* +0x24: width (MUST be non-zero!) */
+    wr_u32(buf, 0x28U, max_h);                      /* +0x28: height (MUST be non-zero!) */
+    wr_u16(buf, 0x2EU, 0U);                         /* +0x2e: companding_mode = 0 (uncompressed linear) */
+    wr_u16(buf, 0x30U, 0U);                         /* +0x30: raw_fmt = 0 (Bayer RAW) */
+    wr_u8(buf,  0x32U, 1U);                         /* +0x32: bit_depth_enum = 1 (10-bit -> 'qb28') */
+    return FUXI_H16_CISP_STATUS_OK;
 }
 
 int fuxi_h16_fill_cal_nvm_lsc(uint32_t ch, uint32_t probed, const QcomCamLscTable *lsc,
@@ -2043,6 +2156,50 @@ static size_t diag_append_hex16(char *out, size_t cap, size_t pos, uint16_t v)
     return pos;
 }
 
+uint32_t fuxi_h16_format_ops_chunk(const FuxiH16Controller *ctrl, uint32_t start_idx,
+                                   uint32_t *out_next_idx, char *out, size_t out_len)
+{
+    if (out_next_idx != NULL) {
+        *out_next_idx = start_idx;
+    }
+    if (ctrl == NULL || out == NULL || out_len == 0U) {
+        return 0U;
+    }
+    size_t pos = 0U;
+    uint32_t idx = start_idx;
+    const uint32_t total = ctrl->opcode_hist_count;
+    while (idx < total) {
+        const FuxiH16OpcodeStat *st = &ctrl->opcode_hist[idx];
+        char item[32];
+        size_t ipos = 0U;
+        if (idx > start_idx) {
+            item[ipos++] = ',';
+        }
+        ipos = diag_append_hex16(item, sizeof(item), ipos, st->opcode);
+        ipos = diag_append_ch(item, sizeof(item), ipos, ':');
+        ipos = diag_append_u32(item, sizeof(item), ipos, st->count);
+        if (st->err_count > 0U) {
+            ipos = diag_append_ch(item, sizeof(item), ipos, '/');
+            ipos = diag_append_u32(item, sizeof(item), ipos, st->err_count);
+        }
+        if (st->unhandled != 0U) {
+            ipos = diag_append_ch(item, sizeof(item), ipos, '*');
+        }
+        if (pos + ipos + 1U > out_len) {
+            break;
+        }
+        memcpy(out + pos, item, ipos);
+        pos += ipos;
+        idx++;
+    }
+    const size_t written = (pos < out_len) ? pos : (out_len - 1U);
+    out[written] = '\0';
+    if (out_next_idx != NULL) {
+        *out_next_idx = idx;
+    }
+    return (uint32_t)written;
+}
+
 uint32_t fuxi_h16_format_diag_summary(const FuxiH16Controller *ctrl, char *out, size_t out_len)
 {
     if (ctrl == NULL || out == NULL || out_len == 0U) {
@@ -2058,7 +2215,7 @@ uint32_t fuxi_h16_format_diag_summary(const FuxiH16Controller *ctrl, char *out, 
     pos = diag_append_str(out, out_len, pos, " ov=");
     pos = diag_append_u32(out, out_len, pos, ctrl->opcode_hist_overflow);
 
-    /* Last up to 8 dispatched opcodes (oldest -> newest). */
+    /* Last up to 8 dispatched opcodes (oldest -> newest). Keep summary compact (<140 chars). */
     pos = diag_append_str(out, out_len, pos, " rc=");
     const uint32_t rtot = ctrl->recent_op_total;
     const uint32_t rcnt = (rtot < 8U) ? rtot : 8U;
@@ -2069,24 +2226,6 @@ uint32_t fuxi_h16_format_diag_summary(const FuxiH16Controller *ctrl, char *out, 
         pos = diag_append_hex16(out, out_len, pos, ro->opcode);
         if (ro->unhandled != 0U) pos = diag_append_ch(out, out_len, pos, '*');
         if (ro->rc != FUXI_H16_RC_SUCCESS) pos = diag_append_ch(out, out_len, pos, '!');
-    }
-
-    /* Full bounded unique opcode histogram (up to FUXI_H16_OPCODE_HIST_SIZE). */
-    pos = diag_append_str(out, out_len, pos, " h=");
-    for (uint32_t i = 0U; i < ctrl->opcode_hist_count; ++i) {
-        const FuxiH16OpcodeStat *st = &ctrl->opcode_hist[i];
-        if (pos + 20U >= out_len) break;
-        if (i > 0U) pos = diag_append_ch(out, out_len, pos, ',');
-        pos = diag_append_hex16(out, out_len, pos, st->opcode);
-        pos = diag_append_ch(out, out_len, pos, ':');
-        pos = diag_append_u32(out, out_len, pos, st->count);
-        if (st->err_count > 0U) {
-            pos = diag_append_ch(out, out_len, pos, '/');
-            pos = diag_append_u32(out, out_len, pos, st->err_count);
-        }
-        if (st->unhandled != 0U) {
-            pos = diag_append_ch(out, out_len, pos, '*');
-        }
     }
 
     const size_t written = (pos < out_len) ? pos : (out_len - 1U);
@@ -2110,10 +2249,13 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
     /* Some opcodes (0x0158/0x0159/0x023d/0x024d/0x014f/0x7002) pack channel in low 16 bits of +0x08.
      * Sideband TimeSync (0x000c) has u64 hostTime at +0x08; SendDeviceImpacts (0x07b3) has u8 count at +0x08. */
     const int no_ch_op = (opcode == FUXI_CISP_CMD_SIDEBAND_TIME_SYNC ||
-                          opcode == FUXI_CISP_CMD_DEVICE_IMPACTS);
+                          opcode == FUXI_CISP_CMD_DEVICE_IMPACTS ||
+                          opcode == FUXI_CISP_CMD_MULTICAM_POOL_CFG_3408 ||
+                          opcode == FUXI_CISP_CMD_MULTICAM_SHARED_POOL_GET);
     const uint32_t ch = no_ch_op ? 0xFFFFFFFFU :
                         ((opcode == FUXI_CISP_CMD_CH_MANUAL_AWB_GAINS ||
                           opcode == FUXI_CISP_CMD_CH_FLASH_AUX_AWB_GAINS ||
+                          opcode == FUXI_CISP_CMD_COLOR_MATRIX_SET_0A3B ||
                           opcode == FUXI_CISP_CMD_STILL_BRACKET_TRIGGER ||
                           opcode == FUXI_CISP_CMD_STILL_BRACKET_TRIGGER_EXT ||
                           opcode == FUXI_CISP_CMD_CH_STILL_AUX_014F ||
@@ -3112,6 +3254,73 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             for (uint32_t g = 0U; g < 3U; ++g) {
                 ctrl->multicam_group_masks[g] = mc.groups[g].mask;
             }
+        }
+        break;
+    case FUXI_CISP_CMD_CH_META_SECTION_SET: /* 0x0126 (20 B: +0x0c u16 sec, +0x0e u16 en -> +0x10 u32 mask) */
+        if (size < 20U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else if (cs != NULL) {
+            const uint16_t sec = rd_u16(buf, 0x0CU);
+            const uint16_t en  = rd_u16(buf, 0x0EU);
+            if (sec < 32U) {
+                const uint32_t bit = (1U << sec);
+                if (en != 0U) cs->meta_section_mask |= bit;
+                else          cs->meta_section_mask &= ~bit;
+            }
+            wr_u32(buf, 0x10U, cs->meta_section_mask);
+        }
+        break;
+    case FUXI_CISP_CMD_CH_ENABLE_SBS: /* 0x013b (16 B: +0x08 u32 ch, +0x0c u8 enable) */
+        if (size < 16U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else if (cs != NULL) {
+            cs->sbs_enabled = (buf[0x0CU] != 0U) ? 1U : 0U;
+        }
+        break;
+    case FUXI_CISP_CMD_CH_STREAM_PREPARE_0157: /* 0x0157 (16 B: +0x08 u32 ch, +0x0c u32 arg) */
+        if (size < 16U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else if (cs != NULL) {
+            cs->stream_prep_0157 = rd_u32(buf, 0x0CU);
+        }
+        break;
+    case FUXI_CISP_CMD_CH_PFL_STATE_SAVE: /* 0x0165 (PFLEstimatorState save) */
+    case FUXI_CISP_CMD_CH_PFL_STATE_LOAD: /* 0x0166 (PFLEstimatorState load) */
+        if (size < 12U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else if (cs != NULL) {
+            cs->pfl_saved = 1U;
+        }
+        break;
+    case FUXI_CISP_CMD_COLOR_MATRIX_SET_0A3B: /* 0x0a3b (32 B: +0x08 u16 ch, +0x0c u32 tag) */
+        if (size < 32U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        }
+        break;
+    case FUXI_CISP_CMD_CH_PARAM_1005: /* 0x1005 (20 B: +0x08 u32 ch, +0x0c u32 p0, +0x10 u32 p1) */
+        if (size < 20U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else if (cs != NULL) {
+            cs->param_1005[0] = rd_u32(buf, 0x0CU);
+            cs->param_1005[1] = rd_u32(buf, 0x10U);
+        }
+        break;
+    case FUXI_CISP_CMD_MULTICAM_POOL_CFG_3408: /* 0x3408 (20 B: +0x08 u16 grp, +0x0a u16 mask) */
+        if (size < 20U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        }
+        break;
+    case FUXI_CISP_CMD_MULTICAM_SHARED_POOL_GET: /* 0x3409 (52 B = 0x34 B: GetSharedRawBufferPoolInfo) */
+        cisp_status = fuxi_h16_fill_shared_raw_pool_info(ctrl, buf, size);
+        if (cisp_status != FUXI_H16_CISP_STATUS_OK) {
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
         }
         break;
     case FUXI_CISP_CMD_MULTICAM_SESSION_DESTROY: /* 0x3401 (8 B) */

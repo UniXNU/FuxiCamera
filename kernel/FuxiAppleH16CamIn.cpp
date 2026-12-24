@@ -125,7 +125,6 @@ constexpr uint32_t kPreMapCap       = 256U;
 constexpr uint32_t kPendingBufCap   = 128U;
 constexpr uint32_t kMaxSendItems    = 128U;
 constexpr uint32_t kMaxCmdBytes     = 65536U;
-constexpr uint32_t kDiagBufBytes    = 1024U;
 constexpr uint32_t kMaxLogCmds      = 512U;
 constexpr uint32_t kMaxLogSels      = 512U;
 constexpr uint32_t kMaxLogBufs      = 96U;
@@ -489,6 +488,10 @@ class AppleH16CamIn : public IOService {
 
     uint32_t           fTotalBufsSent = 0U;
     uint32_t           fTotalBufsReturned = 0U;
+    uint32_t           fSel6FailCount = 0U;
+    uint32_t           fSel13FailCount = 0U;
+    int32_t            fLastStartRc = 0;
+    int32_t            fLastZcRc = 0;
     uint32_t           fLogCmdCount = 0U;
     uint32_t           fLogSelCount = 0U;
     uint32_t           fLogBufCount = 0U;
@@ -1199,19 +1202,136 @@ public:
         return n;
     }
 
+    static size_t appendStr(char *dst, size_t cap, size_t pos, const char *s) {
+        if (!dst || !s || cap == 0U) return pos;
+        while (*s && pos + 1U < cap) dst[pos++] = *s++;
+        dst[pos < cap ? pos : cap - 1U] = '\0';
+        return pos;
+    }
+
+    static size_t appendU32(char *dst, size_t cap, size_t pos, uint32_t v) {
+        if (!dst || cap == 0U) return pos;
+        char tmp[12];
+        size_t n = 0U;
+        do { tmp[n++] = static_cast<char>('0' + (v % 10U)); v /= 10U; } while (v != 0U && n < sizeof(tmp));
+        while (n > 0U && pos + 1U < cap) dst[pos++] = tmp[--n];
+        dst[pos < cap ? pos : cap - 1U] = '\0';
+        return pos;
+    }
+
+    static size_t appendI32(char *dst, size_t cap, size_t pos, int32_t v) {
+        if (v < 0) {
+            if (pos + 1U < cap) dst[pos++] = '-';
+            const uint32_t mag = static_cast<uint32_t>(0U - static_cast<uint32_t>(v));
+            return appendU32(dst, cap, pos, mag);
+        }
+        return appendU32(dst, cap, pos, static_cast<uint32_t>(v));
+    }
+
+    static size_t appendHex32(char *dst, size_t cap, size_t pos, uint32_t v) {
+        pos = appendStr(dst, cap, pos, "0x");
+        bool started = false;
+        for (int s = 28; s >= 0; s -= 4) {
+            const uint32_t nib = (v >> s) & 0xFU;
+            if (nib != 0U || started || s == 0) {
+                started = true;
+                if (pos + 1U < cap) {
+                    dst[pos++] = static_cast<char>((nib < 10U) ? ('0' + nib) : ('a' + nib - 10U));
+                }
+            }
+        }
+        dst[pos < cap ? pos : cap - 1U] = '\0';
+        return pos;
+    }
+
     void publishDiagProperties() {
         if (!fCtrl) return;
-        char *buf = static_cast<char *>(IOMalloc(kDiagBufBytes));
-        if (!buf) return;
-        IOLockLock(fCtrlLock);
-        const uint32_t fail_total = fCtrl->cmd_fail_count + fCtrl->ext_fail_count;
-        const uint32_t uniq_total = fCtrl->opcode_hist_count;
-        fLastDiagPubFail   = fail_total;
-        fLastDiagPubUnique = uniq_total;
-        (void)fuxi_h16_format_diag_summary(fCtrl, buf, kDiagBufBytes);
-        IOLockUnlock(fCtrlLock);
+        static constexpr size_t kShortBuf = 140U;
+        char buf[kShortBuf];
+        char ops[4][kShortBuf];
+
+        uint32_t pwr = 0U, smask = 0U;
+        {
+            IOLockLock(fCtrlLock);
+            const uint32_t fail_total = fCtrl->cmd_fail_count + fCtrl->ext_fail_count;
+            const uint32_t uniq_total = fCtrl->opcode_hist_count;
+            fLastDiagPubFail   = fail_total;
+            fLastDiagPubUnique = uniq_total;
+            pwr   = fCtrl->powered_on;
+            smask = fCtrl->streaming_mask;
+            (void)fuxi_h16_format_diag_summary(fCtrl, buf, sizeof(buf));
+            uint32_t next_idx = 0U;
+            for (uint32_t c = 0U; c < 4U; ++c) {
+                (void)fuxi_h16_format_ops_chunk(fCtrl, next_idx, &next_idx, ops[c], sizeof(ops[c]));
+            }
+            IOLockUnlock(fCtrlLock);
+        }
         setProperty("H16DiagSummary", buf);
-        IOFree(buf, kDiagBufBytes);
+        setProperty("H16Ops0", ops[0]);
+        setProperty("H16Ops1", ops[1]);
+        setProperty("H16Ops2", ops[2]);
+        setProperty("H16Ops3", ops[3]);
+
+        uint32_t mapped = 0U;
+        IOLockLock(fLock);
+        for (uint32_t i = 0U; fPreMapped && i < kPreMapCap; ++i) {
+            if (fPreMapped[i].in_use) mapped++;
+        }
+        IOLockUnlock(fLock);
+
+        char stats_buf[kShortBuf];
+        stats_buf[0] = '\0';
+        size_t sp = 0U;
+        sp = appendStr(stats_buf, sizeof(stats_buf), sp, "open=");
+        sp = appendU32(stats_buf, sizeof(stats_buf), sp, static_cast<uint32_t>(__atomic_load_n(&native_h16_stats[2], __ATOMIC_RELAXED)));
+        sp = appendStr(stats_buf, sizeof(stats_buf), sp, " pwr=");
+        sp = appendU32(stats_buf, sizeof(stats_buf), sp, pwr);
+        sp = appendStr(stats_buf, sizeof(stats_buf), sp, " s54=");
+        sp = appendU32(stats_buf, sizeof(stats_buf), sp, static_cast<uint32_t>(__atomic_load_n(&native_h16_stats[8], __ATOMIC_RELAXED)));
+        sp = appendStr(stats_buf, sizeof(stats_buf), sp, " s55=");
+        sp = appendU32(stats_buf, sizeof(stats_buf), sp, static_cast<uint32_t>(__atomic_load_n(&native_h16_stats[9], __ATOMIC_RELAXED)));
+        sp = appendStr(stats_buf, sizeof(stats_buf), sp, " bs=");
+        sp = appendU32(stats_buf, sizeof(stats_buf), sp, __atomic_load_n(&fTotalBufsSent, __ATOMIC_RELAXED));
+        sp = appendStr(stats_buf, sizeof(stats_buf), sp, " br=");
+        sp = appendU32(stats_buf, sizeof(stats_buf), sp, __atomic_load_n(&fTotalBufsReturned, __ATOMIC_RELAXED));
+        sp = appendStr(stats_buf, sizeof(stats_buf), sp, " map=");
+        sp = appendU32(stats_buf, sizeof(stats_buf), sp, mapped);
+        sp = appendStr(stats_buf, sizeof(stats_buf), sp, " sm=");
+        sp = appendHex32(stats_buf, sizeof(stats_buf), sp, smask);
+        sp = appendStr(stats_buf, sizeof(stats_buf), sp, " sr=");
+        sp = appendI32(stats_buf, sizeof(stats_buf), sp, __atomic_load_n(&native_h16_stats[15], __ATOMIC_RELAXED));
+        sp = appendStr(stats_buf, sizeof(stats_buf), sp, " s6f=");
+        sp = appendU32(stats_buf, sizeof(stats_buf), sp, __atomic_load_n(&fSel6FailCount, __ATOMIC_RELAXED));
+        sp = appendStr(stats_buf, sizeof(stats_buf), sp, " s13f=");
+        (void)appendU32(stats_buf, sizeof(stats_buf), sp, __atomic_load_n(&fSel13FailCount, __ATOMIC_RELAXED));
+        setProperty("H16Stats", stats_buf);
+
+        QcomCamHwTelemetry hw{};
+        qcom_camera_get_hw_telemetry(&hw);
+        char hw_buf[kShortBuf];
+        hw_buf[0] = '\0';
+        size_t hp = 0U;
+        hp = appendStr(hw_buf, sizeof(hw_buf), hp, "st=");
+        hp = appendU32(hw_buf, sizeof(hw_buf), hp, hw.hw_mode);
+        hp = appendStr(hw_buf, sizeof(hw_buf), hp, " smmu=");
+        hp = appendU32(hw_buf, sizeof(hw_buf), hp, hw.smmu_ready);
+        hp = appendStr(hw_buf, sizeof(hw_buf), hp, " cdm=");
+        hp = appendU32(hw_buf, sizeof(hw_buf), hp, hw.cdm_submits);
+        hp = appendStr(hw_buf, sizeof(hw_buf), hp, " icp=");
+        hp = appendU32(hw_buf, sizeof(hw_buf), hp, hw.icp_ready);
+        hp = appendStr(hw_buf, sizeof(hw_buf), hp, " fr=");
+        hp = appendU32(hw_buf, sizeof(hw_buf), hp, hw.ife_frames);
+        hp = appendStr(hw_buf, sizeof(hw_buf), hp, "/");
+        hp = appendU32(hw_buf, sizeof(hw_buf), hp, hw.ipe_frames);
+        hp = appendStr(hw_buf, sizeof(hw_buf), hp, "/");
+        hp = appendU32(hw_buf, sizeof(hw_buf), hp, hw.bps_frames);
+        hp = appendStr(hw_buf, sizeof(hw_buf), hp, " zc=");
+        hp = appendU32(hw_buf, sizeof(hw_buf), hp, hw.zero_copy_done);
+        hp = appendStr(hw_buf, sizeof(hw_buf), hp, " src=");
+        hp = appendI32(hw_buf, sizeof(hw_buf), hp, __atomic_load_n(&fLastStartRc, __ATOMIC_RELAXED));
+        hp = appendStr(hw_buf, sizeof(hw_buf), hp, " zrc=");
+        (void)appendI32(hw_buf, sizeof(hw_buf), hp, __atomic_load_n(&fLastZcRc, __ATOMIC_RELAXED));
+        setProperty("H16CamHw", hw_buf);
     }
 
     void noteCmdFail() {
@@ -1265,9 +1385,14 @@ public:
 
     IOReturn handleStartCamera(uint32_t ch_mask) {
         __atomic_add_fetch(&native_h16_stats[8], 1, __ATOMIC_RELAXED);
-        CtrlLockGuard cg(this);
-        const int32_t rc = fuxi_h16_ctrl_start_camera(fCtrl, ch_mask);
-        native_h16_stats[14] = static_cast<int32_t>(fCtrl->streaming_mask);
+        int32_t rc = 0;
+        {
+            CtrlLockGuard cg(this);
+            rc = fuxi_h16_ctrl_start_camera(fCtrl, ch_mask);
+            native_h16_stats[14] = static_cast<int32_t>(fCtrl->streaming_mask);
+        }
+        __atomic_store_n(&fLastStartRc, rc, __ATOMIC_RELAXED);
+        publishDiagProperties();
         return static_cast<IOReturn>(rc);
     }
 
@@ -1690,10 +1815,12 @@ public:
 
             if (sub_rc != 0) {
                 /* Roll back job & in_flight_dma cleanly via completion path with aborted status. */
+                __atomic_store_n(&fLastZcRc, static_cast<int32_t>(sub_rc), __ATOMIC_RELAXED);
                 onHwFrameComplete(stream_idx, &tgt, sub_rc);
                 result = kIOReturnNoResources;
                 break;
             }
+            __atomic_store_n(&fLastZcRc, 0, __ATOMIC_RELAXED);
         }
         IOFree(items, max_bytes);
         return result;
@@ -1911,8 +2038,14 @@ public:
             args->scalarOutput[0] = ctrl->powered_on ? 1ULL : 0ULL;
             IOLockUnlock(fProvider->fCtrlLock);
             return kIOReturnSuccess;
-        case 6U: /* ISP_SendBuffers_gated (ASYNC) */
-            return fProvider->handleSendBuffers(this, fTask, args);
+        case 6U: /* ISP_SendBuffers_gated (ASYNC) */ {
+            const IOReturn rc = fProvider->handleSendBuffers(this, fTask, args);
+            if (rc != kIOReturnSuccess) {
+                __atomic_add_fetch(&fProvider->fSel6FailCount, 1U, __ATOMIC_RELAXED);
+                fProvider->publishDiagProperties();
+            }
+            return rc;
+        }
         case 7U: /* LoadFirmware */
             IOLockLock(fProvider->fCtrlLock);
             ctrl->firmware_loaded = 1U;
@@ -1955,12 +2088,19 @@ public:
             IOLockLock(fProvider->fCtrlLock);
             const bool pwr = (ctrl->powered_on != 0U);
             IOLockUnlock(fProvider->fCtrlLock);
-            if (!pwr) return kIOReturnNoPower;
+            if (!pwr) {
+                __atomic_add_fetch(&fProvider->fSel13FailCount, 1U, __ATOMIC_RELAXED);
+                return kIOReturnNoPower;
+            }
             FuxiH16ClockInfo clk{};
             clk.mach_absolute = mach_absolute_time();
             const uint64_t cont = mach_continuous_time();
             clk.continuous_delta = (cont >= clk.mach_absolute) ? (cont - clk.mach_absolute) : 0ULL;
-            return writeArgsStructOut(args, &clk, sizeof(clk));
+            const IOReturn rc = writeArgsStructOut(args, &clk, sizeof(clk));
+            if (rc != kIOReturnSuccess) {
+                __atomic_add_fetch(&fProvider->fSel13FailCount, 1U, __ATOMIC_RELAXED);
+            }
+            return rc;
         }
         case 14U: /* GetChannelInfo(chan) -> 156B (authentic V57AP Apple sensor_id + 16 fields) */ {
             const uint32_t ch = static_cast<uint32_t>(args->scalarInput[0]);
