@@ -176,16 +176,21 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_CH_DATA_FILE_LOAD         = 0x0118U,
     FUXI_CISP_CMD_CH_PROPERTY_READ          = 0x0121U,
     FUXI_CISP_CMD_CH_PROPERTY_WRITE         = 0x0122U,
+    FUXI_CISP_CMD_CH_META_SECTION_SET       = 0x0126U, /* 20 B: +0x0c u16 sec, +0x0e u16 en -> +0x10 u32 mask */
     FUXI_CISP_CMD_CH_STILL_AUX_0132         = 0x0132U,
     FUXI_CISP_CMD_CH_STILL_AUX_0135         = 0x0135U,
     FUXI_CISP_CMD_CH_OIS_EXTENDED_STROKE    = 0x0137U,
+    FUXI_CISP_CMD_CH_ENABLE_SBS             = 0x013BU, /* 16 B: +0x0c u8 enable */
     FUXI_CISP_CMD_CH_CAPTURE_CONFIG         = 0x0140U,
     FUXI_CISP_CMD_CH_LSC_POLY_COEFFS_GET    = 0x0142U,
     FUXI_CISP_CMD_CH_SYSCFG_KEY_SET         = 0x014AU,
     FUXI_CISP_CMD_CH_STILL_AUX_014F         = 0x014FU,
     FUXI_CISP_CMD_CH_DATA_FILE_MULTI_LOAD   = 0x0153U,
+    FUXI_CISP_CMD_CH_STREAM_PREPARE_0157    = 0x0157U, /* 16 B: +0x08 u32 ch, +0x0c u32 arg */
     FUXI_CISP_CMD_CH_MANUAL_AWB_GAINS       = 0x0158U,
     FUXI_CISP_CMD_CH_FLASH_AUX_AWB_GAINS    = 0x0159U,
+    FUXI_CISP_CMD_CH_PFL_STATE_SAVE         = 0x0165U, /* PFLEstimatorState save */
+    FUXI_CISP_CMD_CH_PFL_STATE_LOAD         = 0x0166U, /* PFLEstimatorState load (0x202c B) */
     FUXI_CISP_CMD_ROMEO_STATUS_GET          = 0x0168U,
 
     /* AE, Frame Rate, Flash AE & Bracket Capture (0x02xx / 0x82xx) */
@@ -218,6 +223,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_COLOR_LOCK_A2B            = 0x0A2BU,
     FUXI_CISP_CMD_COLOR_UNLOCK_A2C          = 0x0A2CU,
     FUXI_CISP_CMD_COLOR_LSC_LOCK_A32        = 0x0A32U,
+    FUXI_CISP_CMD_COLOR_MATRIX_SET_0A3B     = 0x0A3BU, /* 32 B: +0x08 u16 ch, +0x0c u32 tag */
     FUXI_CISP_CMD_STILL_CAPTURE_PARAMS      = 0x0A3FU,
     FUXI_CISP_CMD_LSC_IDEAL_PCT_SET         = 0x0A4EU,
 
@@ -270,28 +276,45 @@ enum FuxiH16CispOpcode {
     /* Face / Scalar / Still Trigger / MultiCam / Geometry (0x0Dxx / 0x20xx / 0x30xx / 0x34xx / 0x70xx) */
     FUXI_CISP_CMD_CH_BUFFER_LIMIT_0D02      = 0x0D02U,
     FUXI_CISP_CMD_CH_FACE_EXTRINSICS        = 0x0D0EU,
+    FUXI_CISP_CMD_CH_PARAM_1005             = 0x1005U, /* 20 B: +0x08 u32 ch, +0x0c..+0x13 u32[2] */
     FUXI_CISP_CMD_AMBIENT_VIEWING_LEVEL_GET = 0x200BU,
     FUXI_CISP_CMD_SCALAR_200D               = 0x200DU,
     FUXI_CISP_CMD_STILL_FLASH_TRIGGER       = 0x3003U,
     FUXI_CISP_CMD_IPC_ENDPOINT_SET2         = 0x300CU,
     FUXI_CISP_CMD_MULTICAM_SESSION_CREATE   = 0x3400U,
     FUXI_CISP_CMD_MULTICAM_SESSION_DESTROY  = 0x3401U, /* Exact V57AP SEL 69 opcode! */
+    FUXI_CISP_CMD_MULTICAM_POOL_CFG_3408    = 0x3408U, /* 20 B: +0x08 u16 grp, +0x0a u16 mask */
+    FUXI_CISP_CMD_MULTICAM_SHARED_POOL_GET  = 0x3409U, /* 52 B (0x34): GetSharedRawBufferPoolInfo */
     FUXI_CISP_CMD_GDC_CALIBRATION_GET       = 0x7002U, /* GetGeometricDistortionCalibration (0x1118 B) */
     FUXI_CISP_CMD_CAMERA_VIEW_MATRIX_GET    = 0x7005U, /* GetCameraViewMatrix (0x70 B) */
 };
 
 /* Buffer pool types reported by CISP_CMD 0x0116 & FrameReceiver */
-#define FUXI_H16_POOL_TYPE_META             0U
-#define FUXI_H16_POOL_TYPE_VIDEO            1U
-#define FUXI_H16_POOL_TYPE_PREVIEW          2U
-#define FUXI_H16_POOL_TYPE_STILL            3U
-#define FUXI_H16_POOL_TYPE_STILL_RAW        4U
-#define FUXI_H16_POOL_TYPE_STILL_META       8U
+#define FUXI_H16_POOL_TYPE_META              0x00U
+#define FUXI_H16_POOL_TYPE_VIDEO             0x01U
+#define FUXI_H16_POOL_TYPE_PREVIEW           0x02U
+#define FUXI_H16_POOL_TYPE_STILL             0x03U
+#define FUXI_H16_POOL_TYPE_STILL_RAW         0x04U
+#define FUXI_H16_POOL_TYPE_STILL_META        0x08U
+#define FUXI_H16_POOL_TYPE_13                0x13U
+#define FUXI_H16_POOL_TYPE_1A                0x1AU
+#define FUXI_H16_POOL_TYPE_20                0x20U
+#define FUXI_H16_POOL_TYPE_21                0x21U
+#define FUXI_H16_POOL_TYPE_DEGHOST_A         0x22U
+#define FUXI_H16_POOL_TYPE_23                0x23U
+#define FUXI_H16_POOL_TYPE_24                0x24U
+#define FUXI_H16_POOL_TYPE_25                0x25U
+#define FUXI_H16_POOL_TYPE_26                0x26U
+#define FUXI_H16_POOL_TYPE_DEGHOST_B         0x27U
+#define FUXI_H16_POOL_TYPE_29                0x29U
+#define FUXI_H16_POOL_TYPE_PREPOST_LTM_THUMB 0x2AU
+#define FUXI_H16_POOL_TYPE_2C                0x2CU
+#define FUXI_H16_POOL_TYPE_WSEG_THUMB        0x2DU
 
-/* Stable pool IDs assigned per channel (ch * 16 + type) */
-#define FUXI_H16_MAKE_POOL_ID(ch, ptype)    ((uint16_t)(((ch) << 4) | ((ptype) & 0x0FU)))
-#define FUXI_H16_POOL_CH(pool_id)           (((uint32_t)(pool_id) >> 4) & 0x0FU)
-#define FUXI_H16_POOL_TYPE(pool_id)         ((uint32_t)(pool_id) & 0x0FU)
+/* Stable pool IDs assigned per channel ((ch << 8) | ptype) so pool_type 0x00..0xFF never collides */
+#define FUXI_H16_MAKE_POOL_ID(ch, ptype)    ((uint16_t)(((uint32_t)(ch) << 8) | ((uint32_t)(ptype) & 0xFFU)))
+#define FUXI_H16_POOL_CH(pool_id)           (((uint32_t)(pool_id) >> 8) & 0xFFU)
+#define FUXI_H16_POOL_TYPE(pool_id)         ((uint32_t)(pool_id) & 0xFFU)
 
 /* Capture paths separating PREVIEW, VIDEO, and STILL behavior */
 typedef enum FuxiH16CapturePath {
@@ -719,7 +742,13 @@ typedef struct FuxiH16ChState {
     uint16_t         last_strobe_cct;
     uint16_t         pad_still;
 
-    /* Per-channel timing & 0x0122 property store */
+    /* Per-channel timing, handshake state & 0x0122 property store */
+    uint32_t         meta_section_mask;  /* 0x0126: bitmask of enabled metadata sections */
+    uint32_t         stream_prep_0157;   /* 0x0157: per-channel stream prepare arg */
+    uint32_t         param_1005[2];      /* 0x1005: per-channel parameters */
+    uint8_t          sbs_enabled;        /* 0x013b: EnableSBS */
+    uint8_t          pfl_saved;          /* 0x0165 / 0x0166 */
+    uint8_t          pad_hs[2];
     uint64_t         stream_start_abs;
     uint64_t         stream_total_abs;
     uint32_t         motion_rate_hz;     /* 0x0122 prop 0x090a */
@@ -886,6 +915,9 @@ void     fuxi_h16_diag_record(FuxiH16DiagRing *ring, uint16_t sel_or_op, uint8_t
 uint32_t fuxi_h16_diag_snapshot(const FuxiH16DiagRing *ring, FuxiH16DiagEntry *out_entries,
                                 uint32_t max_entries);
 uint32_t fuxi_h16_format_diag_summary(const FuxiH16Controller *ctrl, char *out, size_t out_len);
+uint32_t fuxi_h16_format_ops_chunk(const FuxiH16Controller *ctrl, uint32_t start_idx,
+                                   uint32_t *out_next_idx, char *out, size_t out_len);
+uint16_t fuxi_h16_fill_shared_raw_pool_info(const FuxiH16Controller *ctrl, uint8_t *buf, uint32_t size);
 
 /* ---- Pure-C V57AP Protocol Controller (tested end-to-end on host + used in kernel) ---- */
 void     fuxi_h16_ctrl_init(FuxiH16Controller *ctrl, uint32_t plat_id, int tele_override,

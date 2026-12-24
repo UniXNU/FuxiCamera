@@ -386,12 +386,28 @@ int main()
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_SYS_INFO_GET, 0U, cmd, 28U) == FUXI_H16_RC_SUCCESS);
     assert(ctrl->last_cmd_unhandled == 0U);
 
-    char diagText[1024]{};
+    char diagText[140]{};
     const uint32_t dlen = fuxi_h16_format_diag_summary(ctrl, diagText, sizeof(diagText));
     assert(dlen > 0U && dlen < sizeof(diagText));
-    assert(strstr(diagText, "cf=") != nullptr && strstr(diagText, "0x8299") != nullptr);
-    assert(strstr(diagText, "0x820b:") != nullptr && strstr(diagText, "0x607:") != nullptr);
-    assert(strstr(diagText, "0x8299:1*") != nullptr);
+    assert(strstr(diagText, "cf=") != nullptr && strstr(diagText, "0x8299*") != nullptr);
+
+    char opsAll[1024]{};
+    size_t opsPos = 0U;
+    uint32_t opsNext = 0U;
+    for (uint32_t c = 0U; c < 8U && opsNext < ctrl->opcode_hist_count; ++c) {
+        char chunk[140]{};
+        const uint32_t prev = opsNext;
+        const uint32_t clen = fuxi_h16_format_ops_chunk(ctrl, prev, &opsNext, chunk, sizeof(chunk));
+        assert(clen > 0U && clen < sizeof(chunk) && opsNext > prev);
+        if (opsPos > 0U && opsPos + 1U < sizeof(opsAll)) opsAll[opsPos++] = ',';
+        assert(opsPos + clen < sizeof(opsAll));
+        memcpy(opsAll + opsPos, chunk, clen);
+        opsPos += clen;
+        opsAll[opsPos] = '\0';
+    }
+    assert(opsNext == ctrl->opcode_hist_count);
+    assert(strstr(opsAll, "0x820b:") != nullptr && strstr(opsAll, "0x607:") != nullptr);
+    assert(strstr(opsAll, "0x8299:1*") != nullptr);
 
     /* 6. Torch CCT + Still Trigger + Pure-Hardware Zero-Copy Still Capture -> 79-slot STILL_META! */
     mockPutLe16(cmd + 0x0CU, 70U); /* 70% warm -> 700 permille */
@@ -459,15 +475,101 @@ int main()
     assert(mockGetLe16(metaBuf + off13 + 0x0002U) == 2U);
     free(metaBuf);
 
-    /* Stop Wide -> destroy multicam -> diag ring -> power off */
+    /* Stop Wide -> destroy multicam -> handshake opcodes & 0x3409 -> split ops diag -> power off */
     assert(fuxi_h16_ctrl_stop_camera(ctrl, 1U << FUXI_H16_CH_REAR_WIDE) == FUXI_H16_RC_SUCCESS);
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_MULTICAM_SESSION_DESTROY, 0U, cmd, 8U) == FUXI_H16_RC_SUCCESS);
     assert(ctrl->multicam_active == 0U);
 
+    /* V57AP 0x0126 (SetMetadataSectionEnabled -> reply u32 mask at +0x10) */
+    memset(cmd, 0, 32U);
+    cmd[0x0CU] = 5U; /* section 5 */
+    cmd[0x0EU] = 1U; /* enable */
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_META_SECTION_SET, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+    assert(mockGetLe32(cmd + 0x10U) == (1U << 5));
+    cmd[0x0CU] = 2U;
+    cmd[0x0EU] = 1U;
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_META_SECTION_SET, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
+    assert(mockGetLe32(cmd + 0x10U) == ((1U << 5) | (1U << 2)));
+    cmd[0x0CU] = 5U;
+    cmd[0x0EU] = 0U;
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_META_SECTION_SET, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
+    assert(mockGetLe32(cmd + 0x10U) == (1U << 2));
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_META_SECTION_SET, 0U, cmd, 16U) == FUXI_H16_RC_BAD_ARGUMENT);
+
+    /* V57AP 0x013b (EnableSBS), 0x0157, 0x0165, 0x0166, 0x0a3b, 0x1005, 0x3408 */
+    memset(cmd, 0, 64U);
+    cmd[0x0CU] = 1U;
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_ENABLE_SBS, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U && ctrl->ch[0].sbs_enabled == 1U);
+
+    memset(cmd, 0, 64U);
+    mockPutLe32(cmd + 0x0CU, 0x55AAU);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_STREAM_PREPARE_0157, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U && ctrl->ch[0].stream_prep_0157 == 0x55AAU);
+
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_PFL_STATE_SAVE, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U && ctrl->ch[0].pfl_saved == 1U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_PFL_STATE_LOAD, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_COLOR_MATRIX_SET_0A3B, 0U, cmd, 32U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_COLOR_MATRIX_SET_0A3B, 0U, cmd, 20U) == FUXI_H16_RC_BAD_ARGUMENT);
+
+    memset(cmd, 0, 64U);
+    mockPutLe32(cmd + 0x0CU, 7U);
+    mockPutLe32(cmd + 0x10U, 9U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_PARAM_1005, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U && ctrl->ch[0].param_1005[0] == 7U && ctrl->ch[0].param_1005[1] == 9U);
+
+    memset(cmd, 0, 64U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_MULTICAM_POOL_CFG_3408, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+
+    /* V57AP 0x3409 (GetSharedRawBufferPoolInfo, 0x34 B) */
+    uint8_t cmd3409[0x34]{};
+    cmd3409[0x08] = 0U; /* group_id = 0 */
+    cmd3409[0x0A] = 0x05U; /* ch0 | ch2 */
+    cmd3409[0x0C] = 1U; /* pool_type = 1 (sensor raw) */
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_MULTICAM_SHARED_POOL_GET, 0U, cmd3409, sizeof(cmd3409)) ==
+           FUXI_H16_RC_SUCCESS);
+    /* Restore input header? sendCmd overwrote +0x08, so test fuxi_h16_fill_shared_raw_pool_info directly too! */
+    memset(cmd3409, 0, sizeof(cmd3409));
+    mockPutLe16(cmd3409 + 0x04U, FUXI_CISP_CMD_MULTICAM_SHARED_POOL_GET);
+    mockPutLe16(cmd3409 + 0x08U, 0U);
+    mockPutLe16(cmd3409 + 0x0AU, 0x05U);
+    mockPutLe16(cmd3409 + 0x0CU, 1U);
+    uint16_t st3409 = 0xFFFFU;
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, cmd3409, sizeof(cmd3409), &st3409) == FUXI_H16_RC_SUCCESS);
+    assert(st3409 == FUXI_H16_CISP_STATUS_OK && ctrl->last_cmd_unhandled == 0U);
+    assert(mockGetLe32(cmd3409 + 0x24U) > 0U); /* width */
+    assert(mockGetLe32(cmd3409 + 0x28U) > 0U); /* height */
+    assert(mockGetLe16(cmd3409 + 0x20U) > 0U); /* stride */
+    assert(mockGetLe16(cmd3409 + 0x2EU) == 0U); /* linear companding */
+    assert(mockGetLe16(cmd3409 + 0x30U) == 0U); /* Bayer raw */
+    assert(cmd3409[0x32U] == 1U);               /* 10-bit -> 'qb28' */
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, cmd3409, 0x20U, &st3409) == FUXI_H16_RC_BAD_ARGUMENT);
+
+    /* Verify compact split opcode histogram formatter produces <= 140-char chunks with zero drops. */
+    char opsChunk[140]{};
+    uint32_t nextIdx = 0U;
+    uint32_t chunks = 0U;
+    while (nextIdx < ctrl->opcode_hist_count && chunks < 8U) {
+        const uint32_t prev = nextIdx;
+        const uint32_t wlen = fuxi_h16_format_ops_chunk(ctrl, prev, &nextIdx, opsChunk, sizeof(opsChunk));
+        assert(wlen > 0U && wlen < sizeof(opsChunk) && nextIdx > prev);
+        chunks++;
+    }
+    assert(nextIdx == ctrl->opcode_hist_count);
+    char sumBuf[140]{};
+    const uint32_t slen = fuxi_h16_format_diag_summary(ctrl, sumBuf, sizeof(sumBuf));
+    assert(slen > 0U && slen < sizeof(sumBuf));
+
     FuxiH16DiagEntry diagSnap[FUXI_H16_DIAG_RING_SIZE]{};
     const uint32_t dn = fuxi_h16_diag_snapshot(&ctrl->diag, diagSnap, FUXI_H16_DIAG_RING_SIZE);
     assert(dn > 20U && dn <= FUXI_H16_DIAG_RING_SIZE);
-    assert(diagSnap[dn - 1U].sel_or_op == FUXI_CISP_CMD_MULTICAM_SESSION_DESTROY);
+    assert(diagSnap[dn - 1U].sel_or_op == FUXI_CISP_CMD_MULTICAM_SHARED_POOL_GET);
 
     assert(fuxi_h16_ctrl_power_off(ctrl) == FUXI_H16_RC_SUCCESS);
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_SYS_INFO_GET, 0U, cmd, 28U) == FUXI_H16_RC_NO_POWER);

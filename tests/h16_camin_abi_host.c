@@ -403,9 +403,9 @@ static void test_sensor_configs_288b_and_pools(void)
     FuxiH16SensorConfig tele_oob;
     assert(fuxi_h16_fill_sensor_config(FUXI_H16_CH_REAR_TELE, 6U, &tele_oob) == 0);
 
-    FuxiH16PoolEntry pools[8];
-    const uint32_t n = fuxi_h16_build_pool_reply(FUXI_H16_CH_REAR_WIDE, pools, 8U);
-    assert(n == 6U);
+    FuxiH16PoolEntry pools[32];
+    const uint32_t n = fuxi_h16_build_pool_reply(FUXI_H16_CH_REAR_WIDE, pools, 32U);
+    assert(n == 20U);
     assert(pools[0].pool_type == FUXI_H16_POOL_TYPE_META);
     assert(pools[1].pool_type == FUXI_H16_POOL_TYPE_VIDEO);
     assert(pools[2].pool_type == FUXI_H16_POOL_TYPE_PREVIEW);
@@ -416,6 +416,35 @@ static void test_sensor_configs_288b_and_pools(void)
     assert(FUXI_H16_POOL_TYPE(pools[3].pool_id) == FUXI_H16_POOL_TYPE_STILL);
     assert(FUXI_H16_POOL_TYPE(pools[4].pool_id) == FUXI_H16_POOL_TYPE_STILL_RAW);
     assert(FUXI_H16_POOL_TYPE(pools[5].pool_id) == FUXI_H16_POOL_TYPE_STILL_META);
+    /* Verify every V57AP pool type has non-zero geometry and unique pool_id per channel. */
+    int saw_deghost_a = 0, saw_deghost_b = 0, saw_ltm = 0, saw_wseg = 0, saw_21 = 0;
+    for (uint32_t i = 0U; i < n; ++i) {
+        const uint8_t *e = (const uint8_t *)&pools[i];
+        const uint16_t h = (uint16_t)((uint16_t)e[0x04] | ((uint16_t)e[0x05] << 8));
+        const uint16_t w = (uint16_t)((uint16_t)e[0x06] | ((uint16_t)e[0x07] << 8));
+        const uint32_t f18 = (uint32_t)e[0x18] | ((uint32_t)e[0x19] << 8) |
+                             ((uint32_t)e[0x1a] << 16) | ((uint32_t)e[0x1b] << 24);
+        assert(w > 0U && h > 0U);
+        assert(FUXI_H16_POOL_CH(pools[i].pool_id) == FUXI_H16_CH_REAR_WIDE);
+        assert(FUXI_H16_POOL_TYPE(pools[i].pool_id) == pools[i].pool_type);
+        for (uint32_t j = i + 1U; j < n; ++j) {
+            assert(pools[i].pool_id != pools[j].pool_id);
+        }
+        if (pools[i].pool_type == FUXI_H16_POOL_TYPE_DEGHOST_A) saw_deghost_a = 1;
+        if (pools[i].pool_type == FUXI_H16_POOL_TYPE_DEGHOST_B) saw_deghost_b = 1;
+        if (pools[i].pool_type == FUXI_H16_POOL_TYPE_PREPOST_LTM_THUMB) saw_ltm = 1;
+        if (pools[i].pool_type == FUXI_H16_POOL_TYPE_WSEG_THUMB) saw_wseg = 1;
+        if (pools[i].pool_type == FUXI_H16_POOL_TYPE_21) {
+            assert(f18 == 0x23U);
+            saw_21 = 1;
+        }
+    }
+    assert(saw_deghost_a && saw_deghost_b && saw_ltm && saw_wseg && saw_21);
+    FuxiH16PoolEntry pools_ch2[32];
+    const uint32_t n2 = fuxi_h16_build_pool_reply(FUXI_H16_CH_REAR_ULTRAWIDE, pools_ch2, 32U);
+    assert(n2 == 20U);
+    assert(FUXI_H16_POOL_CH(pools_ch2[19].pool_id) == FUXI_H16_CH_REAR_ULTRAWIDE);
+    assert(pools_ch2[19].pool_id != pools[19].pool_id);
     assert(fuxi_h16_build_pool_reply(FUXI_H16_CH_REAR_WIDE, pools, 4U) == 4U);
 }
 
