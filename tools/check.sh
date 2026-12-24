@@ -58,8 +58,8 @@ done
 
 echo "[2/2] Freestanding arm64e kernel compile (-mgeneral-regs-only) & section placement check..."
 if [[ "$(uname -s)" == "Darwin" ]]; then
-  KCFLAGS="-arch arm64e -std=c11 -Oz -Wall -Wextra -Werror -mgeneral-regs-only -fno-builtin -fno-common -DXNU_TARGET_OS_OSX=1 -I$ROOT/include"
-  KCXXFLAGS="-arch arm64e -std=gnu++2b -Oz -Wall -Wextra -Werror -mgeneral-regs-only -fno-builtin -fno-common -fno-exceptions -fno-rtti -fc++-static-destructors=none -DXNU_TARGET_OS_OSX=1 -I$ROOT/include -I$ROOT/kernel -I$ROOT/tests/kernel-stub"
+  KCFLAGS="-arch arm64e -std=c11 -Oz -Wall -Wextra -Werror -mgeneral-regs-only -fno-builtin -fno-common -DKERNEL -DXNU_KERNEL_PRIVATE -I$ROOT/include"
+  KCXXFLAGS="-arch arm64e -std=gnu++2b -Oz -Wall -Wextra -Werror -mgeneral-regs-only -fno-builtin -fno-common -fno-exceptions -fno-rtti -fc++-static-destructors=none -DKERNEL -DXNU_KERNEL_PRIVATE -I$ROOT/include -I$ROOT/kernel -I$ROOT/tests/kernel-stub"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamSensor.c" -o "$BUILD/k_sensor.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamCsiphy.c" -o "$BUILD/k_csiphy.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamIsp.c" -o "$BUILD/k_isp.o"
@@ -72,13 +72,16 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamPipeline.c" -o "$BUILD/k_pipeline.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/FuxiAppleH16Abi.c" -o "$BUILD/k_h16abi.o"
   xcrun clang++ $KCXXFLAGS -c "$ROOT/kernel/QcomCameraDarwin.cpp" -o "$BUILD/k_darwin.o"
-  xcrun clang++ $KCXXFLAGS -DKERNEL -c "$ROOT/kernel/FuxiAppleH16CamIn.cpp" -o "$BUILD/k_h16camin.o"
+  xcrun clang++ $KCXXFLAGS -c "$ROOT/kernel/FuxiAppleH16CamIn.cpp" -o "$BUILD/k_h16camin.o"
 
-  echo "--- Section sizes (must keep large tables in __DATA,__firmware, 0 B in __TEXT,__const across ALL objects) ---"
+  echo "--- Section sizes (must keep large tables in __DATA,__firmware, 0 B in __TEXT,__const, <=4 KiB __DATA_CONST on iOS KERNEL) ---"
+  TOTAL_DC=0
   for obj in k_sensor.o k_csiphy.o k_isp.o k_focus.o k_hw.o k_cci.o k_vfe.o k_h16abi.o k_darwin.o; do
     xcrun size -m "$BUILD/$obj"
     TEXT_CONST=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__TEXT, __const\):/{print $4; exit}')
     FW_DATA=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__DATA, __firmware\):/{print $4; exit}')
+    DC_DATA=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__DATA_CONST, __const\):/{print $4; exit}')
+    TOTAL_DC=$((TOTAL_DC + ${DC_DATA:-0}))
     if [[ "${TEXT_CONST:-0}" != "0" ]]; then
       echo "ERROR: $obj placed ${TEXT_CONST} B in __TEXT,__const (expected 0)" >&2
       exit 1
@@ -90,11 +93,18 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   done
   for obj in k_csid.o k_isp_workers.o k_pipeline.o k_h16camin.o; do
     TEXT_CONST=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__TEXT, __const\):/{print $4; exit}')
+    DC_DATA=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__DATA_CONST, __const\):/{print $4; exit}')
+    TOTAL_DC=$((TOTAL_DC + ${DC_DATA:-0}))
     if [[ "${TEXT_CONST:-0}" != "0" ]]; then
       echo "ERROR: $obj placed ${TEXT_CONST} B in __TEXT,__const (expected 0)" >&2
       exit 1
     fi
   done
+  echo "Total (__DATA_CONST, __const) across all 13 iOS KERNEL objects: ${TOTAL_DC} B"
+  if [[ "$TOTAL_DC" -gt 4096 ]]; then
+    echo "ERROR: total (__DATA_CONST, __const) = ${TOTAL_DC} B exceeds 4096 B budget (risks __LASTDATA_CONST overlap in V57AP fileset)" >&2
+    exit 1
+  fi
 else
   echo "Skipping Darwin arm64e size check on $(uname -s); syntax-checking with cc/c++..."
   "$CC" -std=c11 -Oz -Wall -Wextra -Werror -fno-builtin -fno-common -I"$ROOT/include" -c "${CORE_SRCS[@]}"
