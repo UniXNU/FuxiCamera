@@ -1599,12 +1599,16 @@ void qcom_cam_hw_idle_collapse(const QcomCamOps *ops, QcomCamPowerState *ps)
                 (void)qcom_cam_hw_rail_set_enable(ops, ps, kFuxiRails[i].name, 0);
             }
         }
-        /* 4. Drop MM0 BCM bandwidth vote to 0 so CAMNOC/DDR can idle cleanly.
+        /* 4. Drop MM0 BCM bandwidth vote down to the shared DPU9 MDSS display floor (0x0400 = 1,024 MB/s).
+         *    MM0 (mmss_noc/MNOC_HF) is shared on APPS_RSC DRV2 with DPU9 MDSS and must never be zeroed
+         *    while display is active (zeroing starves 120 Hz UBWC scanout and spikes flush timeouts).
          *    NEVER zero MM1 BCM here: UniXNU-fuxi FuxiMmRails refcounts MM1 across VideoProbe and Camera! */
         if (ps->mm0_bcm_addr != 0U) {
-            const uint32_t data = (1U << 30) | (1U << 29); /* x=0, y=0 */
+            const uint32_t floor_v = SM8550_CAM_BCM_MM0_DISPLAY_FLOOR;
+            const uint32_t data = (1U << 30) | (1U << 29) |
+                                  ((floor_v & 0x3FFFU) << 14) | (floor_v & 0x3FFFU);
             if (qcom_cam_rpmh_send_tcs(ops, ps->tcs_idx, ps->mm0_bcm_addr, data)) {
-                ps->mm0_bcm_vote = 0U;
+                ps->mm0_bcm_vote = floor_v;
             }
         }
         ps->imx800_sram_valid = 0U;

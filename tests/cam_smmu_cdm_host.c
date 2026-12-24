@@ -741,6 +741,7 @@ typedef struct FakeCamnocHw {
     uint32_t tlmm_io[256];
     uint32_t rpmh_last_addr;
     uint32_t rpmh_last_data;
+    uint32_t rpmh_mm0_last_data;
     uint32_t rpmh_rail_enabled[QCOM_CAM_RAIL_COUNT];
     uint32_t rpmh_rail_disable_cnt[QCOM_CAM_RAIL_COUNT];
     uint32_t rpmh_rail_addrs[QCOM_CAM_RAIL_COUNT];
@@ -809,6 +810,9 @@ static int camnoc_mock_rpmh(void *ctx, uint32_t addr, uint32_t data)
     FakeCamnocHw *f = (FakeCamnocHw *)ctx;
     f->rpmh_last_addr = addr;
     f->rpmh_last_data = data;
+    if (addr == 0x50000U) {
+        f->rpmh_mm0_last_data = data;
+    }
     for (uint32_t i = 0U; i < QCOM_CAM_RAIL_COUNT; i++) {
         if (f->rpmh_rail_addrs[i] != 0U && addr == f->rpmh_rail_addrs[i] + 4U) {
             f->rpmh_rail_enabled[i] = data;
@@ -1041,8 +1045,9 @@ static void test_camnoc_qos_clocks_and_mm0(void)
     assert(qcom_cam_hw_rail_set_enable(&ops, &ps, "ldoe3",  0) == -1);
     assert(ps.never_off_blocked == 6U);
 
-    /* 7. Idle collapse & resume: powers down camera-only rails, external AVDD GPIOs, PLL3/4/5, IFE0/1/2, MM0=0,
-     *    while NEVER touching the 6 NEVER_OFF rails, TITAN_TOP_GDSCR, HF_AXI, or CORE_AHB! */
+    /* 7. Idle collapse & resume: powers down camera-only rails, external AVDD GPIOs, PLL3/4/5, IFE0/1/2,
+     *    drops MM0 to the shared DPU9 MDSS display floor (0x0400), while NEVER touching the 6 NEVER_OFF
+     *    rails, TITAN_TOP_GDSCR, HF_AXI, or CORE_AHB! */
     assert(qcom_cam_hw_enable_ife(&ops, 0U, NULL, NULL, NULL) == 0);
     assert(qcom_cam_hw_enable_ife(&ops, 1U, NULL, NULL, NULL) == 0);
     assert(qcom_cam_hw_enable_ife(&ops, 2U, NULL, NULL, NULL) == 0);
@@ -1052,8 +1057,12 @@ static void test_camnoc_qos_clocks_and_mm0(void)
     hw->tlmm_io[FUXI_CAM_GPIO_VANA_TELE]  = 2U;
 
     qcom_cam_hw_idle_collapse(&ops, &ps);
-    /* MM0 drops to 0; MM1 is preserved because UniXNU-fuxi FuxiMmRails refcounts MM1 between Video and Camera! */
-    assert(ps.mm0_bcm_vote == 0U && ps.mm1_bcm_vote == SM8550_CAM_BCM_MM1_MULTI_VOTE);
+    /* MM0 drops to shared DPU9 display floor (0x61000400, never x=0/y=0); MM1 is preserved because
+     * UniXNU-fuxi FuxiMmRails refcounts MM1 between Video and Camera! */
+    assert(ps.mm0_bcm_vote == SM8550_CAM_BCM_MM0_DISPLAY_FLOOR);
+    assert(hw->rpmh_mm0_last_data == 0x61000400U);
+    assert(hw->rpmh_mm0_last_data != 0x60000000U);
+    assert(ps.mm1_bcm_vote == SM8550_CAM_BCM_MM1_MULTI_VOTE);
     assert(hw->tlmm_io[FUXI_CAM_GPIO_AVDD1_WIDE] == 0U);
     assert(hw->tlmm_io[FUXI_CAM_GPIO_AVDD2_WIDE] == 0U);
     assert(hw->tlmm_io[FUXI_CAM_GPIO_VANA_ULTRA] == 0U);
