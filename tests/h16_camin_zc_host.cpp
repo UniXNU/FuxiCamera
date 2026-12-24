@@ -443,21 +443,28 @@ int main()
     assert(callScalarMethod(uc, 96U, &strobeOff, 1U, nullptr, 0U) == kIOReturnSuccess);
     assert(svc->fCtrl->strobe_state == 0U && gTorchLastCh0Ma == 0U);
 
-    /* Reproduce fx_t21.bin: CISP 0x0612 (lvl=1000) immediately followed by SEL 96(true) */
+    /* Reproduce fx_t21.bin: CISP 0x0612 ({0, 0x6c, 0, 0x6c}) -> 0x0607 -> SEL 96(true) */
     const uint32_t offBefore = gFlashOffCalls;
     uint8_t torchCmd[16]{};
     mockPutLe16(torchCmd + 4U, FUXI_CISP_CMD_TORCH_LEVEL_OVERRIDE);
     mockPutLe32(torchCmd + 8U, FUXI_H16_CH_REAR_WIDE);
-    mockPutLe32(torchCmd + 12U, 1000U);
+    mockPutLe32(torchCmd + 12U, 0x6C006C00U);
     uint64_t torchArgs[4] = { reinterpret_cast<uint64_t>(torchCmd), sizeof(torchCmd), 0ULL, 5ULL };
     assert(callScalarMethod(uc, 10U, torchArgs, 4U, nullptr, 0U) == kIOReturnSuccess);
-    assert(svc->fCtrl->ch[0].torch_level_milli == 1000U && gTorchLastCh0Ma == 1000U);
+    assert(svc->fCtrl->ch[0].torch_cool_current == 108U && svc->fCtrl->ch[0].torch_warm_current == 108U);
+    assert(svc->fCtrl->ch[0].torch_level_milli == 424U && gTorchLastCh0Ma == 424U);
+    uint8_t torchGetCmd[16]{};
+    mockPutLe16(torchGetCmd + 4U, FUXI_CISP_CMD_TORCH_CURRENTS_GET);
+    mockPutLe32(torchGetCmd + 8U, FUXI_H16_CH_REAR_WIDE);
+    uint64_t torchGetArgs[4] = { reinterpret_cast<uint64_t>(torchGetCmd), sizeof(torchGetCmd), 0ULL, 5ULL };
+    assert(callScalarMethod(uc, 10U, torchGetArgs, 4U, nullptr, 0U) == kIOReturnSuccess);
+    assert(mockGetLe16(torchGetCmd + 12U) == 108U && mockGetLe16(torchGetCmd + 14U) == 108U);
     assert(callScalarMethod(uc, 96U, &strobeOn, 1U, nullptr, 0U) == kIOReturnSuccess);
-    assert(svc->fCtrl->strobe_state == 1U && svc->fCtrl->ch[0].torch_level_milli == 1000U);
-    assert(gTorchLastCh0Ma == 1000U && gFlashOffCalls == offBefore);
+    assert(svc->fCtrl->strobe_state == 1U && svc->fCtrl->ch[0].torch_level_milli == 424U);
+    assert(gTorchLastCh0Ma == 424U && gFlashOffCalls == offBefore);
     /* Direct FLASH_AUTO while torch is active must also NOT extinguish torch */
     assert(qcom_camera_set_flash_mode(0U, QCOM_CAM_FLASH_AUTO) == 0);
-    assert(gTorchLastCh0Ma == 1000U && gFlashOffCalls == offBefore);
+    assert(gTorchLastCh0Ma == 424U && gFlashOffCalls == offBefore);
     /* CISP 0x0602 turns torch OFF cleanly */
     uint8_t torchOffCmd[12]{};
     mockPutLe16(torchOffCmd + 4U, FUXI_CISP_CMD_TORCH_OFF);
@@ -467,40 +474,70 @@ int main()
     assert(svc->fCtrl->ch[0].torch_level_milli == 0U && gTorchLastCh0Ma == 0U && gFlashOffCalls == offBefore + 1U);
     /* SEL 96(false) also turns an active torch OFF cleanly */
     assert(callScalarMethod(uc, 10U, torchArgs, 4U, nullptr, 0U) == kIOReturnSuccess);
-    assert(svc->fCtrl->ch[0].torch_level_milli == 1000U && gTorchLastCh0Ma == 1000U);
+    assert(svc->fCtrl->ch[0].torch_level_milli == 424U && gTorchLastCh0Ma == 424U);
     assert(callScalarMethod(uc, 96U, &strobeOn, 1U, nullptr, 0U) == kIOReturnSuccess);
-    assert(gTorchLastCh0Ma == 1000U && gFlashOffCalls == offBefore + 1U);
+    assert(gTorchLastCh0Ma == 424U && gFlashOffCalls == offBefore + 1U);
     assert(callScalarMethod(uc, 96U, &strobeOff, 1U, nullptr, 0U) == kIOReturnSuccess);
     assert(svc->fCtrl->strobe_state == 0U && svc->fCtrl->ch[0].torch_level_milli == 0U &&
            gTorchLastCh0Ma == 0U && gFlashOffCalls > offBefore + 1U);
 
+    /* Large V57AP ispCmdSend (> 8192 B up to kMaxCmdBytes = 65536 B) must succeed via heap IOMalloc */
+    {
+        static const uint32_t kLargeSizes[] = { 8236U, 13324U, 13400U, 16396U, 33360U, 65536U };
+        static const uint16_t kLargeOps[]   = { 0x0165U, 0x6005U, 0x6001U, 0xC00CU, 0x840EU, 0x840EU };
+        uint8_t *bigBuf = new uint8_t[65537U]{};
+        for (size_t i = 0U; i < sizeof(kLargeSizes) / sizeof(kLargeSizes[0]); ++i) {
+            memset(bigBuf, 0, kLargeSizes[i]);
+            mockPutLe16(bigBuf + 4U, kLargeOps[i]);
+            mockPutLe32(bigBuf + 8U, FUXI_H16_CH_REAR_WIDE);
+            uint64_t bigArgs[4] = { reinterpret_cast<uint64_t>(bigBuf), kLargeSizes[i], 0ULL, 5ULL };
+            assert(callScalarMethod(uc, 10U, bigArgs, 4U, nullptr, 0U) == kIOReturnSuccess);
+        }
+        /* Over kMaxCmdBytes (65537 B) must be rejected and counted in cmd_fail_count */
+        const uint32_t cfBefore = svc->fCtrl->cmd_fail_count;
+        uint64_t tooBigArgs[4] = { reinterpret_cast<uint64_t>(bigBuf), 65537U, 0ULL, 5ULL };
+        assert(callScalarMethod(uc, 10U, tooBigArgs, 4U, nullptr, 0U) == kIOReturnBadArgument);
+        assert(svc->fCtrl->cmd_fail_count == cfBefore + 1U);
+        delete[] bigBuf;
+    }
+
     /* Unhandled CISP opcode & failing selector bounded dedup (works past kMaxLogCmds = 512) */
     svc->fLogCmdCount = kMaxLogCmds;
+    const uint32_t seenBefore = svc->fSeenUnhandledCount;
     uint8_t unkCmd[24]{};
-    mockPutLe16(unkCmd + 4U, 0x820BU);
+    mockPutLe16(unkCmd + 4U, 0x8299U);
     mockPutLe32(unkCmd + 8U, FUXI_H16_CH_REAR_WIDE);
     mockPutLe32(unkCmd + 12U, 0x1234U);
     uint64_t unkArgs[4] = { reinterpret_cast<uint64_t>(unkCmd), sizeof(unkCmd), 0ULL, 5ULL };
     assert(callScalarMethod(uc, 10U, unkArgs, 4U, nullptr, 0U) == kIOReturnSuccess);
-    assert(svc->fSeenUnhandledCount == 1U);
+    assert(svc->fSeenUnhandledCount == seenBefore + 1U);
     assert(callScalarMethod(uc, 10U, unkArgs, 4U, nullptr, 0U) == kIOReturnSuccess);
-    assert(svc->fSeenUnhandledCount == 1U); /* Deduplicated per (op, ch) */
-    mockPutLe16(unkCmd + 4U, 0x0607U);
+    assert(svc->fSeenUnhandledCount == seenBefore + 1U); /* Deduplicated per (op, ch) */
+    mockPutLe16(unkCmd + 4U, 0x829AU);
     assert(callScalarMethod(uc, 10U, unkArgs, 4U, nullptr, 0U) == kIOReturnSuccess);
-    assert(svc->fSeenUnhandledCount == 2U);
+    assert(svc->fSeenUnhandledCount == seenBefore + 2U);
     /* Bounded at kMaxSeenUnhandled (32) */
     for (uint32_t i = 0U; i < 40U; ++i) {
         mockPutLe16(unkCmd + 4U, static_cast<uint16_t>(0x9000U + i));
         assert(callScalarMethod(uc, 10U, unkArgs, 4U, nullptr, 0U) == kIOReturnSuccess);
     }
     assert(svc->fSeenUnhandledCount == kMaxSeenUnhandled);
-    /* Failing selector dedup */
+    /* Failing selector dedup & ext_fail_count tracking */
     uint64_t badCh = 99ULL;
+    const uint32_t efBefore = svc->fCtrl->ext_fail_count;
     assert(callScalarMethod(uc, 48U, &badCh, 1U, nullptr, 0U) == kIOReturnBadArgument);
     assert(svc->fSeenErrSelCount >= 1U);
+    assert(svc->fCtrl->ext_fail_count == efBefore + 1U);
     const uint32_t errBefore = svc->fSeenErrSelCount;
     assert(callScalarMethod(uc, 48U, &badCh, 1U, nullptr, 0U) == kIOReturnBadArgument);
     assert(svc->fSeenErrSelCount == errBefore);
+    assert(svc->fCtrl->ext_fail_count == efBefore + 2U);
+
+    char diagSummary[1024]{};
+    const uint32_t dsLen = svc->formatDiagSummary(diagSummary, sizeof(diagSummary));
+    assert(dsLen > 0U && dsLen < sizeof(diagSummary));
+    assert(strstr(diagSummary, "cf=") != nullptr && strstr(diagSummary, "ef=") != nullptr);
+    assert(strstr(diagSummary, "0x840e:") != nullptr);
 
     uint8_t propCmd[20]{};
     mockPutLe16(propCmd + 4U, FUXI_CISP_CMD_CH_PROPERTY_WRITE);

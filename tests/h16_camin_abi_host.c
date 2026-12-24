@@ -405,13 +405,18 @@ static void test_sensor_configs_288b_and_pools(void)
 
     FuxiH16PoolEntry pools[8];
     const uint32_t n = fuxi_h16_build_pool_reply(FUXI_H16_CH_REAR_WIDE, pools, 8U);
-    assert(n == 4U);
+    assert(n == 6U);
     assert(pools[0].pool_type == FUXI_H16_POOL_TYPE_META);
     assert(pools[1].pool_type == FUXI_H16_POOL_TYPE_VIDEO);
     assert(pools[2].pool_type == FUXI_H16_POOL_TYPE_PREVIEW);
-    assert(pools[3].pool_type == FUXI_H16_POOL_TYPE_STILL_META);
+    assert(pools[3].pool_type == FUXI_H16_POOL_TYPE_STILL);
+    assert(pools[4].pool_type == FUXI_H16_POOL_TYPE_STILL_RAW);
+    assert(pools[5].pool_type == FUXI_H16_POOL_TYPE_STILL_META);
     assert(FUXI_H16_POOL_CH(pools[0].pool_id) == FUXI_H16_CH_REAR_WIDE);
-    assert(FUXI_H16_POOL_TYPE(pools[3].pool_id) == FUXI_H16_POOL_TYPE_STILL_META);
+    assert(FUXI_H16_POOL_TYPE(pools[3].pool_id) == FUXI_H16_POOL_TYPE_STILL);
+    assert(FUXI_H16_POOL_TYPE(pools[4].pool_id) == FUXI_H16_POOL_TYPE_STILL_RAW);
+    assert(FUXI_H16_POOL_TYPE(pools[5].pool_id) == FUXI_H16_POOL_TYPE_STILL_META);
+    assert(fuxi_h16_build_pool_reply(FUXI_H16_CH_REAR_WIDE, pools, 4U) == 4U);
 }
 
 static void test_cal_nvm_sel95_and_lsc_poly_q56(void)

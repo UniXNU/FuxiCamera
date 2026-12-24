@@ -28,6 +28,8 @@ extern "C" {
 #define FUXI_H16_MAX_CHANNELS          6U
 #define FUXI_H16_VAR_STRUCT            0xFFFFFFFFU
 #define FUXI_H16_DIAG_RING_SIZE        64U
+#define FUXI_H16_OPCODE_HIST_SIZE      64U
+#define FUXI_H16_RECENT_OPS_SIZE       16U
 #define FUXI_H16_MAX_PROPS_PER_CH      32U
 
 /* Platform IDs from V57AP AppleH16CamIn platform table (overridable via h16-plat= boot-arg). */
@@ -149,6 +151,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_SHMEM_POOL_REGISTER       = 0x0005U,
     FUXI_CISP_CMD_FW_VERSION_GET            = 0x0006U,
     FUXI_CISP_CMD_POOL_INIT                 = 0x0009U,
+    FUXI_CISP_CMD_SIDEBAND_TIME_SYNC        = 0x000CU,
     FUXI_CISP_CMD_POWER_DOWN                = 0x0010U,
     FUXI_CISP_CMD_RPC_ENABLE                = 0x0013U,
     FUXI_CISP_CMD_SHMEM_CONFIG              = 0x001EU,
@@ -205,6 +208,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_STILL_BRACKET_TRIGGER_EXT = 0x024DU,
     FUXI_CISP_CMD_AE_WINDOW_PARAMS          = 0x8200U,
     FUXI_CISP_CMD_AE_METERING_MODE          = 0x8206U,
+    FUXI_CISP_CMD_AE_MATRIX_META_SET        = 0x820BU,
 
     /* AWB & Color Lock (0x03xx / 0x0Axx) */
     FUXI_CISP_CMD_AWB_LOCK_NOW              = 0x030FU,
@@ -215,6 +219,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_COLOR_UNLOCK_A2C          = 0x0A2CU,
     FUXI_CISP_CMD_COLOR_LSC_LOCK_A32        = 0x0A32U,
     FUXI_CISP_CMD_STILL_CAPTURE_PARAMS      = 0x0A3FU,
+    FUXI_CISP_CMD_LSC_IDEAL_PCT_SET         = 0x0A4EU,
 
     /* Autofocus (0x04xx / 0x84xx) */
     FUXI_CISP_CMD_AF_ASSIST_ENABLE          = 0x0400U,
@@ -234,6 +239,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_TORCH_OFF                 = 0x0602U,
     FUXI_CISP_CMD_TORCH_LEVEL               = 0x0603U,
     FUXI_CISP_CMD_TORCH_COLOR_SET           = 0x0606U,
+    FUXI_CISP_CMD_TORCH_CURRENTS_GET        = 0x0607U,
     FUXI_CISP_CMD_TORCH_LEVEL_OVERRIDE      = 0x0612U,
     FUXI_CISP_CMD_PEARL_AUTH_061D           = 0x061DU,
     FUXI_CISP_CMD_STROBE_STATE_SET          = 0x0629U,
@@ -246,6 +252,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_OIS_POSITION_SET          = 0x0740U,
     FUXI_CISP_CMD_SPHERE_MODE_SET           = 0x0743U,
     FUXI_CISP_CMD_OIS_ACTUATOR_SET          = 0x074AU,
+    FUXI_CISP_CMD_DEVICE_IMPACTS            = 0x07B3U,
 
     /* Crop, Color Biases & Zoom (0x08xx) */
     FUXI_CISP_CMD_CH_CROP_SET               = 0x0801U,
@@ -383,7 +390,7 @@ typedef struct FuxiH16CispCmdHeader {
 
 /* CISP_CMD 0x0116 pool ID descriptor (32 bytes each, starting at reply +0x10) */
 typedef struct FuxiH16PoolEntry {
-    uint16_t pool_type;         /* +0x00: 0=meta, 1=video, 2=preview, 8=stillMeta */
+    uint16_t pool_type;         /* +0x00: 0=meta, 1=video, 2=preview, 3=still, 4=stillRaw, 8=stillMeta */
     uint16_t pool_id;           /* +0x02 */
     uint32_t words[7];          /* +0x04..0x1f */
 } FuxiH16PoolEntry;
@@ -494,6 +501,24 @@ typedef struct FuxiH16DiagRing {
     uint32_t         total_events;
     FuxiH16DiagEntry entries[FUXI_H16_DIAG_RING_SIZE];
 } FuxiH16DiagRing;
+
+/* Bounded per-opcode statistic entry (tracks unique CISP opcodes seen since boot). */
+typedef struct FuxiH16OpcodeStat {
+    uint16_t opcode;
+    uint8_t  unhandled;
+    uint8_t  last_ch;
+    uint32_t count;
+    uint32_t err_count;
+    int32_t  last_rc;
+} FuxiH16OpcodeStat;
+
+/* Bounded recent-opcode entry (last FUXI_H16_RECENT_OPS_SIZE dispatched CISP opcodes). */
+typedef struct FuxiH16RecentOp {
+    uint16_t opcode;
+    uint8_t  unhandled;
+    uint8_t  channel;
+    int32_t  rc;
+} FuxiH16RecentOp;
 
 /* Input snapshot used to synthesize an authentic 79-slot V57AP META / STILL_META buffer */
 typedef struct FuxiH16MetaSnapshot {
@@ -642,6 +667,9 @@ typedef struct FuxiH16ChState {
     uint8_t          ae_locked;          /* 0x0226/0x0227 */
     uint8_t          ae_metering_mode;   /* 0x8206 */
     uint8_t          wait_for_ae_still;  /* 0x0122 prop 0x053f */
+    uint8_t          ae_matrix_meta_en;  /* 0x820b: 0=disable, 1=enable */
+    uint8_t          pad_ae_meta;
+    uint16_t         lsc_ideal_pct;      /* 0x0a4e: LSC idealPct (e.g. 100) */
     int16_t          exp_bias_q8;        /* 0x0204 */
     uint16_t         ae_range_lo;        /* 0x0235 */
     uint16_t         ae_range_hi;        /* 0x0237 */
@@ -671,6 +699,8 @@ typedef struct FuxiH16ChState {
     uint8_t          flash_armed;        /* 0x0234 / 0x024a */
     uint32_t         torch_level_milli;  /* 0x0603 / 0x0612 */
     uint32_t         torch_warm_permille;/* 0x0606 (default 500) */
+    uint16_t         torch_cool_current; /* 0x0607 reply +0x0c */
+    uint16_t         torch_warm_current; /* 0x0607 reply +0x0e */
     uint64_t         torch_on_ts;
     uint64_t         torch_off_ts;
     uint64_t         preflash_on_ts;
@@ -726,6 +756,14 @@ typedef struct FuxiH16Controller {
     uint32_t         stream_owner_ch[QCOM_CAM_ACTIVE_STREAMS]; /* 0xFF = free */
     FuxiH16ChState   ch[FUXI_H16_MAX_CHANNELS];
     FuxiH16DiagRing  diag;
+    uint32_t         opcode_hist_count;
+    uint32_t         opcode_hist_overflow;
+    uint32_t         recent_op_write_idx;
+    uint32_t         recent_op_total;
+    uint32_t         cmd_fail_count;
+    uint32_t         ext_fail_count;
+    FuxiH16OpcodeStat opcode_hist[FUXI_H16_OPCODE_HIST_SIZE];
+    FuxiH16RecentOp  recent_ops[FUXI_H16_RECENT_OPS_SIZE];
 } FuxiH16Controller;
 
 #ifdef __cplusplus
@@ -847,6 +885,7 @@ void     fuxi_h16_diag_record(FuxiH16DiagRing *ring, uint16_t sel_or_op, uint8_t
                               uint8_t is_cisp, int32_t rc);
 uint32_t fuxi_h16_diag_snapshot(const FuxiH16DiagRing *ring, FuxiH16DiagEntry *out_entries,
                                 uint32_t max_entries);
+uint32_t fuxi_h16_format_diag_summary(const FuxiH16Controller *ctrl, char *out, size_t out_len);
 
 /* ---- Pure-C V57AP Protocol Controller (tested end-to-end on host + used in kernel) ---- */
 void     fuxi_h16_ctrl_init(FuxiH16Controller *ctrl, uint32_t plat_id, int tele_override,

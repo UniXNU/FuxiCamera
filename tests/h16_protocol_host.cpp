@@ -299,30 +299,99 @@ int main()
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_PROPERTY_WRITE, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
     assert(ctrl->ch[0].strobe_armed == 1U);
 
-    /* 5f. Torch kill regression: 0x0612 (lvl=1000) must survive FLASH_AUTO / FLASH_ON */
+    /* 5f. Torch kill regression + exact V57AP 0x0612 4x u8 LED packing & 0x0607 currents reply */
     const uint32_t offBeforeTorch = gFlashOffCalls;
     memset(cmd, 0, 16U);
-    mockPutLe32(cmd + 0x0CU, 1000U);
+    mockPutLe32(cmd + 0x0CU, 0x6C006C00U); /* Live V57AP {0, 0x6c, 0, 0x6c} -> cool=108, warm=108 */
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_TORCH_LEVEL_OVERRIDE, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
-    assert(ctrl->ch[0].torch_level_milli == 1000U && gTorchLastCh0Ma == 1000U && gStrobeProp == 1);
+    assert(ctrl->ch[0].torch_cool_current == 108U && ctrl->ch[0].torch_warm_current == 108U);
+    assert(ctrl->ch[0].torch_level_milli == 424U && gTorchLastCh0Ma == 424U && gStrobeProp == 1);
+    /* Verify 0x0607 returns exact cool/warm u16 currents at +0x0c/+0x0e */
+    memset(cmd, 0, 16U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_TORCH_CURRENTS_GET, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+    assert(mockGetLe16(cmd + 0x0CU) == 108U && mockGetLe16(cmd + 0x0EU) == 108U);
     assert(qcom_camera_set_flash_mode(0U, QCOM_CAM_FLASH_AUTO) == 0);
     assert(qcom_camera_set_flash_mode(0U, QCOM_CAM_FLASH_ON) == 0);
-    assert(gFlashOffCalls == offBeforeTorch && gTorchLastCh0Ma == 1000U);
+    assert(gFlashOffCalls == offBeforeTorch && gTorchLastCh0Ma == 424U);
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_TORCH_OFF, 0U, cmd, 12U) == FUXI_H16_RC_SUCCESS);
     assert(ctrl->ch[0].torch_level_milli == 0U && gTorchLastCh0Ma == 0U && gFlashOffCalls == offBeforeTorch + 1U);
+    memset(cmd, 0, 16U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_TORCH_CURRENTS_GET, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(mockGetLe16(cmd + 0x0CU) == 0U && mockGetLe16(cmd + 0x0EU) == 0U);
 
-    /* Re-enable torch and confirm FLASH_OFF turns it off cleanly */
-    mockPutLe32(cmd + 0x0CU, 1000U);
+    /* Asymmetric 4 x u8 LED currents & full 2-LED max {0,255,0,255} */
+    memset(cmd, 0, 16U);
+    cmd[0x0CU] = 100U; cmd[0x0DU] = 0U; cmd[0x0EU] = 0U; cmd[0x0FU] = 50U;
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_TORCH_LEVEL_OVERRIDE, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
-    assert(gTorchLastCh0Ma == 1000U);
+    assert(ctrl->ch[0].torch_cool_current == 100U && ctrl->ch[0].torch_warm_current == 50U);
+    assert(ctrl->ch[0].torch_warm_permille == 333U && ctrl->ch[0].torch_level_milli == 294U);
+
+    memset(cmd, 0, 16U);
+    cmd[0x0CU] = 0U; cmd[0x0DU] = 255U; cmd[0x0EU] = 0U; cmd[0x0FU] = 255U;
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_TORCH_LEVEL_OVERRIDE, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->ch[0].torch_cool_current == 255U && ctrl->ch[0].torch_warm_current == 255U);
+    assert(ctrl->ch[0].torch_level_milli == 1000U && gTorchLastCh0Ma == 1000U);
     assert(qcom_camera_set_flash_mode(0U, QCOM_CAM_FLASH_OFF) == 0);
     assert(gFlashOffCalls == offBeforeTorch + 2U && gTorchLastCh0Ma == 0U);
 
-    /* 5g. Unhandled CISP opcode flag tracking */
-    assert(sendCmd(ctrl, 2U, epoch, 0x820BU, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    /* 0x0603 scalar + 0x0606 color syncs 0x0607 currents */
+    memset(cmd, 0, 16U);
+    mockPutLe32(cmd + 0x0CU, 500U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_TORCH_LEVEL, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->ch[0].torch_cool_current + ctrl->ch[0].torch_warm_current == 255U);
+    memset(cmd, 0, 16U);
+    mockPutLe16(cmd + 0x0CU, 100U); /* 100% warm */
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_TORCH_COLOR_SET, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->ch[0].torch_cool_current == 0U && ctrl->ch[0].torch_warm_current == 255U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_TORCH_OFF, 0U, cmd, 12U) == FUXI_H16_RC_SUCCESS);
+
+    /* 5g. Spec-exact V57AP opcodes: 0x820b, 0x0a4e, 0x07b3, 0x000c + short-packet checks */
+    const uint32_t failsBeforeNew = ctrl->cmd_fail_count;
+    memset(cmd, 0, 16U);
+    mockPutLe32(cmd + 0x0CU, 1U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_AE_MATRIX_META_SET, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U && ctrl->ch[0].ae_matrix_meta_en == 1U);
+    mockPutLe32(cmd + 0x0CU, 0U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_AE_MATRIX_META_SET, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->ch[0].ae_matrix_meta_en == 0U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_AE_MATRIX_META_SET, 0U, cmd, 12U) == FUXI_H16_RC_BAD_ARGUMENT);
+
+    memset(cmd, 0, 16U);
+    mockPutLe16(cmd + 0x0CU, 100U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_LSC_IDEAL_PCT_SET, 4U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U && ctrl->ch[4].lsc_ideal_pct == 100U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_LSC_IDEAL_PCT_SET, 4U, cmd, 12U) == FUXI_H16_RC_BAD_ARGUMENT);
+
+    memset(cmd, 0, 232U);
+    cmd[0x08U] = 1U; /* count=1, NOT channel! */
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_DEVICE_IMPACTS, 1U, cmd, 232U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U && ctrl->last_cmd_ch == 0xFFU);
+    cmd[0x08U] = 12U; /* 12 + 12*20 = 252 > 232 -> rejected! */
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_DEVICE_IMPACTS, 12U, cmd, 232U) == FUXI_H16_RC_BAD_ARGUMENT);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_DEVICE_IMPACTS, 0U, cmd, 10U) == FUXI_H16_RC_BAD_ARGUMENT);
+
+    memset(cmd, 0, 24U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_SIDEBAND_TIME_SYNC, 0U, cmd, 24U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U && ctrl->last_cmd_ch == 0xFFU);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_SIDEBAND_TIME_SYNC, 0U, cmd, 16U) == FUXI_H16_RC_BAD_ARGUMENT);
+
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_TORCH_CURRENTS_GET, 0U, cmd, 12U) == FUXI_H16_RC_BAD_ARGUMENT);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_TORCH_LEVEL_OVERRIDE, 0U, cmd, 12U) == FUXI_H16_RC_BAD_ARGUMENT);
+    assert(ctrl->cmd_fail_count == failsBeforeNew + 7U);
+
+    /* 5h. Unhandled CISP opcode flag tracking + bounded histogram formatter */
+    assert(sendCmd(ctrl, 2U, epoch, 0x8299U, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
     assert(ctrl->last_cmd_unhandled == 1U && ctrl->last_cmd_ch == 0U);
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_SYS_INFO_GET, 0U, cmd, 28U) == FUXI_H16_RC_SUCCESS);
     assert(ctrl->last_cmd_unhandled == 0U);
+
+    char diagText[1024]{};
+    const uint32_t dlen = fuxi_h16_format_diag_summary(ctrl, diagText, sizeof(diagText));
+    assert(dlen > 0U && dlen < sizeof(diagText));
+    assert(strstr(diagText, "cf=") != nullptr && strstr(diagText, "0x8299") != nullptr);
+    assert(strstr(diagText, "0x820b:") != nullptr && strstr(diagText, "0x607:") != nullptr);
+    assert(strstr(diagText, "0x8299:1*") != nullptr);
 
     /* 6. Torch CCT + Still Trigger + Pure-Hardware Zero-Copy Still Capture -> 79-slot STILL_META! */
     mockPutLe16(cmd + 0x0CU, 70U); /* 70% warm -> 700 permille */
