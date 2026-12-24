@@ -22,10 +22,11 @@ CORE_SRCS=(
   "$ROOT/src/QcomCamFocus.c"
   "$ROOT/src/QcomCamIsp.c"
   "$ROOT/src/QcomCamPipeline.c"
+  "$ROOT/src/FuxiAppleH16Abi.c"
 )
 
 echo "[1/2] Compiling and running host unit tests (ASan + UBSan + -Werror)..."
-for t in cam_cci_host cam_csiphy_host cam_csid_vfe_host cam_isp_host cam_focus_host cam_fuxi_host; do
+for t in cam_cci_host cam_csiphy_host cam_csid_vfe_host cam_isp_host cam_focus_host cam_fuxi_host h16_camin_abi_host; do
   "$CC" $CFLAGS "${CORE_SRCS[@]}" "$ROOT/tests/$t.c" -o "$BUILD/$t"
   "$BUILD/$t"
 done
@@ -59,6 +60,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamCsid.c" -o "$BUILD/k_csid.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamVfe.c" -o "$BUILD/k_vfe.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamPipeline.c" -o "$BUILD/k_pipeline.o"
+  xcrun clang $KCFLAGS -c "$ROOT/src/FuxiAppleH16Abi.c" -o "$BUILD/k_h16abi.o"
   xcrun clang++ $KCXXFLAGS -c "$ROOT/kernel/QcomCameraDarwin.cpp" -o "$BUILD/k_darwin.o"
 
   echo "--- Section sizes (must keep large tables in __DATA,__firmware, 0 B in __TEXT,__const) ---"
@@ -75,7 +77,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
       exit 1
     fi
   done
-  for obj in k_focus.o k_pipeline.o; do
+  for obj in k_focus.o k_pipeline.o k_h16abi.o; do
     TEXT_CONST=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__TEXT, __const\):/{print $4; exit}')
     if [[ "${TEXT_CONST:-0}" != "0" ]]; then
       echo "ERROR: $obj placed ${TEXT_CONST} B in __TEXT,__const (expected 0)" >&2
