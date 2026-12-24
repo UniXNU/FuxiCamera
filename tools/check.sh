@@ -19,12 +19,13 @@ CORE_SRCS=(
   "$ROOT/src/QcomCamCsid.c"
   "$ROOT/src/QcomCamVfe.c"
   "$ROOT/src/QcomCamSensor.c"
+  "$ROOT/src/QcomCamFocus.c"
   "$ROOT/src/QcomCamIsp.c"
   "$ROOT/src/QcomCamPipeline.c"
 )
 
 echo "[1/2] Compiling and running host unit tests (ASan + UBSan + -Werror)..."
-for t in cam_cci_host cam_csiphy_host cam_csid_vfe_host cam_isp_host cam_fuxi_host; do
+for t in cam_cci_host cam_csiphy_host cam_csid_vfe_host cam_isp_host cam_focus_host cam_fuxi_host; do
   "$CC" $CFLAGS "${CORE_SRCS[@]}" "$ROOT/tests/$t.c" -o "$BUILD/$t"
   "$BUILD/$t"
 done
@@ -35,22 +36,24 @@ done
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamCsid.c" -o "$BUILD/csid.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamVfe.c" -o "$BUILD/vfe.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamSensor.c" -o "$BUILD/sensor.o"
+"$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamFocus.c" -o "$BUILD/focus.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamIsp.c" -o "$BUILD/isp.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamPipeline.c" -o "$BUILD/pipeline.o"
 "$CXX" $CXXFLAGS \
   "$BUILD/hw.o" "$BUILD/cci.o" "$BUILD/csiphy.o" "$BUILD/csid.o" \
-  "$BUILD/vfe.o" "$BUILD/sensor.o" "$BUILD/isp.o" "$BUILD/pipeline.o" \
+  "$BUILD/vfe.o" "$BUILD/sensor.o" "$BUILD/focus.o" "$BUILD/isp.o" "$BUILD/pipeline.o" \
   "$ROOT/kernel/QcomCameraDarwin.cpp" "$ROOT/tests/cam_darwin_host.cpp" \
   -o "$BUILD/cam_darwin_host"
 "$BUILD/cam_darwin_host"
 
-echo "[2/2] Freestanding arm64e kernel compile & section placement check..."
+echo "[2/2] Freestanding arm64e kernel compile (-mgeneral-regs-only) & section placement check..."
 if [[ "$(uname -s)" == "Darwin" ]]; then
-  KCFLAGS="-arch arm64e -std=c11 -Oz -Wall -Wextra -Werror -fno-builtin -fno-common -DXNU_TARGET_OS_OSX=1 -I$ROOT/include"
-  KCXXFLAGS="-arch arm64e -std=gnu++2b -Oz -Wall -Wextra -Werror -fno-builtin -fno-common -fno-exceptions -fc++-static-destructors=none -DXNU_TARGET_OS_OSX=1 -I$ROOT/include -I$ROOT/kernel -I$ROOT/tests/kernel-stub"
+  KCFLAGS="-arch arm64e -std=c11 -Oz -Wall -Wextra -Werror -mgeneral-regs-only -fno-builtin -fno-common -DXNU_TARGET_OS_OSX=1 -I$ROOT/include"
+  KCXXFLAGS="-arch arm64e -std=gnu++2b -Oz -Wall -Wextra -Werror -mgeneral-regs-only -fno-builtin -fno-common -fno-exceptions -fc++-static-destructors=none -DXNU_TARGET_OS_OSX=1 -I$ROOT/include -I$ROOT/kernel -I$ROOT/tests/kernel-stub"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamSensor.c" -o "$BUILD/k_sensor.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamCsiphy.c" -o "$BUILD/k_csiphy.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamIsp.c" -o "$BUILD/k_isp.o"
+  xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamFocus.c" -o "$BUILD/k_focus.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamHw.c" -o "$BUILD/k_hw.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamCci.c" -o "$BUILD/k_cci.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamCsid.c" -o "$BUILD/k_csid.o"
@@ -69,6 +72,13 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     fi
     if [[ -z "${FW_DATA:-}" || "${FW_DATA}" == "0" ]]; then
       echo "ERROR: $obj placed 0 B in __DATA,__firmware" >&2
+      exit 1
+    fi
+  done
+  for obj in k_focus.o k_pipeline.o; do
+    TEXT_CONST=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__TEXT, __const\):/{print $4; exit}')
+    if [[ "${TEXT_CONST:-0}" != "0" ]]; then
+      echo "ERROR: $obj placed ${TEXT_CONST} B in __TEXT,__const (expected 0)" >&2
       exit 1
     fi
   done

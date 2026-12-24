@@ -69,12 +69,11 @@ uint8_t qcom_cam_csiphy_lane_mask(uint8_t lane_cnt, const uint8_t *lane_pos)
     return val;
 }
 
-void qcom_cam_csiphy_enable(const QcomCamOps *ops, uint32_t region,
-                            uint8_t lane_cnt, const uint8_t *lane_pos,
-                            uint64_t link_freq_hz, uint64_t timer_clk_hz)
+void qcom_cam_csiphy_enable_with_settle(const QcomCamOps *ops, uint32_t region,
+                                        uint8_t lane_cnt, const uint8_t *lane_pos,
+                                        uint8_t settle_cnt)
 {
     if (!ops) return;
-    const uint8_t settle = qcom_cam_csiphy_settle_cnt(link_freq_hz, timer_clk_hz);
     const uint8_t lmask  = qcom_cam_csiphy_lane_mask(lane_cnt, lane_pos);
 
     ops->wr32(ops->ctx, region, CSIPHY_SM8550_CMN_CTRL(5U), lmask);
@@ -82,9 +81,9 @@ void qcom_cam_csiphy_enable(const QcomCamOps *ops, uint32_t region,
     ops->wr32(ops->ctx, region, CSIPHY_SM8550_CMN_CTRL(7U), 0x02U);
     ops->wr32(ops->ctx, region, CSIPHY_SM8550_CMN_CTRL(0U), 0x00U);
 
-    for (uint32_t i = 0; i < 100U; i++) {
+    for (uint32_t i = 0U; i < 100U; i++) {
         const uint32_t val = (kCsiphySm8550Regs[i].type == CSIPHY_PARAM_SETTLE_CNT_LOWER)
-                                 ? (uint32_t)settle
+                                 ? (uint32_t)settle_cnt
                                  : (uint32_t)kCsiphySm8550Regs[i].val;
         ops->wr32(ops->ctx, region, kCsiphySm8550Regs[i].addr, val);
         if (kCsiphySm8550Regs[i].delay_us && ops->udelay) {
@@ -94,6 +93,14 @@ void qcom_cam_csiphy_enable(const QcomCamOps *ops, uint32_t region,
     for (uint32_t i = 11U; i < 22U; i++) {
         ops->wr32(ops->ctx, region, CSIPHY_SM8550_CMN_CTRL(i), 0U);
     }
+}
+
+void qcom_cam_csiphy_enable(const QcomCamOps *ops, uint32_t region,
+                            uint8_t lane_cnt, const uint8_t *lane_pos,
+                            uint64_t link_freq_hz, uint64_t timer_clk_hz)
+{
+    const uint8_t settle = qcom_cam_csiphy_settle_cnt(link_freq_hz, timer_clk_hz);
+    qcom_cam_csiphy_enable_with_settle(ops, region, lane_cnt, lane_pos, settle);
 }
 
 void qcom_cam_csiphy_disable(const QcomCamOps *ops, uint32_t region)

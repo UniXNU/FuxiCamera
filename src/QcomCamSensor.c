@@ -35,6 +35,9 @@ static const QcomCamSensorDesc kFuxiSensors[QCOM_CAM_SENSOR_COUNT] = {
         .chip_id_reg_bytes = 2U,
         .chip_id_val_bytes = 2U,
         .expected_chip_id  = 0x0800U,
+        .chip_id_mask      = 0xFF00U,
+        .min_exposure_lines = 8U,
+        .exposure_margin    = 48U,
         .csid_spi          = SM8550_CAM_SPI_CSID_LITE0,
         .vfe_spi           = SM8550_CAM_SPI_VFE_LITE0,
         .csiphy_spi        = SM8550_CAM_SPI_CSIPHY2,
@@ -68,6 +71,9 @@ static const QcomCamSensorDesc kFuxiSensors[QCOM_CAM_SENSOR_COUNT] = {
         .chip_id_reg_bytes = 2U,
         .chip_id_val_bytes = 3U,
         .expected_chip_id  = 0x563243U,
+        .chip_id_mask      = 0xFFFFFFU,
+        .min_exposure_lines = 4U,
+        .exposure_margin    = 16U,
         .csid_spi          = SM8550_CAM_SPI_CSID_LITE1,
         .vfe_spi           = SM8550_CAM_SPI_VFE_LITE1,
         .csiphy_spi        = SM8550_CAM_SPI_CSIPHY4,
@@ -101,6 +107,9 @@ static const QcomCamSensorDesc kFuxiSensors[QCOM_CAM_SENSOR_COUNT] = {
         .chip_id_reg_bytes = 2U,
         .chip_id_val_bytes = 3U,
         .expected_chip_id  = 0x560D42U,
+        .chip_id_mask      = 0xFFFFFFU,
+        .min_exposure_lines = 4U,
+        .exposure_margin    = 8U,
         .csid_spi          = SM8550_CAM_SPI_CSID_LITE0,
         .vfe_spi           = SM8550_CAM_SPI_VFE_LITE0,
         .csiphy_spi        = SM8550_CAM_SPI_CSIPHY0,
@@ -134,9 +143,44 @@ static const QcomCamSensorDesc kFuxiSensors[QCOM_CAM_SENSOR_COUNT] = {
         .chip_id_reg_bytes = 2U,
         .chip_id_val_bytes = 2U,
         .expected_chip_id  = 0x30B1U,
+        .chip_id_mask      = 0xFFFFU,
+        .min_exposure_lines = 4U,
+        .exposure_margin    = 12U,
         .csid_spi          = SM8550_CAM_SPI_CSID_LITE0,
         .vfe_spi           = SM8550_CAM_SPI_VFE_LITE0,
         .csiphy_spi        = SM8550_CAM_SPI_CSIPHY1,
+    },
+};
+
+/* Official Xiaomi 13 (fuxi) OS3.0.310.0.WMCCNXM mode descriptors across all 4 sensors */
+static const QcomCamSensorModeDesc kFuxiModes[QCOM_CAM_SENSOR_COUNT][QCOM_CAM_MODE_COUNT] QCOM_CAM_RO_DATA = {
+    /* QCOM_CAM_REAR_MAIN: Sony IMX800 (3-trio C-PHY, settle_cnt = 30) */
+    {
+        { QCOM_CAM_MODE_VIDEO_16_9_30, IMX800_RAW_WIDTH,     IMX800_RAW_HEIGHT,     IMX800_RAW_STRIDE,     IMX800_RAW_BYTES,      9776U, 7484U, 30U, 30U, 2899200000ULL },
+        { QCOM_CAM_MODE_VIDEO_16_9_60, IMX800_RAW_WIDTH,     IMX800_RAW_HEIGHT,     IMX800_RAW_STRIDE,     IMX800_RAW_BYTES,      9776U, 3742U, 60U, 30U, 2899200000ULL },
+        { QCOM_CAM_MODE_STILL_4_3_30,  IMX800_4X3_RAW_WIDTH, IMX800_4X3_RAW_HEIGHT, IMX800_4X3_RAW_STRIDE, IMX800_4X3_RAW_BYTES,  9776U, 7484U, 30U, 30U, 2899200000ULL },
+        { QCOM_CAM_MODE_VIDEO_4K_30,   IMX800_RAW_WIDTH,     IMX800_RAW_HEIGHT,     IMX800_RAW_STRIDE,     IMX800_RAW_BYTES,      9776U, 7484U, 30U, 30U, 2899200000ULL },
+    },
+    /* QCOM_CAM_FRONT: OmniVision OV32C (4-lane D-PHY, settle_cnt = 25) */
+    {
+        { QCOM_CAM_MODE_VIDEO_16_9_30, OV32C_RAW_WIDTH,      OV32C_RAW_HEIGHT,      OV32C_RAW_STRIDE,      OV32C_RAW_BYTES,       1224U, 2614U, 30U, 25U,  842400000ULL },
+        { QCOM_CAM_MODE_VIDEO_16_9_60, OV32C_720P_RAW_WIDTH, OV32C_720P_RAW_HEIGHT, OV32C_720P_RAW_STRIDE, OV32C_720P_RAW_BYTES,  1224U, 1304U, 60U, 25U,  842400000ULL },
+        { QCOM_CAM_MODE_STILL_4_3_30,  OV32C_4X3_RAW_WIDTH,  OV32C_4X3_RAW_HEIGHT,  OV32C_4X3_RAW_STRIDE,  OV32C_4X3_RAW_BYTES,   1224U, 2614U, 30U, 25U,  842400000ULL },
+        { QCOM_CAM_MODE_VIDEO_4K_30,   OV32C_RAW_WIDTH,      OV32C_RAW_HEIGHT,      OV32C_RAW_STRIDE,      OV32C_RAW_BYTES,       1224U, 2614U, 30U, 25U,  842400000ULL },
+    },
+    /* QCOM_CAM_REAR_ULTRA: OmniVision OV13B10 (4-lane D-PHY, settle_cnt = 28 bin / 26 full) */
+    {
+        { QCOM_CAM_MODE_VIDEO_16_9_30, OV13B10_RAW_WIDTH,     OV13B10_RAW_HEIGHT,     OV13B10_RAW_STRIDE,     OV13B10_RAW_BYTES,     1176U, 1587U, 60U, 28U,  281600000ULL },
+        { QCOM_CAM_MODE_VIDEO_16_9_60, OV13B10_RAW_WIDTH,     OV13B10_RAW_HEIGHT,     OV13B10_RAW_STRIDE,     OV13B10_RAW_BYTES,     1176U, 1587U, 60U, 28U,  281600000ULL },
+        { QCOM_CAM_MODE_STILL_4_3_30,  OV13B10_12M_RAW_WIDTH, OV13B10_12M_RAW_HEIGHT, OV13B10_12M_RAW_STRIDE, OV13B10_12M_RAW_BYTES, 1176U, 3174U, 30U, 26U,  560000000ULL },
+        { QCOM_CAM_MODE_VIDEO_4K_30,   OV13B10_4K_RAW_WIDTH,  OV13B10_4K_RAW_HEIGHT,  OV13B10_4K_RAW_STRIDE,  OV13B10_4K_RAW_BYTES,  1176U, 3174U, 30U, 26U,  560000000ULL },
+    },
+    /* QCOM_CAM_REAR_TELE: Samsung S5K3K1 (4-lane D-PHY, settle_cnt = 26) */
+    {
+        { QCOM_CAM_MODE_VIDEO_16_9_30, S5K3K1_RAW_WIDTH,     S5K3K1_RAW_HEIGHT,     S5K3K1_RAW_STRIDE,     S5K3K1_RAW_BYTES,      5896U, 4500U, 30U, 26U,  857600000ULL },
+        { QCOM_CAM_MODE_VIDEO_16_9_60, S5K3K1_RAW_WIDTH,     S5K3K1_RAW_HEIGHT,     S5K3K1_RAW_STRIDE,     S5K3K1_RAW_BYTES,      5896U, 2250U, 60U, 26U,  857600000ULL },
+        { QCOM_CAM_MODE_STILL_4_3_30,  S5K3K1_4X3_RAW_WIDTH, S5K3K1_4X3_RAW_HEIGHT, S5K3K1_4X3_RAW_STRIDE, S5K3K1_4X3_RAW_BYTES,  5896U, 4500U, 30U, 26U,  857600000ULL },
+        { QCOM_CAM_MODE_VIDEO_4K_30,   S5K3K1_RAW_WIDTH,     S5K3K1_RAW_HEIGHT,     S5K3K1_RAW_STRIDE,     S5K3K1_RAW_BYTES,      5896U, 4500U, 30U, 26U,  857600000ULL },
     },
 };
 
@@ -178,6 +222,15 @@ const QcomCamSensorDesc *qcom_cam_sensor_desc(QcomCamSensorId id)
 {
     if ((unsigned)id >= (unsigned)QCOM_CAM_SENSOR_COUNT) return NULL;
     return &kFuxiSensors[id];
+}
+
+const QcomCamSensorModeDesc *qcom_cam_sensor_mode_desc(QcomCamSensorId id, QcomCamModeId mode)
+{
+    if ((unsigned)id >= (unsigned)QCOM_CAM_SENSOR_COUNT ||
+        (unsigned)mode >= (unsigned)QCOM_CAM_MODE_COUNT) {
+        return NULL;
+    }
+    return &kFuxiModes[id][mode];
 }
 
 const QcomCamSensorReg *qcom_cam_imx800_init_regs(uint32_t *out_count)
@@ -242,7 +295,8 @@ int qcom_cam_sensor_validate_id(QcomCamSensorId id, const uint8_t *raw_id, uint8
 {
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
     if (!d || !raw_id || len != d->chip_id_val_bytes) return -1;
-    return (qcom_cam_parse_be_id(raw_id, len) == d->expected_chip_id) ? 0 : -2;
+    const uint32_t mask = d->chip_id_mask ? d->chip_id_mask : 0xFFFFFFFFU;
+    return ((qcom_cam_parse_be_id(raw_id, len) & mask) == (d->expected_chip_id & mask)) ? 0 : -2;
 }
 
 static void wake_aon_core(const QcomCamOps *ops, const QcomCamSensorDesc *d)
@@ -272,7 +326,67 @@ uint32_t qcom_cam_sensor_probe(const QcomCamOps *ops, QcomCamSensorId id, uint32
 
     const uint32_t got = qcom_cam_parse_be_id(idbuf, d->chip_id_val_bytes);
     if (out_id) *out_id = got;
-    return (got == d->expected_chip_id) ? 0U : 0xDEAD1000U;
+    const uint32_t mask = d->chip_id_mask ? d->chip_id_mask : 0xFFFFFFFFU;
+    return ((got & mask) == (d->expected_chip_id & mask)) ? 0U : 0xDEAD1000U;
+}
+
+static uint32_t sensor_write_table_patched(const QcomCamOps *ops, const QcomCamSensorDesc *d,
+                                           const QcomCamSensorReg *tbl, uint32_t count,
+                                           const QcomCamSensorIdxPatch *patches, uint32_t patch_cnt,
+                                           uint32_t *out_ok)
+{
+    if (!ops || !d || !tbl) return CCI2_ERR_BAD_ARG;
+    uint32_t first_err = 0U;
+    uint32_t pi = 0U;
+    for (uint32_t i = 0U; i < count; i++) {
+        uint16_t reg = tbl[i].reg;
+        uint16_t val = tbl[i].val;
+        uint8_t  nb  = tbl[i].nbytes;
+        if (patches && pi < patch_cnt && patches[pi].index == i) {
+            reg = patches[pi].reg;
+            val = patches[pi].val;
+            nb  = patches[pi].nbytes;
+            pi++;
+        }
+        uint32_t err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
+                                              reg, val, nb);
+        if (err == 0U) {
+            if (out_ok) (*out_ok)++;
+        } else {
+            if (first_err == 0U) first_err = err;
+            err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
+                                         reg, val, nb);
+            if (err == 0U && out_ok) (*out_ok)++;
+        }
+    }
+    return first_err;
+}
+
+uint32_t qcom_cam_sensor_set_vts(const QcomCamOps *ops, QcomCamSensorId id, uint32_t frame_length_lines)
+{
+    const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
+    if (!ops || !d || frame_length_lines < 64U) return CCI2_ERR_BAD_ARG;
+    const uint16_t fll = (frame_length_lines > 0xFFFFU) ? 0xFFFFU : (uint16_t)frame_length_lines;
+
+    if (id == QCOM_CAM_REAR_MAIN) {
+        const uint32_t err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
+                                                    0x0340U, (uint16_t)((fll >> 8) & 0xFFU), 1U);
+        if (err) return err;
+        return qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
+                                      0x0341U, (uint16_t)(fll & 0xFFU), 1U);
+    }
+    if (id == QCOM_CAM_FRONT || id == QCOM_CAM_REAR_ULTRA) {
+        const uint32_t err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
+                                                    0x380EU, (uint16_t)((fll >> 8) & 0xFFU), 1U);
+        if (err) return err;
+        return qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
+                                      0x380FU, (uint16_t)(fll & 0xFFU), 1U);
+    }
+    if (id == QCOM_CAM_REAR_TELE) {
+        return qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
+                                      0x0340U, fll, 2U);
+    }
+    return CCI2_ERR_BAD_ARG;
 }
 
 uint32_t qcom_cam_sensor_write_table(const QcomCamOps *ops, const QcomCamSensorDesc *d,
@@ -383,11 +497,114 @@ uint32_t qcom_cam_sensor_set_gain(const QcomCamOps *ops, QcomCamSensorId id, uin
     return CCI2_ERR_BAD_ARG;
 }
 
-uint32_t qcom_cam_sensor_start_stream(const QcomCamOps *ops, QcomCamSensorId id,
-                                      uint32_t *out_ok, uint32_t *out_first_err)
+/* =========================================================================
+ * Official Xiaomi 13 (fuxi) OS3.0.310.0.WMCCNXM Analog Gain Register Formulas
+ * Verified 1:1 from com.qti.sensor.fuxi_*.so RealToRegisterGain disassembly:
+ *   - IMX800  : reg = 16384 - 16384/gain, clamped [0x0000..0x3F00] (1x..64x)
+ *   - OV32C   : reg = gain_q8 quantized per band (2/4/8/16), [0x0100..0x0FF0]
+ *   - OV13B10 : reg = gain_q8 quantized per band (16/32/64/128), [0x0100..0x0F80]
+ *   - S5K3K1  : reg = gain * 32 (gain_q8 >> 3), [0x0020..0x0200] (1x..16x)
+ * ========================================================================= */
+
+uint32_t qcom_cam_sensor_max_gain_q8(QcomCamSensorId id)
+{
+    switch (id) {
+    case QCOM_CAM_REAR_MAIN:  return 16384U; /* 64.0x (0x3F00 -> 16384/(16384-16128)) */
+    case QCOM_CAM_FRONT:      return 4080U;  /* 15.9375x (0x0FF0) */
+    case QCOM_CAM_REAR_ULTRA: return 3968U;  /* 15.5x (0x0F80) */
+    case QCOM_CAM_REAR_TELE:  return 4096U;  /* 16.0x (0x0200) */
+    default:                  return 256U;
+    }
+}
+
+uint16_t qcom_cam_sensor_gain_q8_to_reg(QcomCamSensorId id, uint32_t gain_q8)
+{
+    if (gain_q8 < 256U) gain_q8 = 256U;
+    const uint32_t max_q8 = qcom_cam_sensor_max_gain_q8(id);
+    if (gain_q8 > max_q8) gain_q8 = max_q8;
+
+    if (id == QCOM_CAM_REAR_MAIN) {
+        /* 14-bit Sony SMIA: reg = 16384 - (16384 * 256) / gain_q8 */
+        const uint32_t denom = (16384U * 256U) / gain_q8;
+        uint32_t reg = (denom < 16384U) ? (16384U - denom) : 0U;
+        if (reg > 0x3F00U) reg = 0x3F00U;
+        return (uint16_t)reg;
+    }
+    if (id == QCOM_CAM_FRONT) {
+        /* OV32C band quantization: [1..2):/128, [2..4):/64, [4..8):/32, [8..15.9375]:/16 */
+        uint32_t q = gain_q8;
+        if (q < 512U)       q &= ~1U;
+        else if (q < 1024U) q &= ~3U;
+        else if (q < 2048U) q &= ~7U;
+        else                q &= ~15U;
+        if (q < 0x0100U) q = 0x0100U;
+        if (q > 0x0FF0U) q = 0x0FF0U;
+        return (uint16_t)q;
+    }
+    if (id == QCOM_CAM_REAR_ULTRA) {
+        /* OV13B10 band quantization: [1..2):/16, [2..4):/8, [4..8):/4, [8..15.5]:/2 */
+        uint32_t q = gain_q8;
+        if (q < 512U)       q &= ~0x0FU;
+        else if (q < 1024U) q &= ~0x1FU;
+        else if (q < 2048U) q &= ~0x3FU;
+        else                q &= ~0x7FU;
+        if (q < 0x0100U) q = 0x0100U;
+        if (q > 0x0F80U) q = 0x0F80U;
+        return (uint16_t)q;
+    }
+    if (id == QCOM_CAM_REAR_TELE) {
+        uint32_t reg = gain_q8 >> 3;
+        if (reg < 0x0020U) reg = 0x0020U;
+        if (reg > 0x0200U) reg = 0x0200U;
+        return (uint16_t)reg;
+    }
+    return 0U;
+}
+
+uint32_t qcom_cam_sensor_gain_reg_to_q8(QcomCamSensorId id, uint16_t gain_reg)
+{
+    if (id == QCOM_CAM_REAR_MAIN) {
+        const uint32_t r = (gain_reg > 0x3F00U) ? 0x3F00U : (uint32_t)gain_reg;
+        return (16384U * 256U) / (16384U - r);
+    }
+    if (id == QCOM_CAM_FRONT) {
+        uint32_t r = (uint32_t)gain_reg;
+        if (r < 0x0100U) r = 0x0100U;
+        if (r > 0x0FF0U) r = 0x0FF0U;
+        return r;
+    }
+    if (id == QCOM_CAM_REAR_ULTRA) {
+        uint32_t r = (uint32_t)gain_reg;
+        if (r < 0x0100U) r = 0x0100U;
+        if (r > 0x0F80U) r = 0x0F80U;
+        return r;
+    }
+    if (id == QCOM_CAM_REAR_TELE) {
+        uint32_t r = (uint32_t)gain_reg;
+        if (r < 0x0020U) r = 0x0020U;
+        if (r > 0x0200U) r = 0x0200U;
+        return r << 3;
+    }
+    return 256U;
+}
+
+static uint32_t sensor_startup_exposure_lines(const QcomCamSensorDesc *d, const QcomCamSensorModeDesc *m)
+{
+    /* Default 10 ms (1x 50Hz mains half-cycle) exposure, strictly <= fll - exposure_margin */
+    const uint32_t max_l = (m->frame_length_lines > d->exposure_margin)
+                               ? (m->frame_length_lines - d->exposure_margin) : d->min_exposure_lines;
+    uint32_t lines = (m->frame_length_lines * m->max_fps + 50U) / 100U;
+    if (lines > max_l) lines = max_l;
+    if (lines < d->min_exposure_lines) lines = d->min_exposure_lines;
+    return lines;
+}
+
+uint32_t qcom_cam_sensor_start_stream_mode(const QcomCamOps *ops, QcomCamSensorId id, QcomCamModeId mode,
+                                           uint32_t *out_ok, uint32_t *out_first_err)
 {
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
-    if (!ops || !d) return CCI2_ERR_BAD_ARG;
+    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(id, mode);
+    if (!ops || !d || !m) return CCI2_ERR_BAD_ARG;
     if (out_ok) *out_ok = 0U;
     if (out_first_err) *out_first_err = 0U;
 
@@ -395,12 +612,22 @@ uint32_t qcom_cam_sensor_start_stream(const QcomCamOps *ops, QcomCamSensorId id,
     if (id == QCOM_CAM_REAR_MAIN) {
         first_err = qcom_cam_sensor_write_table(ops, d, kFuxiImx800InitRegs,
                         (uint32_t)(sizeof(kFuxiImx800InitRegs) / sizeof(kFuxiImx800InitRegs[0])), out_ok);
-        const uint32_t e2 = qcom_cam_sensor_write_table(ops, d, kFuxiImx800ModeRegs,
-                        (uint32_t)(sizeof(kFuxiImx800ModeRegs) / sizeof(kFuxiImx800ModeRegs[0])), out_ok);
+        const QcomCamSensorIdxPatch *patch = NULL;
+        uint32_t patch_cnt = 0U;
+        if (mode == QCOM_CAM_MODE_VIDEO_16_9_60) {
+            patch = kFuxiImx800Mode60FpsPatch;
+            patch_cnt = (uint32_t)(sizeof(kFuxiImx800Mode60FpsPatch) / sizeof(kFuxiImx800Mode60FpsPatch[0]));
+        } else if (mode == QCOM_CAM_MODE_STILL_4_3_30) {
+            patch = kFuxiImx800Mode4x3Patch;
+            patch_cnt = (uint32_t)(sizeof(kFuxiImx800Mode4x3Patch) / sizeof(kFuxiImx800Mode4x3Patch[0]));
+        }
+        const uint32_t e2 = sensor_write_table_patched(ops, d, kFuxiImx800ModeRegs,
+                        (uint32_t)(sizeof(kFuxiImx800ModeRegs) / sizeof(kFuxiImx800ModeRegs[0])),
+                        patch, patch_cnt, out_ok);
         if (first_err == 0U) first_err = e2;
 
-        (void)qcom_cam_sensor_set_exposure(ops, id, 0x0600U);
-        (void)qcom_cam_sensor_set_gain(ops, id, 0x3000U);
+        (void)qcom_cam_sensor_set_exposure(ops, id, sensor_startup_exposure_lines(d, m));
+        (void)qcom_cam_sensor_set_gain(ops, id, qcom_cam_sensor_gain_q8_to_reg(id, 4U * 256U));
         const uint32_t es = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
                                                    0x0100U, 0x0001U, 1U);
         if (first_err == 0U) first_err = es;
@@ -408,10 +635,23 @@ uint32_t qcom_cam_sensor_start_stream(const QcomCamOps *ops, QcomCamSensorId id,
         wake_aon_core(ops, d);
         first_err = qcom_cam_sensor_write_table(ops, d, kFuxiOv32cInitRegs,
                         (uint32_t)(sizeof(kFuxiOv32cInitRegs) / sizeof(kFuxiOv32cInitRegs[0])), out_ok);
-        const uint32_t e2 = qcom_cam_sensor_write_table(ops, d, kFuxiOv32cModeRegs,
+        uint32_t e2;
+        if (mode == QCOM_CAM_MODE_VIDEO_16_9_60) {
+            e2 = qcom_cam_sensor_write_table(ops, d, kFuxiOv32cMode720pRegs,
+                        (uint32_t)(sizeof(kFuxiOv32cMode720pRegs) / sizeof(kFuxiOv32cMode720pRegs[0])), out_ok);
+        } else if (mode == QCOM_CAM_MODE_STILL_4_3_30) {
+            e2 = sensor_write_table_patched(ops, d, kFuxiOv32cModeRegs,
+                        (uint32_t)(sizeof(kFuxiOv32cModeRegs) / sizeof(kFuxiOv32cModeRegs[0])),
+                        kFuxiOv32cMode4x3Patch,
+                        (uint32_t)(sizeof(kFuxiOv32cMode4x3Patch) / sizeof(kFuxiOv32cMode4x3Patch[0])), out_ok);
+        } else {
+            e2 = qcom_cam_sensor_write_table(ops, d, kFuxiOv32cModeRegs,
                         (uint32_t)(sizeof(kFuxiOv32cModeRegs) / sizeof(kFuxiOv32cModeRegs[0])), out_ok);
+        }
         if (first_err == 0U) first_err = e2;
 
+        (void)qcom_cam_sensor_set_exposure(ops, id, sensor_startup_exposure_lines(d, m));
+        (void)qcom_cam_sensor_set_gain(ops, id, qcom_cam_sensor_gain_q8_to_reg(id, 4U * 256U));
         const uint32_t es = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
                                                    0x0100U, 0x0001U, 1U);
         if (first_err == 0U) first_err = es;
@@ -420,12 +660,20 @@ uint32_t qcom_cam_sensor_start_stream(const QcomCamOps *ops, QcomCamSensorId id,
         sensor_msleep(ops, 5U);
         first_err = qcom_cam_sensor_write_table(ops, d, kFuxiOv13b10InitRegs + 1U,
                         (uint32_t)(sizeof(kFuxiOv13b10InitRegs) / sizeof(kFuxiOv13b10InitRegs[0])) - 1U, out_ok);
-        const uint32_t e2 = qcom_cam_sensor_write_table(ops, d, kFuxiOv13b10ModeRegs,
-                        (uint32_t)(sizeof(kFuxiOv13b10ModeRegs) / sizeof(kFuxiOv13b10ModeRegs[0])), out_ok);
+        const QcomCamSensorReg *mtbl = kFuxiOv13b10ModeRegs;
+        uint32_t mcnt = (uint32_t)(sizeof(kFuxiOv13b10ModeRegs) / sizeof(kFuxiOv13b10ModeRegs[0]));
+        if (mode == QCOM_CAM_MODE_STILL_4_3_30) {
+            mtbl = kFuxiOv13b10Mode4000x3000Regs;
+            mcnt = (uint32_t)(sizeof(kFuxiOv13b10Mode4000x3000Regs) / sizeof(kFuxiOv13b10Mode4000x3000Regs[0]));
+        } else if (mode == QCOM_CAM_MODE_VIDEO_4K_30) {
+            mtbl = kFuxiOv13b10Mode4000x2252Regs;
+            mcnt = (uint32_t)(sizeof(kFuxiOv13b10Mode4000x2252Regs) / sizeof(kFuxiOv13b10Mode4000x2252Regs[0]));
+        }
+        const uint32_t e2 = qcom_cam_sensor_write_table(ops, d, mtbl, mcnt, out_ok);
         if (first_err == 0U) first_err = e2;
 
-        (void)qcom_cam_sensor_set_exposure(ops, id, 0x0600U);
-        (void)qcom_cam_sensor_set_gain(ops, id, 0x0400U);
+        (void)qcom_cam_sensor_set_exposure(ops, id, sensor_startup_exposure_lines(d, m));
+        (void)qcom_cam_sensor_set_gain(ops, id, qcom_cam_sensor_gain_q8_to_reg(id, 4U * 256U));
         const uint32_t es = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
                                                    0x0100U, 0x0001U, 1U);
         if (first_err == 0U) first_err = es;
@@ -435,12 +683,22 @@ uint32_t qcom_cam_sensor_start_stream(const QcomCamOps *ops, QcomCamSensorId id,
         const uint32_t e1 = qcom_cam_sensor_write_table(ops, d, kFuxiS5k3k1InitRegs + 4U,
                         (uint32_t)(sizeof(kFuxiS5k3k1InitRegs) / sizeof(kFuxiS5k3k1InitRegs[0])) - 4U, out_ok);
         if (first_err == 0U) first_err = e1;
-        const uint32_t e2 = qcom_cam_sensor_write_table(ops, d, kFuxiS5k3k1ModeRegs,
-                        (uint32_t)(sizeof(kFuxiS5k3k1ModeRegs) / sizeof(kFuxiS5k3k1ModeRegs[0])), out_ok);
+        const QcomCamSensorIdxPatch *patch = NULL;
+        uint32_t patch_cnt = 0U;
+        if (mode == QCOM_CAM_MODE_VIDEO_16_9_60) {
+            patch = kFuxiS5k3k1Mode60FpsPatch;
+            patch_cnt = (uint32_t)(sizeof(kFuxiS5k3k1Mode60FpsPatch) / sizeof(kFuxiS5k3k1Mode60FpsPatch[0]));
+        } else if (mode == QCOM_CAM_MODE_STILL_4_3_30) {
+            patch = kFuxiS5k3k1Mode4x3Patch;
+            patch_cnt = (uint32_t)(sizeof(kFuxiS5k3k1Mode4x3Patch) / sizeof(kFuxiS5k3k1Mode4x3Patch[0]));
+        }
+        const uint32_t e2 = sensor_write_table_patched(ops, d, kFuxiS5k3k1ModeRegs,
+                        (uint32_t)(sizeof(kFuxiS5k3k1ModeRegs) / sizeof(kFuxiS5k3k1ModeRegs[0])),
+                        patch, patch_cnt, out_ok);
         if (first_err == 0U) first_err = e2;
 
-        (void)qcom_cam_sensor_set_exposure(ops, id, 0x0600U);
-        (void)qcom_cam_sensor_set_gain(ops, id, 0x0080U);
+        (void)qcom_cam_sensor_set_exposure(ops, id, sensor_startup_exposure_lines(d, m));
+        (void)qcom_cam_sensor_set_gain(ops, id, qcom_cam_sensor_gain_q8_to_reg(id, 4U * 256U));
         const uint32_t es = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
                                                    0x0100U, 0x0100U, 2U);
         if (first_err == 0U) first_err = es;
@@ -450,6 +708,12 @@ uint32_t qcom_cam_sensor_start_stream(const QcomCamOps *ops, QcomCamSensorId id,
 
     if (out_first_err) *out_first_err = first_err;
     return first_err;
+}
+
+uint32_t qcom_cam_sensor_start_stream(const QcomCamOps *ops, QcomCamSensorId id,
+                                      uint32_t *out_ok, uint32_t *out_first_err)
+{
+    return qcom_cam_sensor_start_stream_mode(ops, id, QCOM_CAM_MODE_VIDEO_16_9_30, out_ok, out_first_err);
 }
 
 void qcom_cam_sensor_stop_stream(const QcomCamOps *ops, QcomCamSensorId id)

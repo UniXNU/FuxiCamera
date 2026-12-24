@@ -11,6 +11,13 @@
 extern "C" {
 #endif
 
+typedef enum QcomCamFlashMode {
+    QCOM_CAM_FLASH_OFF   = 0,
+    QCOM_CAM_FLASH_AUTO  = 1,
+    QCOM_CAM_FLASH_ON    = 2,
+    QCOM_CAM_FLASH_TORCH = 3,
+} QcomCamFlashMode;
+
 typedef struct QcomCameraInfo {
     uint32_t powered_up;
     uint32_t sensors_awake;
@@ -45,12 +52,46 @@ int  qcom_camera_start(uint32_t idx);
 void qcom_camera_stop(uint32_t idx);
 void qcom_camera_idle(void);
 int  qcom_camera_select_rear(QcomCamSensorId sensor_id);
+QcomCamSensorId qcom_camera_get_rear_sensor(void);
+
+/* Multi-resolution / multi-framerate mode selection */
+int           qcom_camera_set_mode(uint32_t idx, QcomCamModeId mode);
+QcomCamModeId qcom_camera_get_mode(uint32_t idx);
+
+/* Frame copy & blocking grab helpers (Chromatix ISP pipeline) */
 int  qcom_camera_copy_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h);
 int  qcom_camera_copy_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h);
+int  qcom_camera_copy_bgra(uint32_t idx, uint8_t *bgra_dst, uint32_t dst_w, uint32_t dst_h);
 int  qcom_camera_grab_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h,
                            uint32_t *last_seq, uint32_t timeout_ms);
+int  qcom_camera_grab_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h,
+                           uint32_t *last_seq, uint32_t timeout_ms);
+
+/* Exposure, Gain, Anti-Banding, White Balance, Brightness, and Color Space controls (UVC CT/PU) */
 int  qcom_camera_set_exposure(uint32_t idx, uint32_t lines);
 int  qcom_camera_set_gain(uint32_t idx, uint16_t gain_reg);
+int  qcom_camera_set_gain_q8(uint32_t idx, uint32_t gain_q8);
+int  qcom_camera_set_ae_auto(uint32_t idx, int auto_enable);
+int  qcom_camera_set_antibanding(uint32_t idx, QcomCamAntibandingMode mode);
+int  qcom_camera_set_wb_auto(uint32_t idx, int auto_enable);
+int  qcom_camera_set_wb_temp(uint32_t idx, uint32_t temp_k);
+int  qcom_camera_set_brightness(uint32_t idx, int32_t offset);
+int  qcom_camera_set_color_space(uint32_t idx, int use_bt709, int full_range);
+
+/* Focus (AK7314 VCM AF/MF + CDAF) & OIS (BU24721 / BU24618) controls */
+int      qcom_camera_set_focus_auto(uint32_t idx, int auto_enable);
+int      qcom_camera_set_focus_dac(uint32_t idx, uint16_t dac);
+uint16_t qcom_camera_get_focus_dac(uint32_t idx);
+int      qcom_camera_trigger_af(uint32_t idx);
+int      qcom_camera_set_ois_mode(uint32_t idx, QcomCamOisMode mode);
+int      qcom_camera_get_eeprom(QcomCamSensorId id, QcomCamEepromCal *out);
+
+/* Synchronized QcomPmicFlash hooks (weak extern "C" link, safe when QcomPmicFlash absent) */
+int  qcom_camera_flash_available(void);
+int  qcom_camera_set_flash_mode(uint32_t idx, QcomCamFlashMode mode);
+int  qcom_camera_capture_still_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h,
+                                    int use_flash, uint32_t timeout_ms);
+
 void qcom_camera_get_info(QcomCameraInfo *out);
 
 #ifdef __cplusplus
