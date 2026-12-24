@@ -42,17 +42,24 @@ done
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamIsp.c" -o "$BUILD/isp.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamIspWorkers.c" -o "$BUILD/isp_workers.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamPipeline.c" -o "$BUILD/pipeline.o"
+"$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/FuxiAppleH16Abi.c" -o "$BUILD/h16abi.o"
 "$CXX" $CXXFLAGS \
   "$BUILD/hw.o" "$BUILD/cci.o" "$BUILD/csiphy.o" "$BUILD/csid.o" \
   "$BUILD/vfe.o" "$BUILD/sensor.o" "$BUILD/focus.o" "$BUILD/isp.o" "$BUILD/isp_workers.o" "$BUILD/pipeline.o" \
   "$ROOT/kernel/QcomCameraDarwin.cpp" "$ROOT/tests/cam_darwin_host.cpp" \
   -o "$BUILD/cam_darwin_host"
 "$BUILD/cam_darwin_host"
+"$CXX" $CXXFLAGS \
+  "$BUILD/hw.o" "$BUILD/cci.o" "$BUILD/csiphy.o" "$BUILD/csid.o" \
+  "$BUILD/vfe.o" "$BUILD/sensor.o" "$BUILD/focus.o" "$BUILD/isp.o" "$BUILD/isp_workers.o" "$BUILD/pipeline.o" "$BUILD/h16abi.o" \
+  "$ROOT/kernel/QcomCameraDarwin.cpp" "$ROOT/tests/h16_protocol_host.cpp" \
+  -o "$BUILD/h16_protocol_host"
+"$BUILD/h16_protocol_host"
 
 echo "[2/2] Freestanding arm64e kernel compile (-mgeneral-regs-only) & section placement check..."
 if [[ "$(uname -s)" == "Darwin" ]]; then
   KCFLAGS="-arch arm64e -std=c11 -Oz -Wall -Wextra -Werror -mgeneral-regs-only -fno-builtin -fno-common -DXNU_TARGET_OS_OSX=1 -I$ROOT/include"
-  KCXXFLAGS="-arch arm64e -std=gnu++2b -Oz -Wall -Wextra -Werror -mgeneral-regs-only -fno-builtin -fno-common -fno-exceptions -fc++-static-destructors=none -DXNU_TARGET_OS_OSX=1 -I$ROOT/include -I$ROOT/kernel -I$ROOT/tests/kernel-stub"
+  KCXXFLAGS="-arch arm64e -std=gnu++2b -Oz -Wall -Wextra -Werror -mgeneral-regs-only -fno-builtin -fno-common -fno-exceptions -fno-rtti -fc++-static-destructors=none -DXNU_TARGET_OS_OSX=1 -I$ROOT/include -I$ROOT/kernel -I$ROOT/tests/kernel-stub"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamSensor.c" -o "$BUILD/k_sensor.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamCsiphy.c" -o "$BUILD/k_csiphy.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamIsp.c" -o "$BUILD/k_isp.o"
@@ -65,9 +72,10 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamPipeline.c" -o "$BUILD/k_pipeline.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/FuxiAppleH16Abi.c" -o "$BUILD/k_h16abi.o"
   xcrun clang++ $KCXXFLAGS -c "$ROOT/kernel/QcomCameraDarwin.cpp" -o "$BUILD/k_darwin.o"
+  xcrun clang++ $KCXXFLAGS -DKERNEL -c "$ROOT/kernel/FuxiAppleH16CamIn.cpp" -o "$BUILD/k_h16camin.o"
 
   echo "--- Section sizes (must keep large tables in __DATA,__firmware, 0 B in __TEXT,__const across ALL objects) ---"
-  for obj in k_sensor.o k_csiphy.o k_isp.o k_focus.o k_hw.o k_cci.o k_vfe.o k_darwin.o; do
+  for obj in k_sensor.o k_csiphy.o k_isp.o k_focus.o k_hw.o k_cci.o k_vfe.o k_h16abi.o k_darwin.o; do
     xcrun size -m "$BUILD/$obj"
     TEXT_CONST=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__TEXT, __const\):/{print $4; exit}')
     FW_DATA=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__DATA, __firmware\):/{print $4; exit}')
@@ -80,7 +88,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
       exit 1
     fi
   done
-  for obj in k_csid.o k_isp_workers.o k_pipeline.o k_h16abi.o; do
+  for obj in k_csid.o k_isp_workers.o k_pipeline.o k_h16camin.o; do
     TEXT_CONST=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__TEXT, __const\):/{print $4; exit}')
     if [[ "${TEXT_CONST:-0}" != "0" ]]; then
       echo "ERROR: $obj placed ${TEXT_CONST} B in __TEXT,__const (expected 0)" >&2
@@ -90,7 +98,8 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
 else
   echo "Skipping Darwin arm64e size check on $(uname -s); syntax-checking with cc/c++..."
   "$CC" -std=c11 -Oz -Wall -Wextra -Werror -fno-builtin -fno-common -I"$ROOT/include" -c "${CORE_SRCS[@]}"
-  "$CXX" -std=c++20 -Oz -Wall -Wextra -Werror -fno-builtin -fno-common -fno-exceptions -I"$ROOT/include" -I"$ROOT/kernel" -I"$ROOT/tests/kernel-stub" -c "$ROOT/kernel/QcomCameraDarwin.cpp" -o "$BUILD/k_darwin.o"
+  "$CXX" -std=c++20 -Oz -Wall -Wextra -Werror -fno-builtin -fno-common -fno-exceptions -fno-rtti -I"$ROOT/include" -I"$ROOT/kernel" -I"$ROOT/tests/kernel-stub" -c "$ROOT/kernel/QcomCameraDarwin.cpp" -o "$BUILD/k_darwin.o"
+  "$CXX" -std=c++20 -Oz -Wall -Wextra -Werror -fno-builtin -fno-common -fno-exceptions -fno-rtti -DKERNEL -I"$ROOT/include" -I"$ROOT/kernel" -I"$ROOT/tests/kernel-stub" -c "$ROOT/kernel/FuxiAppleH16CamIn.cpp" -o "$BUILD/k_h16camin.o"
 fi
 
 echo "ALL CHECKS PASSED"

@@ -916,6 +916,20 @@ int qcom_cam_pipeline_set_ae_roi(QcomCamPipeline *p, uint32_t idx, const QcomCam
     return qcom_cam_ae_set_roi(&p->streams[idx].ae, roi);
 }
 
+int qcom_cam_pipeline_set_ae_metering(QcomCamPipeline *p, uint32_t idx, QcomCamAeMeterMode mode)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    qcom_cam_ae_set_metering(&p->streams[idx].ae, mode);
+    return 0;
+}
+
+int qcom_cam_pipeline_set_ae_max_gain(QcomCamPipeline *p, uint32_t idx, uint32_t max_gain_q8)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    qcom_cam_ae_set_max_gain(&p->streams[idx].ae, max_gain_q8);
+    return 0;
+}
+
 int qcom_cam_pipeline_set_manual_ae(QcomCamPipeline *p, uint32_t idx,
                                     uint64_t shutter_ns, uint32_t again_q8)
 {

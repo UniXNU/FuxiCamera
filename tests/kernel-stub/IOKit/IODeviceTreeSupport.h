@@ -1,0 +1,4 @@
+#ifndef STUB_IOKIT_IODEVICETREESUPPORT_H
+#define STUB_IOKIT_IODEVICETREESUPPORT_H
+#include <IOKit/IOService.h>
+#endif

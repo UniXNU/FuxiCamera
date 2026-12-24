@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 /*
- * FuxiAppleH16CamIn.cpp - Pure-kernel AppleH16CamIn + AppleH16CamInUserClient bridge
- * for Xiaomi 13 (fuxi, SM8550) on V57AP iOS 27 (24A446).
+ * FuxiAppleH16CamIn.cpp - Pure-kernel V57AP iOS 27.0.1 (24A446) AppleH16CamIn +
+ * AppleH16CamInUserClient bridge for Xiaomi 13 (fuxi, SM8550).
  *
  * Architecture:
- *   - Subclasses built-in XNU IOService and IOUserClient directly (zero external kext vtable
- *     patching; late OSMetaClass registration via strip_mod_init(), matching QcomPmicFlashService).
- *   - Attaches to IODeviceTree:/arm-io/isp (IOService nub) and registers as "AppleH16CamIn"
- *     with IOUserClientClass = "AppleH16CamInUserClient".
- *   - Operates in clean legacy non-Exclave mode (SEL 91 = 0, SEL 92 = 0, SEL 88 = Unsupported,
- *     SEL 89 = Error), so cameracaptured / H16ISPServices uses standard IOSurface submission
- *     (SEL 81/82 + SEL 6 + IOUserClient::sendAsyncResult64).
- *   - Backed directly by QcomCameraDarwin (Titan 780 CAMSS + IMX800/OV13B10/S5K3K1/OV32C)
- *     and weak QcomPmicFlash (PM8550 MVFLASH) with zero extra userspace daemons.
+ *   - Subclasses built-in XNU IOService and IOUserClient directly (zero external kext
+ *     vtable patching; late OSMetaClass registration via strip_mod_init()).
+ *   - Operates in clean non-Exclave IOSurface streaming mode (plat=0x63, ver=0x12,
+ *     rev=0x18a, SEL 91=0, SEL 92=0, SEL 88=Unsupported, SEL 89=Error).
+ *   - Delegates all V57AP protocol state, authentic Apple sensor IDs (0x0904/0x0914/
+ *     0x0972), seamless 1x Wide / 2x ISZ / 3.2x physical S5K3K1 Telephoto zoom handoff,
+ *     212 B SensorConfig, 16-field 0x010d/SEL 14, 8,476 B SEL 95 LSC NVM, 7x int64 Q7.56
+ *     SEL 102 LSC poly, 79-slot META/STILL_META writer, and 64-entry diag ring to the
+ *     pure-C heap-allocated FuxiH16Controller so sizeof(AppleH16CamIn) stays << 4 KiB.
+ *   - Caches IOMemoryMap* at SEL 81 (released at SEL 82 / client close) so preview/video
+ *     runs with zero per-frame kernel VM map / TLB shootdowns, supports up to 8192x6144
+ *     linear 420f/420v/BGRA/RAW10 surfaces, and flushes exact written ranges + dsb sy
+ *     for zero-copy Adreno 740 (NativeMetal) and DPU 9.0 coherency.
  */
 #if defined(KERNEL) || defined(XNU_KERNEL_PRIVATE)
 
@@ -60,9 +64,7 @@ extern uint64_t native_legacy_surface_stride(OSObject *surface);
 extern uint32_t native_legacy_surface_format(OSObject *surface);
 extern uint32_t native_legacy_surface_planes(OSObject *surface);
 
-/* Optional V57AP planar IOSurface getters (strong bindings supplied by board fixture when present).
- * Weak definitions returning 0 keep arm64e static kernel links clean when bindings are absent,
- * while strong symbols in the board fixture override them cleanly. */
+/* Optional V57AP planar IOSurface getters (overridden by strong board fixture symbols). */
 __attribute__((weak, noinline)) uint64_t fuxi_surface_plane_offset(OSObject *surface, uint32_t plane)
 {
     (void)surface;
@@ -94,13 +96,6 @@ __attribute__((weak, noinline)) uint64_t fuxi_surface_plane_size(OSObject *surfa
     return 0ULL;
 }
 
-/* Optional weak hooks into QcomPmicFlash (PM8550 MVFLASH). */
-bool qcom_pmic_flash_available(void) __attribute__((weak_import));
-int  qcom_pmic_flash_set_torch(uint32_t level_milli) __attribute__((weak_import));
-int  qcom_pmic_flash_set_torch_cct(uint32_t level_milli, uint32_t warm_permille) __attribute__((weak_import));
-int  qcom_pmic_flash_strobe_cct(uint32_t total_ma, uint32_t warm_permille, uint32_t duration_ms) __attribute__((weak_import));
-int  qcom_pmic_flash_off(void) __attribute__((weak_import));
-
 volatile int32_t native_h16_stats[16];
 }
 
@@ -129,9 +124,14 @@ constexpr uint32_t kMaxLogCmds      = 512U;
 constexpr uint32_t kMaxLogSels      = 512U;
 constexpr uint32_t kMaxLogBufs      = 96U;
 
-constexpr uint32_t kFmt420f         = 0x34323066U; /* '420f' NV12 full-range */
-constexpr uint32_t kFmt420v         = 0x34323076U; /* '420v' NV12 video-range */
-constexpr uint32_t kFmtBgra         = 0x42475241U; /* 'BGRA' */
+/* Full 27-mode surface caps (50MP IMX800 = 8192x6144, 32MP OV32C = 6560x4928, 8K = 7680x4320). */
+constexpr uint32_t kMaxSurfaceW     = 8192U;
+constexpr uint32_t kMaxSurfaceH     = 6144U;
+constexpr uint64_t kMaxSurfaceBytes = (256ULL << 20);
+
+constexpr uint32_t kFmt420f         = 0x34323066U; /* '420f' linear NV12 full-range */
+constexpr uint32_t kFmt420v         = 0x34323076U; /* '420v' linear NV12 video-range */
+constexpr uint32_t kFmtBgra         = 0x42475241U; /* 'BGRA' linear 32bpp */
 
 inline bool isRaw10Format(uint32_t fmt)
 {
@@ -150,11 +150,30 @@ inline bool isRaw10Format(uint32_t fmt)
            fmt == 0x62676734U /* 'bgg4' */;
 }
 
+inline void flushRangeForGpuDpu(const void *va, uint64_t bytes)
+{
+    if (!va || bytes == 0ULL) return;
+    const uint8_t *p = static_cast<const uint8_t *>(va);
+    uint64_t rem = bytes;
+    while (rem > 0ULL) {
+        const uint32_t chunk = (rem > 0x7FFFFFFFULL) ? 0x7FFFFFFFU : static_cast<uint32_t>(rem);
+        flush_dcache64(reinterpret_cast<addr64_t>(p), chunk, 0);
+        p += chunk;
+        rem -= chunk;
+    }
+#if defined(__aarch64__) && !defined(QCOM_CAM_HOST_STUB)
+    __asm__ volatile("dsb sy" ::: "memory");
+#endif
+}
+
 struct PreMappedSurface {
-    bool      in_use;
-    uint32_t  surface_id;
-    task_t    owner_task;
-    OSObject *surface; /* +1 retained */
+    bool         in_use;
+    uint32_t     surface_id;
+    task_t       owner_task;
+    OSObject    *surface; /* +1 retained */
+    IOMemoryMap *map;     /* +1 retained cached kernel mapping (zero per-frame VM map!) */
+    uint8_t     *va;
+    IOByteCount  map_len;
 };
 
 struct QueuedBuffer {
@@ -165,8 +184,13 @@ struct QueuedBuffer {
     uint32_t                 pool_id;
     uint32_t                 flags;
     uint32_t                 channel;
-    bool                     is_premapped;
-    OSObject                *surface; /* +1 retained when !is_premapped; borrowed when premapped */
+    OSObject                *surface;  /* +1 retained for duration of queue entry */
+    IOMemoryMap             *map;      /* +1 retained when pre-mapped (nullptr => on-demand fallback) */
+    uint8_t                 *va;
+    IOByteCount              map_len;
+    uint64_t                 callback;
+    uint64_t                 refcon;
+    mach_port_t              wake_port;
     OSAsyncReference64       async_ref;
 };
 
@@ -195,6 +219,31 @@ inline uint32_t classifyClientProc(const char *name)
         return 3U;
     }
     return 0U;
+}
+
+uint32_t readDtBoolOrU32(IORegistryEntry *entry, const char *key, uint32_t def_val)
+{
+    if (!entry || !key) return def_val;
+    OSObject *obj = entry->getProperty(key);
+    if (!obj) return def_val;
+    if (OSData *d = OSDynamicCast(OSData, obj)) {
+        const unsigned len = d->getLength();
+        if (len >= 4U) {
+            uint32_t v = 0U;
+            memcpy(&v, d->getBytesNoCopy(), 4U);
+            return v ? 1U : 0U;
+        }
+        if (len >= 1U) {
+            uint8_t b = 0U;
+            memcpy(&b, d->getBytesNoCopy(), 1U);
+            return b ? 1U : 0U;
+        }
+    } else if (OSNumber *n = OSDynamicCast(OSNumber, obj)) {
+        return n->unsigned32BitValue() ? 1U : 0U;
+    } else if (OSBoolean *b = OSDynamicCast(OSBoolean, obj)) {
+        return b->getValue() ? 1U : 0U;
+    }
+    return def_val;
 }
 
 IOReturn readArgsStructIn(const IOExternalMethodArguments *args, void *dst, uint32_t max_bytes, uint32_t *out_bytes)
@@ -253,129 +302,78 @@ void setCStringDataProp(IORegistryEntry *entry, const char *key, const void *byt
     }
 }
 
-/* Fill a locked IOSurface with live camera pixels (NV12, BGRA, RAW10) or frame metadata. */
-bool fillSurfaceBuffer(OSObject *surface, uint32_t stream_idx, bool is_meta,
-                       uint32_t frame_seq, uint32_t *last_seq_io)
+/* ---- FuxiH16Ops bridge callbacks -> QcomCameraDarwin ---- */
+int opsChannelProbed(void *, uint32_t ch, uint32_t *out_chip_id)
 {
-    if (!surface) return false;
-    IOMemoryDescriptor *md = native_legacy_surface_descriptor(surface);
-    if (!md) return false;
-
-    const IOByteCount total_bytes = md->getLength();
-    if (total_bytes == 0U || total_bytes > (64ULL << 20)) return false;
-
-    IOMemoryMap *map = md->map(kIOMapAnywhere);
-    if (!map) return false;
-
-    uint8_t *va = reinterpret_cast<uint8_t *>(map->getVirtualAddress());
-    const IOByteCount map_len = map->getLength();
-    if (!va || map_len == 0U) {
-        map->release();
-        return false;
+    QcomCameraInfo info{};
+    qcom_camera_get_info(&info);
+    switch (ch) {
+    case FUXI_H16_CH_REAR_WIDE:
+        if (out_chip_id) *out_chip_id = info.rear_chip_id;
+        return info.rear_probed ? 1 : 0;
+    case FUXI_H16_CH_REAR_TELE:
+        if (out_chip_id) *out_chip_id = info.tele_chip_id;
+        return info.tele_probed ? 1 : 0;
+    case FUXI_H16_CH_FRONT:
+        if (out_chip_id) *out_chip_id = info.front_chip_id;
+        return info.front_probed ? 1 : 0;
+    case FUXI_H16_CH_REAR_ULTRAWIDE:
+        if (out_chip_id) *out_chip_id = info.ultra_chip_id;
+        return info.ultra_probed ? 1 : 0;
+    default:
+        if (out_chip_id) *out_chip_id = 0U;
+        return 0;
     }
-
-    bool filled = false;
-    if (is_meta) {
-        const size_t clear_n = map_len < 4096U ? static_cast<size_t>(map_len) : 4096U;
-        memset(va, 0, clear_n);
-        if (map_len >= 16U) {
-            const uint64_t pts = mach_continuous_time();
-            memcpy(va + 0U, &pts, sizeof(pts));
-            memcpy(va + 8U, &frame_seq, sizeof(frame_seq));
-        }
-        QcomCameraStreamTelemetry tel{};
-        if (qcom_camera_get_stream_telemetry(stream_idx, &tel) == 0 &&
-            map_len >= (16U + sizeof(tel))) {
-            memcpy(va + 16U, &tel, sizeof(tel));
-        }
-        filled = true;
-    } else {
-        const uint32_t w      = static_cast<uint32_t>(native_legacy_surface_width(surface));
-        const uint32_t h      = static_cast<uint32_t>(native_legacy_surface_height(surface));
-        const uint32_t stride = static_cast<uint32_t>(native_legacy_surface_stride(surface));
-        const uint32_t fmt    = native_legacy_surface_format(surface);
-        const uint32_t planes = native_legacy_surface_planes(surface);
-
-        if (w >= 64U && h >= 64U && w <= 4384U && h <= 3072U) {
-            if (fmt == kFmtBgra && planes <= 1U) {
-                const uint32_t bgra_stride = (stride != 0U) ? stride : (w * 4U);
-                if (bgra_stride >= w * 4U &&
-                    static_cast<uint64_t>(bgra_stride) * static_cast<uint64_t>(h) <= map_len) {
-                    filled = (qcom_camera_grab_bgra_strided(
-                                  stream_idx, va, bgra_stride, w, h, last_seq_io, 40U) >= 0);
-                }
-            } else if (fmt == kFmt420f || fmt == kFmt420v || planes == 2U) {
-                uint64_t p0_off = 0ULL;
-                uint64_t p0_str = 0ULL;
-                uint64_t p0_w   = 0ULL;
-                uint64_t p0_h   = 0ULL;
-                uint64_t p0_sz  = 0ULL;
-                uint64_t p1_off = 0ULL;
-                uint64_t p1_str = 0ULL;
-                uint64_t p1_h   = 0ULL;
-                uint64_t p1_sz  = 0ULL;
-
-                if (planes >= 2U) {
-                    p0_off = fuxi_surface_plane_offset(surface, 0U);
-                    p0_str = fuxi_surface_plane_stride(surface, 0U);
-                    p0_w   = fuxi_surface_plane_width(surface, 0U);
-                    p0_h   = fuxi_surface_plane_height(surface, 0U);
-                    p0_sz  = fuxi_surface_plane_size(surface, 0U);
-                    p1_off = fuxi_surface_plane_offset(surface, 1U);
-                    p1_str = fuxi_surface_plane_stride(surface, 1U);
-                    p1_h   = fuxi_surface_plane_height(surface, 1U);
-                    p1_sz  = fuxi_surface_plane_size(surface, 1U);
-                }
-
-                const uint32_t dst_w = (p0_w >= 64ULL && p0_w <= 4384ULL) ? static_cast<uint32_t>(p0_w) : w;
-                const uint32_t dst_h = (p0_h >= 64ULL && p0_h <= 3072ULL) ? static_cast<uint32_t>(p0_h) : h;
-                const uint32_t fallback_stride = (stride != 0U) ? stride : dst_w;
-                const uint32_t y_stride  = (p0_str >= dst_w && p0_str <= 0xFFFFFFFFULL)
-                                               ? static_cast<uint32_t>(p0_str)
-                                               : fallback_stride;
-                const uint32_t uv_stride = (p1_str >= dst_w && p1_str <= 0xFFFFFFFFULL)
-                                               ? static_cast<uint32_t>(p1_str)
-                                               : y_stride;
-                const uint64_t y_off  = (planes >= 2U && p0_str != 0ULL) ? p0_off : 0ULL;
-                const uint64_t uv_off = (planes >= 2U && p1_off != 0ULL)
-                                            ? p1_off
-                                            : (y_off + static_cast<uint64_t>(y_stride) * static_cast<uint64_t>(dst_h));
-                const uint64_t y_bytes  = static_cast<uint64_t>(y_stride) * static_cast<uint64_t>(dst_h);
-                const uint64_t uv_bytes = static_cast<uint64_t>(uv_stride) * static_cast<uint64_t>(dst_h / 2U);
-                const bool even_dims = ((dst_w & 1U) == 0U) && ((dst_h & 1U) == 0U);
-                const bool y_ok  = (y_stride >= dst_w) &&
-                                   (y_off <= map_len) && (y_bytes <= map_len - y_off) &&
-                                   (p0_sz == 0ULL || y_bytes <= p0_sz);
-                const bool uv_ok = (uv_stride >= dst_w) &&
-                                   (uv_off <= map_len) && (uv_bytes <= map_len - uv_off) &&
-                                   (p1_sz == 0ULL || uv_bytes <= p1_sz) &&
-                                   (p1_h == 0ULL || p1_h >= (dst_h / 2U));
-
-                if (even_dims && y_ok && uv_ok) {
-                    (void)qcom_camera_set_color_space(stream_idx, 1, (fmt == kFmt420f) ? 1 : 0);
-                    filled = (qcom_camera_grab_nv12_strided(
-                                  stream_idx,
-                                  va + y_off, y_stride,
-                                  va + uv_off, uv_stride,
-                                  dst_w, dst_h, last_seq_io, 40U) >= 0);
-                }
-            } else if (isRaw10Format(fmt)) {
-                const uint32_t min_raw_stride = ((w + 3U) / 4U) * 5U;
-                const uint32_t raw_stride = (stride != 0U) ? stride : min_raw_stride;
-                if (raw_stride >= min_raw_stride) {
-                    filled = (qcom_camera_copy_raw10(
-                                  stream_idx, va, raw_stride, h,
-                                  static_cast<size_t>(map_len)) == 0);
-                }
-            }
-        }
-    }
-
-    flush_dcache64(reinterpret_cast<addr64_t>(va),
-                   static_cast<unsigned>(map_len > 0xFFFFFFFFULL ? 0xFFFFFFFFU : map_len), 0);
-    map->release();
-    return filled;
 }
+
+int opsTeleHwProbed(void *)
+{
+    QcomCameraInfo info{};
+    qcom_camera_get_info(&info);
+    return info.tele_probed ? 1 : 0;
+}
+
+int opsGetEeprom(void *, QcomCamSensorId sid, QcomCamEepromCal *out) { return qcom_camera_get_eeprom(sid, out); }
+int opsGetLsc(void *, QcomCamSensorId sid, QcomCamLscTable *out)     { return qcom_camera_get_lsc(sid, out); }
+int opsStartStream(void *, uint32_t st, QcomCamModeId mode)          { return qcom_camera_start_stream(st, mode); }
+void opsStopStream(void *, uint32_t st)                              { qcom_camera_stop_stream(st); }
+int opsSetMode(void *, uint32_t st, QcomCamModeId mode)              { return qcom_camera_set_mode(st, mode); }
+int opsSetFocusAuto(void *, uint32_t st, int en)                     { return qcom_camera_set_focus_auto(st, en); }
+int opsSetFocusDac(void *, uint32_t st, uint16_t dac)                { return qcom_camera_set_focus_dac(st, dac); }
+int opsSetAfRoi(void *, uint32_t st, const QcomCamAfRoi *roi)        { return qcom_camera_set_af_roi(st, roi); }
+int opsUpdateFaceRoi(void *, uint32_t st, const QcomCamAfRoi *roi, int p) { return qcom_camera_update_face_roi(st, roi, p); }
+int opsTriggerAf(void *, uint32_t st)                                { return qcom_camera_trigger_af(st); }
+int opsSetAeAuto(void *, uint32_t st, int en)                        { return qcom_camera_set_ae_auto(st, en); }
+int opsSetAeLock(void *, uint32_t st, int lk)                        { return qcom_camera_set_ae_lock(st, lk); }
+int opsSetAeBias(void *, uint32_t st, int32_t bias)                  { return qcom_camera_set_ae_bias(st, bias); }
+int opsSetAeRoi(void *, uint32_t st, const QcomCamAeRoi *roi)        { return qcom_camera_set_ae_roi(st, roi); }
+int opsSetAeMetering(void *, uint32_t st, QcomCamAeMeterMode m)      { return qcom_camera_set_ae_metering(st, m); }
+int opsSetAeMaxGain(void *, uint32_t st, uint32_t cap)               { return qcom_camera_set_ae_max_gain(st, cap); }
+int opsSetManualAe(void *, uint32_t st, uint64_t ns, uint32_t g)     { return qcom_camera_set_manual_ae(st, ns, g); }
+int opsSetAwbLock(void *, uint32_t st, int lk)                       { return qcom_camera_set_awb_lock(st, lk); }
+int opsSetWbAuto(void *, uint32_t st, int en)                        { return qcom_camera_set_wb_auto(st, en); }
+int opsSetManualAwb(void *, uint32_t st, uint32_t r, uint32_t g, uint32_t b) { return qcom_camera_set_manual_awb(st, r, g, b); }
+int opsSetOisMode(void *, uint32_t st, QcomCamOisMode m)             { return qcom_camera_set_ois_mode(st, m); }
+int opsSetOisGyroRole(void *, uint32_t st, int master)               { return qcom_camera_set_ois_gyro_role(st, master); }
+int opsReadOisHall(void *, uint32_t st, uint64_t t, QcomCamOisHallBatch *o) { return qcom_camera_read_ois_hall(st, t, o); }
+int opsSetIspQuality(void *, uint32_t st, QcomCamIspQuality q)       { return qcom_camera_set_isp_quality(st, q); }
+int opsFlashAvail(void *)                                            { return qcom_camera_flash_available(); }
+int opsSetFlashMode(void *, uint32_t st, uint32_t m)                 { return qcom_camera_set_flash_mode(st, static_cast<QcomCamFlashMode>(m)); }
+int opsSetTorchCct(void *, uint32_t lvl, uint32_t warm)              { return qcom_camera_set_torch_cct(lvl, warm); }
+int opsGet3a(void *, uint32_t st, QcomCamera3ATelemetry *out)        { return qcom_camera_get_3a_telemetry(st, out); }
+int opsGetFocus(void *, uint32_t st, QcomCamAfState *out)            { return qcom_camera_get_focus_state(st, out); }
+int opsGetPdafActive(void *, uint32_t st, uint8_t *out_active)
+{
+    QcomCamPdafTelemetry pt{};
+    if (qcom_camera_get_pdaf_telemetry(st, &pt) == 0) {
+        if (out_active) *out_active = pt.pd_active ? 1U : 0U;
+        return 0;
+    }
+    if (out_active) *out_active = 0U;
+    return -1;
+}
+uint64_t opsNowAbs(void *)  { return mach_absolute_time(); }
+uint64_t opsNowCont(void *) { return mach_continuous_time(); }
 
 }  // namespace
 
@@ -384,48 +382,34 @@ class AppleH16CamIn : public IOService {
 
     friend class AppleH16CamInUserClient;
 
-    IOLock   *fLock = nullptr;
-    OSObject *fSurfaceRoot = nullptr;
-    uint32_t  fPlatformID = FUXI_H16_PLATFORM_V57;
-    uint32_t  fIspVersion = 0x12U;
-    uint32_t  fIspRevision = 0x18AU;
-    uint32_t  fBoardType = 1U;
-    uint32_t  fNumChannels = FUXI_H16_MAX_CHANNELS;
-    bool      fTeleEnabled = true;
+    /* Lock hierarchy: fCtrlLock (outer) -> fLock (inner leaf, queue/premap only). */
+    IOLock            *fCtrlLock = nullptr;
+    IOLock            *fLock = nullptr;
+    OSObject          *fSurfaceRoot = nullptr;
+    FuxiH16Controller *fCtrl = nullptr; /* Heap-allocated so sizeof(AppleH16CamIn) << 4 KiB */
 
-    bool      fFirmwareLoaded = true;
-    bool      fStrobeState = false;
-    bool      fLidarState = false;
-    bool      fPoweredOn = false;
-    uint32_t  fPowerRefCount = 0U;
-    uint32_t  fPowerUpCount = 0U;
-    uint64_t  fPowerOnTimeNs = 0ULL;
+    uint32_t           fTotalBufsSent = 0U;
+    uint32_t           fTotalBufsReturned = 0U;
+    uint32_t           fLogCmdCount = 0U;
+    uint32_t           fLogSelCount = 0U;
+    uint32_t           fLogBufCount = 0U;
 
-    uint32_t  fActiveSensorMask = 0U;
-    uint32_t  fStreamingMask = 0U;
-    uint32_t  fReservedMask = 0U;
-    uint32_t  fSelectedConfig[FUXI_H16_MAX_CHANNELS]{};
-    uint32_t  fSetfileSize[FUXI_H16_MAX_CHANNELS]{};
-    uint64_t  fStreamStartAbs[FUXI_H16_MAX_CHANNELS]{};
-    uint64_t  fStreamTotalAbs[FUXI_H16_MAX_CHANNELS]{};
-    uint32_t  fFaceExtrinsics[3]{};
+    PreMappedSurface  *fPreMapped = nullptr;
+    QueuedBuffer      *fQueue = nullptr;
+    uint32_t           fQueueHead = 0U;
+    uint32_t           fQueueTail = 0U;
+    uint32_t           fQueueCount = 0U;
 
-    uint32_t  fTotalBufsSent = 0U;
-    uint32_t  fTotalBufsReturned = 0U;
-    uint32_t  fLogCmdCount = 0U;
-    uint32_t  fLogSelCount = 0U;
-    uint32_t  fLogBufCount = 0U;
+    bool               fPumpStop = false;
+    bool               fPumpStarted = false;
+    uint32_t           fPumpSeq[QCOM_CAM_ACTIVE_STREAMS]{};
+    uint32_t           fPumpFrameCount = 0U;
 
-    PreMappedSurface *fPreMapped = nullptr;
-    QueuedBuffer     *fQueue = nullptr;
-    uint32_t         fQueueHead = 0U;
-    uint32_t         fQueueTail = 0U;
-    uint32_t         fQueueCount = 0U;
-
-    bool             fPumpStop = false;
-    bool             fPumpStarted = false;
-    uint32_t         fPumpSeq[QCOM_CAM_ACTIVE_STREAMS]{};
-    uint32_t         fPumpFrameCount = 0U;
+    static void opsNotifyStrobeProp(void *ctx, int enabled) {
+        if (auto *self = static_cast<AppleH16CamIn *>(ctx)) {
+            self->setProperty("StrobeState", enabled ? kOSBooleanTrue : kOSBooleanFalse);
+        }
+    }
 
     static void pumpThreadEntry(void *arg, wait_result_t) {
         thread_set_thread_name(current_thread(), "fuxi-h16-pump");
@@ -457,88 +441,62 @@ class AppleH16CamIn : public IOService {
         }
     }
 
-    bool channelProbed(uint32_t ch, uint32_t *out_chip_id) const {
-        QcomCameraInfo info{};
-        qcom_camera_get_info(&info);
-        switch (ch) {
-        case FUXI_H16_CH_REAR_WIDE:
-            if (out_chip_id) *out_chip_id = info.rear_chip_id;
-            return info.rear_probed != 0U;
-        case FUXI_H16_CH_REAR_TELE:
-            if (!fTeleEnabled) {
-                if (out_chip_id) *out_chip_id = 0U;
-                return false;
-            }
-            if (out_chip_id) *out_chip_id = info.tele_chip_id;
-            return info.tele_probed != 0U;
-        case FUXI_H16_CH_FRONT:
-            if (out_chip_id) *out_chip_id = info.front_chip_id;
-            return info.front_probed != 0U;
-        case FUXI_H16_CH_REAR_ULTRAWIDE:
-            if (out_chip_id) *out_chip_id = info.ultra_chip_id;
-            return info.ultra_probed != 0U;
-        default:
-            if (out_chip_id) *out_chip_id = 0U;
-            return false;
-        }
-    }
-
     void publishChannelProperties() {
-        QcomCameraInfo info{};
-        qcom_camera_get_info(&info);
-
-        struct ChPropMap {
-            uint32_t    ch;
-            const char *snum_key;
-            const char *mod_sn_key;
-            const char *act_key;
-        };
-        static const ChPropMap kMaps[4] = {
-            { FUXI_H16_CH_REAR_WIDE,      "BackCameraSNUM",          "BackCameraModuleSerialNumString",          "BackCameraModuleFocusActuatorID" },
-            { FUXI_H16_CH_REAR_TELE,      "BackTeleCameraSNUM",      "BackTeleCameraModuleSerialNumString",      "BackTeleCameraModuleFocusActuatorID" },
-            { FUXI_H16_CH_FRONT,          nullptr,                   "FrontCameraModuleSerialNumString",         "FrontCameraModuleFocusActuatorID" },
-            { FUXI_H16_CH_REAR_ULTRAWIDE, "BackSuperWideCameraSNUM", "BackSuperWideCameraModuleSerialNumString", "BackSuperWideCameraModuleFocusActuatorID" },
-        };
-
-        for (unsigned i = 0; i < 4U; ++i) {
+        for (uint32_t ch = 0U; ch < FUXI_H16_MAX_CHANNELS; ++ch) {
             uint32_t chip_id = 0U;
-            const bool ok = channelProbed(kMaps[i].ch, &chip_id);
-            if (!ok) continue;
+            if (ch == FUXI_H16_CH_REAR_TELE && !fCtrl->tele_enabled) continue;
+            if (!opsChannelProbed(nullptr, ch, &chip_id)) continue;
 
             QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
-            (void)fuxi_h16_channel_to_sensor(kMaps[i].ch, &sid, nullptr);
+            if (!fuxi_h16_channel_to_sensor(ch, &sid, nullptr)) continue;
             QcomCamEepromCal cal{};
             const bool has_cal = (qcom_camera_get_eeprom(sid, &cal) == 0);
 
             FuxiH16ChannelInfo ci{};
-            if (!fuxi_h16_fill_channel_info(kMaps[i].ch, 1U, chip_id, has_cal ? &cal : nullptr, &ci)) {
+            if (!fuxi_h16_fill_channel_info_plat(fCtrl->platform_id, ch, 1U, chip_id,
+                                                 has_cal ? &cal : nullptr, &ci)) {
                 continue;
             }
-            if (kMaps[i].snum_key) {
-                setProperty(kMaps[i].snum_key, ci.camera_snum);
+            const char *snum_key = nullptr;
+            const char *mod_key  = nullptr;
+            const char *act_key  = nullptr;
+            if (ch == FUXI_H16_CH_REAR_WIDE) {
+                snum_key = "BackCameraSNUM";
+                mod_key  = "BackCameraModuleSerialNumString";
+                act_key  = "BackCameraModuleFocusActuatorID";
+            } else if (ch == FUXI_H16_CH_REAR_TELE) {
+                snum_key = "BackTeleCameraSNUM";
+                mod_key  = "BackTeleCameraModuleSerialNumString";
+                act_key  = "BackTeleCameraModuleFocusActuatorID";
+            } else if (ch == FUXI_H16_CH_FRONT) {
+                mod_key  = "FrontCameraModuleSerialNumString";
+                act_key  = "FrontCameraModuleFocusActuatorID";
+            } else if (ch == FUXI_H16_CH_REAR_ULTRAWIDE) {
+                snum_key = "BackSuperWideCameraSNUM";
+                mod_key  = "BackSuperWideCameraModuleSerialNumString";
+                act_key  = "BackSuperWideCameraModuleFocusActuatorID";
             }
-            if (kMaps[i].mod_sn_key) {
-                setProperty(kMaps[i].mod_sn_key, ci.module_sn);
-            }
-            if (kMaps[i].act_key && ci.has_focus_actuator) {
-                setProperty(kMaps[i].act_key, ci.focus_actuator_id, 8);
+            if (snum_key) setProperty(snum_key, ci.camera_snum);
+            if (mod_key)  setProperty(mod_key, ci.module_sn);
+            if (act_key && ci.has_focus_actuator) {
+                setProperty(act_key, ci.focus_actuator_id, 8);
             }
         }
-        /* Match AppleH16CamIn behavior when FaceID IR sensor is absent. */
         setProperty("FrontIRStructuredLightProjectorSerialNumString", "XXXXXXXX");
     }
 
-    OSObject *findPreMappedLocked(uint32_t surface_id, task_t task) const {
+    PreMappedSurface *findPreMappedLocked(uint32_t surface_id, task_t task) {
         for (uint32_t i = 0U; i < kPreMapCap; ++i) {
             if (fPreMapped[i].in_use &&
                 fPreMapped[i].surface_id == surface_id &&
                 fPreMapped[i].owner_task == task) {
-                return fPreMapped[i].surface;
+                return &fPreMapped[i];
             }
         }
         return nullptr;
     }
 
+    /* SEL 81: Pre-map IOSurface + cache IOMemoryMap* once (ZERO per-frame VM map / TLB shootdown!). */
     IOReturn preMapSurface(uint32_t surface_id, task_t task) {
         if (surface_id == 0U || !task) return kIOReturnBadArgument;
         resolveSurfaceRoot();
@@ -554,6 +512,26 @@ class AppleH16CamIn : public IOService {
         OSObject *surf = native_legacy_surface_lookup(fSurfaceRoot, surface_id, task);
         if (!surf) return kIOReturnBadArgument;
 
+        IOMemoryMap *cached_map = nullptr;
+        uint8_t     *cached_va  = nullptr;
+        IOByteCount  cached_len = 0U;
+        if (IOMemoryDescriptor *md = native_legacy_surface_descriptor(surf)) {
+            const IOByteCount total_bytes = md->getLength();
+            if (total_bytes > 0U && total_bytes <= kMaxSurfaceBytes) {
+                cached_map = md->map(kIOMapAnywhere);
+                if (cached_map) {
+                    cached_va  = reinterpret_cast<uint8_t *>(cached_map->getVirtualAddress());
+                    cached_len = cached_map->getLength();
+                    if (!cached_va || cached_len == 0U) {
+                        cached_map->release();
+                        cached_map = nullptr;
+                        cached_va  = nullptr;
+                        cached_len = 0U;
+                    }
+                }
+            }
+        }
+
         IOLockLock(fLock);
         int free_slot = -1;
         for (uint32_t i = 0U; i < kPreMapCap; ++i) {
@@ -561,6 +539,7 @@ class AppleH16CamIn : public IOService {
                 fPreMapped[i].surface_id == surface_id &&
                 fPreMapped[i].owner_task == task) {
                 IOLockUnlock(fLock);
+                if (cached_map) cached_map->release();
                 surf->release();
                 return kIOReturnSuccess;
             }
@@ -570,73 +549,85 @@ class AppleH16CamIn : public IOService {
         }
         if (free_slot < 0) {
             IOLockUnlock(fLock);
+            if (cached_map) cached_map->release();
             surf->release();
             return kIOReturnNoResources;
         }
-        fPreMapped[free_slot].in_use = true;
+        fPreMapped[free_slot].in_use     = true;
         fPreMapped[free_slot].surface_id = surface_id;
         fPreMapped[free_slot].owner_task = task;
-        fPreMapped[free_slot].surface = surf;
+        fPreMapped[free_slot].surface    = surf;
+        fPreMapped[free_slot].map        = cached_map;
+        fPreMapped[free_slot].va         = cached_va;
+        fPreMapped[free_slot].map_len    = cached_len;
         __atomic_add_fetch(&native_h16_stats[10], 1, __ATOMIC_RELAXED);
         IOLockUnlock(fLock);
         return kIOReturnSuccess;
     }
 
+    /* SEL 82: Release cached IOMemoryMap* and OSObject*. */
     IOReturn releasePreMappedSurface(uint32_t surface_id, task_t task) {
-        OSObject *to_release = nullptr;
+        OSObject    *to_rel_surf = nullptr;
+        IOMemoryMap *to_rel_map  = nullptr;
         IOLockLock(fLock);
         for (uint32_t i = 0U; i < kPreMapCap; ++i) {
             if (fPreMapped[i].in_use &&
                 fPreMapped[i].surface_id == surface_id &&
                 fPreMapped[i].owner_task == task) {
-                to_release = fPreMapped[i].surface;
-                fPreMapped[i].in_use = false;
+                to_rel_surf = fPreMapped[i].surface;
+                to_rel_map  = fPreMapped[i].map;
+                fPreMapped[i].in_use     = false;
                 fPreMapped[i].surface_id = 0U;
                 fPreMapped[i].owner_task = nullptr;
-                fPreMapped[i].surface = nullptr;
+                fPreMapped[i].surface    = nullptr;
+                fPreMapped[i].map        = nullptr;
+                fPreMapped[i].va         = nullptr;
+                fPreMapped[i].map_len    = 0U;
                 break;
             }
         }
         IOLockUnlock(fLock);
-        if (to_release) {
-            to_release->release();
-        }
+        if (to_rel_map)  to_rel_map->release();
+        if (to_rel_surf) to_rel_surf->release();
         return kIOReturnSuccess;
     }
 
     void cleanupClientResources(AppleH16CamInUserClient *client, task_t task) {
         for (;;) {
-            OSObject *batch[16]{};
-            uint32_t batch_n = 0U;
+            OSObject    *surf_batch[16]{};
+            IOMemoryMap *map_batch[16]{};
+            uint32_t s_n = 0U;
+            uint32_t m_n = 0U;
 
             IOLockLock(fLock);
-            for (uint32_t i = 0U; i < kPreMapCap && batch_n < 16U; ++i) {
+            for (uint32_t i = 0U; i < kPreMapCap && s_n < 16U && m_n < 16U; ++i) {
                 if (fPreMapped[i].in_use && fPreMapped[i].owner_task == task) {
-                    if (fPreMapped[i].surface) {
-                        batch[batch_n++] = fPreMapped[i].surface;
-                    }
-                    fPreMapped[i].in_use = false;
+                    if (fPreMapped[i].map)     map_batch[m_n++]  = fPreMapped[i].map;
+                    if (fPreMapped[i].surface) surf_batch[s_n++] = fPreMapped[i].surface;
+                    fPreMapped[i].in_use     = false;
                     fPreMapped[i].surface_id = 0U;
                     fPreMapped[i].owner_task = nullptr;
-                    fPreMapped[i].surface = nullptr;
+                    fPreMapped[i].surface    = nullptr;
+                    fPreMapped[i].map        = nullptr;
+                    fPreMapped[i].va         = nullptr;
+                    fPreMapped[i].map_len    = 0U;
                 }
             }
-            for (uint32_t i = 0U; i < kPendingBufCap && batch_n < 16U; ++i) {
+            for (uint32_t i = 0U; i < kPendingBufCap && s_n < 16U && m_n < 16U; ++i) {
                 if (fQueue[i].valid && fQueue[i].owner == client) {
-                    if (!fQueue[i].is_premapped && fQueue[i].surface) {
-                        batch[batch_n++] = fQueue[i].surface;
-                    }
-                    fQueue[i].valid = false;
+                    if (fQueue[i].map)     map_batch[m_n++]  = fQueue[i].map;
+                    if (fQueue[i].surface) surf_batch[s_n++] = fQueue[i].surface;
+                    fQueue[i].valid   = false;
                     fQueue[i].surface = nullptr;
-                    fQueue[i].owner = nullptr;
+                    fQueue[i].map     = nullptr;
+                    fQueue[i].owner   = nullptr;
                 }
             }
             IOLockUnlock(fLock);
 
-            if (batch_n == 0U) break;
-            for (uint32_t i = 0U; i < batch_n; ++i) {
-                batch[i]->release();
-            }
+            if (s_n == 0U && m_n == 0U) break;
+            for (uint32_t i = 0U; i < m_n; ++i) map_batch[i]->release();
+            for (uint32_t i = 0U; i < s_n; ++i) surf_batch[i]->release();
         }
     }
 
@@ -649,9 +640,10 @@ class AppleH16CamIn : public IOService {
             for (uint32_t i = 0U; i < kPendingBufCap; ++i) {
                 if (fQueue[i].valid && (ch == 0xFFFFFFFFU || fQueue[i].channel == ch)) {
                     one = fQueue[i];
-                    fQueue[i].valid = false;
+                    fQueue[i].valid   = false;
                     fQueue[i].surface = nullptr;
-                    fQueue[i].owner = nullptr;
+                    fQueue[i].map     = nullptr;
+                    fQueue[i].owner   = nullptr;
                     found = true;
                     break;
                 }
@@ -661,40 +653,220 @@ class AppleH16CamIn : public IOService {
             if (!found) break;
             io_user_reference_t args[4] = { 0ULL, 0ULL, one.surface_id, 0ULL };
             (void)H16AsyncHelper::sendResult(one.async_ref, status, args, 3U);
-            if (!one.is_premapped && one.surface) {
-                one.surface->release();
-            }
+            if (one.map)     one.map->release();
+            if (one.surface) one.surface->release();
             __atomic_add_fetch(&fTotalBufsReturned, 1U, __ATOMIC_RELAXED);
             __atomic_add_fetch(&native_h16_stats[7], 1, __ATOMIC_RELAXED);
         }
     }
 
+    /* Zero-copy in-place IOSurface renderer (up to 8192x6144 linear 420f/420v/BGRA/RAW10 + 79-slot META). */
+    bool fillJobSurface(const QueuedBuffer &job, uint32_t stream_idx, uint32_t frame_seq,
+                        uint32_t *last_seq_io, uint16_t paired_w, uint16_t paired_h) {
+        if (!job.surface) return false;
+
+        IOMemoryMap *on_demand_map = nullptr;
+        uint8_t     *va            = job.va;
+        IOByteCount  map_len       = job.map_len;
+
+        /* Reuse cached SEL 81 kernel VA mapping directly; map on-demand only when uncached. */
+        if (!va || map_len == 0U) {
+            IOMemoryDescriptor *md = native_legacy_surface_descriptor(job.surface);
+            if (!md) return false;
+            const IOByteCount total_bytes = md->getLength();
+            if (total_bytes == 0U || total_bytes > kMaxSurfaceBytes) return false;
+            on_demand_map = md->map(kIOMapAnywhere);
+            if (!on_demand_map) return false;
+            va      = reinterpret_cast<uint8_t *>(on_demand_map->getVirtualAddress());
+            map_len = on_demand_map->getLength();
+            if (!va || map_len == 0U) {
+                on_demand_map->release();
+                return false;
+            }
+        }
+
+        const uint32_t ptype  = FUXI_H16_POOL_TYPE(job.pool_id);
+        const bool is_meta    = (ptype == FUXI_H16_POOL_TYPE_META ||
+                                 ptype == FUXI_H16_POOL_TYPE_STILL_META);
+        bool filled = false;
+
+        if (is_meta) {
+            const uint8_t is_still = (ptype == FUXI_H16_POOL_TYPE_STILL_META) ? 1U : 0U;
+            IOLockLock(fCtrlLock);
+            const size_t wrote = fuxi_h16_ctrl_fill_meta(
+                fCtrl, job.channel, frame_seq, is_still, paired_w, paired_h, va, static_cast<size_t>(map_len));
+            IOLockUnlock(fCtrlLock);
+            if (wrote > 0U) {
+                flushRangeForGpuDpu(va, static_cast<uint64_t>(wrote));
+                filled = true;
+            }
+        } else {
+            const uint32_t w      = static_cast<uint32_t>(native_legacy_surface_width(job.surface));
+            const uint32_t h      = static_cast<uint32_t>(native_legacy_surface_height(job.surface));
+            const uint32_t stride = static_cast<uint32_t>(native_legacy_surface_stride(job.surface));
+            const uint32_t fmt    = native_legacy_surface_format(job.surface);
+            const uint32_t planes = native_legacy_surface_planes(job.surface);
+
+            int use_flash = 0;
+            uint32_t warm_permille = 500U;
+            IOLockLock(fCtrlLock);
+            const int wants_still = fuxi_h16_ctrl_ch_wants_still(
+                fCtrl, job.channel, ptype, &use_flash, &warm_permille);
+            IOLockUnlock(fCtrlLock);
+
+            uint32_t flash_fired = 0U, strobe_ma = 0U, strobe_cct = 0U;
+
+            if (w >= 64U && h >= 64U && w <= kMaxSurfaceW && h <= kMaxSurfaceH) {
+                if (fmt == kFmtBgra && planes <= 1U) {
+                    const uint32_t bgra_stride = (stride != 0U) ? stride : (w * 4U);
+                    const uint64_t bgra_bytes  = static_cast<uint64_t>(bgra_stride) * static_cast<uint64_t>(h);
+                    if (bgra_stride >= w * 4U && bgra_bytes <= map_len) {
+                        if (wants_still) {
+                            filled = (qcom_camera_capture_still_bgra_strided(
+                                          stream_idx, va, bgra_stride, w, h,
+                                          use_flash, warm_permille, 120U,
+                                          &flash_fired, &strobe_ma, &strobe_cct) >= 0);
+                        } else {
+                            filled = (qcom_camera_grab_bgra_strided(
+                                          stream_idx, va, bgra_stride, w, h, last_seq_io, 40U) >= 0);
+                        }
+                        if (filled) {
+                            flushRangeForGpuDpu(va, bgra_bytes);
+                        }
+                    }
+                } else if (fmt == kFmt420f || fmt == kFmt420v || planes == 2U) {
+                    uint64_t p0_off = 0ULL, p0_str = 0ULL, p0_w = 0ULL, p0_h = 0ULL, p0_sz = 0ULL;
+                    uint64_t p1_off = 0ULL, p1_str = 0ULL, p1_h = 0ULL, p1_sz = 0ULL;
+
+                    if (planes >= 2U) {
+                        p0_off = fuxi_surface_plane_offset(job.surface, 0U);
+                        p0_str = fuxi_surface_plane_stride(job.surface, 0U);
+                        p0_w   = fuxi_surface_plane_width(job.surface, 0U);
+                        p0_h   = fuxi_surface_plane_height(job.surface, 0U);
+                        p0_sz  = fuxi_surface_plane_size(job.surface, 0U);
+                        p1_off = fuxi_surface_plane_offset(job.surface, 1U);
+                        p1_str = fuxi_surface_plane_stride(job.surface, 1U);
+                        p1_h   = fuxi_surface_plane_height(job.surface, 1U);
+                        p1_sz  = fuxi_surface_plane_size(job.surface, 1U);
+                    }
+
+                    const uint32_t dst_w = (p0_w >= 64ULL && p0_w <= kMaxSurfaceW) ? static_cast<uint32_t>(p0_w) : w;
+                    const uint32_t dst_h = (p0_h >= 64ULL && p0_h <= kMaxSurfaceH) ? static_cast<uint32_t>(p0_h) : h;
+                    const uint32_t fb_str    = (stride != 0U) ? stride : dst_w;
+                    const uint32_t y_stride  = (p0_str >= dst_w && p0_str <= 0xFFFFFFFFULL)
+                                                   ? static_cast<uint32_t>(p0_str) : fb_str;
+                    const uint32_t uv_stride = (p1_str >= dst_w && p1_str <= 0xFFFFFFFFULL)
+                                                   ? static_cast<uint32_t>(p1_str) : y_stride;
+                    const uint64_t y_off     = (planes >= 2U && p0_str != 0ULL) ? p0_off : 0ULL;
+                    const uint64_t uv_off    = (planes >= 2U && p1_off != 0ULL)
+                                                   ? p1_off
+                                                   : (y_off + static_cast<uint64_t>(y_stride) * static_cast<uint64_t>(dst_h));
+                    const uint64_t y_bytes   = static_cast<uint64_t>(y_stride) * static_cast<uint64_t>(dst_h);
+                    const uint64_t uv_bytes  = static_cast<uint64_t>(uv_stride) * static_cast<uint64_t>(dst_h / 2U);
+                    const bool even_dims = ((dst_w & 1U) == 0U) && ((dst_h & 1U) == 0U);
+                    const bool y_ok  = (y_stride >= dst_w) &&
+                                       (y_off <= map_len) && (y_bytes <= map_len - y_off) &&
+                                       (p0_sz == 0ULL || y_bytes <= p0_sz);
+                    const bool uv_ok = (uv_stride >= dst_w) &&
+                                       (uv_off <= map_len) && (uv_bytes <= map_len - uv_off) &&
+                                       (p1_sz == 0ULL || uv_bytes <= p1_sz) &&
+                                       (p1_h == 0ULL || p1_h >= (dst_h / 2U));
+
+                    if (even_dims && y_ok && uv_ok) {
+                        (void)qcom_camera_set_color_space(stream_idx, 1, (fmt == kFmt420f) ? 1 : 0);
+                        if (wants_still) {
+                            filled = (qcom_camera_capture_still_nv12_strided(
+                                          stream_idx,
+                                          va + y_off, y_stride,
+                                          va + uv_off, uv_stride,
+                                          dst_w, dst_h,
+                                          use_flash, warm_permille, 120U,
+                                          &flash_fired, &strobe_ma, &strobe_cct) >= 0);
+                        } else {
+                            filled = (qcom_camera_grab_nv12_strided(
+                                          stream_idx,
+                                          va + y_off, y_stride,
+                                          va + uv_off, uv_stride,
+                                          dst_w, dst_h, last_seq_io, 40U) >= 0);
+                        }
+                        if (filled) {
+                            /* Exact Y + UV plane cache flush + dsb sy for NativeMetal & DPU 9.0. */
+                            flushRangeForGpuDpu(va + y_off, y_bytes);
+                            flushRangeForGpuDpu(va + uv_off, uv_bytes);
+                        }
+                    }
+                } else if (isRaw10Format(fmt)) {
+                    const uint32_t min_raw_stride = ((w + 3U) / 4U) * 5U;
+                    const uint32_t raw_stride = (stride != 0U) ? stride : min_raw_stride;
+                    const uint64_t raw_bytes  = static_cast<uint64_t>(raw_stride) * static_cast<uint64_t>(h);
+                    if (raw_stride >= min_raw_stride && raw_bytes <= map_len) {
+                        filled = (qcom_camera_copy_raw10(
+                                      stream_idx, va, raw_stride, h,
+                                      static_cast<size_t>(map_len)) == 0);
+                        if (filled) {
+                            flushRangeForGpuDpu(va, raw_bytes);
+                        }
+                    }
+                }
+            }
+
+            if (wants_still && filled) {
+                IOLockLock(fCtrlLock);
+                fuxi_h16_ctrl_record_still_result(fCtrl, job.channel, flash_fired, strobe_ma, strobe_cct);
+                IOLockUnlock(fCtrlLock);
+            }
+        }
+
+        if (on_demand_map) {
+            on_demand_map->release();
+        }
+        return filled;
+    }
+
+    static bool isMetaPool(uint32_t pool_id) {
+        const uint32_t pt = FUXI_H16_POOL_TYPE(pool_id);
+        return (pt == FUXI_H16_POOL_TYPE_META || pt == FUXI_H16_POOL_TYPE_STILL_META);
+    }
+
     void pumpLoop() {
         while (!__atomic_load_n(&fPumpStop, __ATOMIC_ACQUIRE)) {
-            QueuedBuffer job{};
-            bool have_job = false;
-            uint32_t stream_mask = 0U;
+            QueuedBuffer job0{};
+            QueuedBuffer job1{};
+            bool have_job0 = false;
+            bool have_job1 = false;
 
             IOLockLock(fLock);
-            stream_mask = fStreamingMask;
             while (fQueueCount > 0U) {
                 QueuedBuffer &slot = fQueue[fQueueHead];
                 fQueueHead = (fQueueHead + 1U) % kPendingBufCap;
                 fQueueCount--;
-                if (!slot.valid) {
-                    continue;
-                }
-                job = slot;
-                slot.valid = false;
+                if (!slot.valid) continue;
+                job0 = slot;
+                slot.valid   = false;
                 slot.surface = nullptr;
-                slot.owner = nullptr;
-                if (job.is_premapped && job.surface) {
-                    job.surface->retain();
+                slot.map     = nullptr;
+                slot.owner   = nullptr;
+                have_job0 = true;
+
+                /* Pair pixel + META/STILL_META on same channel when adjacent in queue. */
+                if (fQueueCount > 0U) {
+                    QueuedBuffer &next = fQueue[fQueueHead];
+                    if (next.valid && next.channel == job0.channel &&
+                        next.owner == job0.owner &&
+                        isMetaPool(next.pool_id) != isMetaPool(job0.pool_id)) {
+                        job1 = next;
+                        next.valid   = false;
+                        next.surface = nullptr;
+                        next.map     = nullptr;
+                        next.owner   = nullptr;
+                        fQueueHead = (fQueueHead + 1U) % kPendingBufCap;
+                        fQueueCount--;
+                        have_job1 = true;
+                    }
                 }
-                have_job = true;
                 break;
             }
-            if (!have_job) {
+            if (!have_job0) {
                 assert_wait_timeout(static_cast<event_t>(&fQueueCount), THREAD_UNINT, 50U, 1000000U);
                 IOLockUnlock(fLock);
                 thread_block(THREAD_CONTINUE_NULL);
@@ -702,74 +874,184 @@ class AppleH16CamIn : public IOService {
             }
             IOLockUnlock(fLock);
 
-            QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
-            uint32_t stream_idx = 0U;
-            if (!fuxi_h16_channel_to_sensor(job.channel, &sid, &stream_idx)) {
-                stream_idx = (stream_mask & (1U << FUXI_H16_CH_FRONT)) ? 1U : 0U;
-            }
-            const uint32_t ptype = FUXI_H16_POOL_TYPE(job.pool_id);
-            const bool is_meta = (ptype == FUXI_H16_POOL_TYPE_META || ptype == FUXI_H16_POOL_TYPE_STILL_META);
-
-            if (job.surface) {
-                const uint32_t seq = ++fPumpFrameCount;
-                (void)fillSurfaceBuffer(job.surface, stream_idx, is_meta, seq, &fPumpSeq[stream_idx]);
-                job.surface->release();
+            /* Resolve active backing stream (follows ch0 seamless 3.2x S5K3K1 Telephoto switch!). */
+            IOLockLock(fCtrlLock);
+            uint32_t stream_idx = fuxi_h16_ctrl_active_stream(fCtrl, job0.channel);
+            IOLockUnlock(fCtrlLock);
+            if (stream_idx >= QCOM_CAM_ACTIVE_STREAMS) {
+                stream_idx = 0U;
             }
 
-            io_user_reference_t async_args[4] = { 0ULL, 0ULL, job.surface_id, 0ULL };
-            (void)H16AsyncHelper::sendResult(job.async_ref, kIOReturnSuccess, async_args, 3U);
-            __atomic_add_fetch(&fTotalBufsReturned, 1U, __ATOMIC_RELAXED);
-            __atomic_add_fetch(&native_h16_stats[7], 1, __ATOMIC_RELAXED);
+            const uint32_t seq = ++fPumpFrameCount;
+            uint16_t px_w = 0U, px_h = 0U;
+            if (!isMetaPool(job0.pool_id) && job0.surface) {
+                px_w = static_cast<uint16_t>(native_legacy_surface_width(job0.surface));
+                px_h = static_cast<uint16_t>(native_legacy_surface_height(job0.surface));
+            } else if (have_job1 && !isMetaPool(job1.pool_id) && job1.surface) {
+                px_w = static_cast<uint16_t>(native_legacy_surface_width(job1.surface));
+                px_h = static_cast<uint16_t>(native_legacy_surface_height(job1.surface));
+            }
+
+            /* Always render pixel buffer BEFORE paired META so META carries fresh 3A/flash telemetry. */
+            if (have_job1 && isMetaPool(job0.pool_id) && !isMetaPool(job1.pool_id)) {
+                (void)fillJobSurface(job1, stream_idx, seq, &fPumpSeq[stream_idx], px_w, px_h);
+                (void)fillJobSurface(job0, stream_idx, seq, &fPumpSeq[stream_idx], px_w, px_h);
+            } else {
+                (void)fillJobSurface(job0, stream_idx, seq, &fPumpSeq[stream_idx], px_w, px_h);
+                if (have_job1) {
+                    (void)fillJobSurface(job1, stream_idx, seq, &fPumpSeq[stream_idx], px_w, px_h);
+                }
+            }
+
+            if (job0.map)     job0.map->release();
+            if (job0.surface) job0.surface->release();
+            if (have_job1) {
+                if (job1.map)     job1.map->release();
+                if (job1.surface) job1.surface->release();
+            }
+
+            if (have_job1 &&
+                job0.wake_port == job1.wake_port &&
+                job0.callback  == job1.callback &&
+                job0.refcon    == job1.refcon) {
+                /* Authentic V57AP batched completion: {0, 0, surfID0, surfID1}, count = 4 */
+                io_user_reference_t async_args[4] = { 0ULL, 0ULL, job0.surface_id, job1.surface_id };
+                (void)H16AsyncHelper::sendResult(job0.async_ref, kIOReturnSuccess, async_args, 4U);
+                __atomic_add_fetch(&fTotalBufsReturned, 2U, __ATOMIC_RELAXED);
+                __atomic_add_fetch(&native_h16_stats[7], 2, __ATOMIC_RELAXED);
+            } else {
+                io_user_reference_t async_args0[4] = { 0ULL, 0ULL, job0.surface_id, 0ULL };
+                (void)H16AsyncHelper::sendResult(job0.async_ref, kIOReturnSuccess, async_args0, 3U);
+                __atomic_add_fetch(&fTotalBufsReturned, 1U, __ATOMIC_RELAXED);
+                __atomic_add_fetch(&native_h16_stats[7], 1, __ATOMIC_RELAXED);
+                if (have_job1) {
+                    io_user_reference_t async_args1[4] = { 0ULL, 0ULL, job1.surface_id, 0ULL };
+                    (void)H16AsyncHelper::sendResult(job1.async_ref, kIOReturnSuccess, async_args1, 3U);
+                    __atomic_add_fetch(&fTotalBufsReturned, 1U, __ATOMIC_RELAXED);
+                    __atomic_add_fetch(&native_h16_stats[7], 1, __ATOMIC_RELAXED);
+                }
+            }
         }
     }
 
 public:
     void free() override {
         if (fPreMapped) {
+            for (uint32_t i = 0U; i < kPreMapCap; ++i) {
+                if (fPreMapped[i].in_use) {
+                    if (fPreMapped[i].map)     fPreMapped[i].map->release();
+                    if (fPreMapped[i].surface) fPreMapped[i].surface->release();
+                }
+            }
             IOFree(fPreMapped, kPreMapCap * sizeof(PreMappedSurface));
             fPreMapped = nullptr;
         }
         if (fQueue) {
+            for (uint32_t i = 0U; i < kPendingBufCap; ++i) {
+                if (fQueue[i].valid) {
+                    if (fQueue[i].map)     fQueue[i].map->release();
+                    if (fQueue[i].surface) fQueue[i].surface->release();
+                }
+            }
             IOFree(fQueue, kPendingBufCap * sizeof(QueuedBuffer));
             fQueue = nullptr;
+        }
+        if (fCtrl) {
+            IOFree(fCtrl, sizeof(FuxiH16Controller));
+            fCtrl = nullptr;
         }
         OSSafeReleaseNULL(fSurfaceRoot);
         if (fLock) {
             IOLockFree(fLock);
             fLock = nullptr;
         }
+        if (fCtrlLock) {
+            IOLockFree(fCtrlLock);
+            fCtrlLock = nullptr;
+        }
         IOService::free();
     }
 
     bool startH16Service(IORegistryEntry *ispNub) {
-        fLock = IOLockAlloc();
+        fCtrlLock  = IOLockAlloc();
+        fLock      = IOLockAlloc();
         fPreMapped = static_cast<PreMappedSurface *>(IOMalloc(kPreMapCap * sizeof(PreMappedSurface)));
-        fQueue = static_cast<QueuedBuffer *>(IOMalloc(kPendingBufCap * sizeof(QueuedBuffer)));
-        if (!fLock || !fPreMapped || !fQueue) {
+        fQueue     = static_cast<QueuedBuffer *>(IOMalloc(kPendingBufCap * sizeof(QueuedBuffer)));
+        fCtrl      = static_cast<FuxiH16Controller *>(IOMalloc(sizeof(FuxiH16Controller)));
+        if (!fCtrlLock || !fLock || !fPreMapped || !fQueue || !fCtrl) {
             native_h16_stats[0] = -2;
             return false;
         }
         memset(fPreMapped, 0, kPreMapCap * sizeof(PreMappedSurface));
         memset(fQueue, 0, kPendingBufCap * sizeof(QueuedBuffer));
 
+        uint32_t plat_id = FUXI_H16_PLATFORM_V57;
         unsigned plat_arg = FUXI_H16_PLATFORM_V57;
         if (PE_parse_boot_argn("h16-plat", &plat_arg, sizeof(plat_arg)) ||
             PE_parse_boot_argn("camPlatform", &plat_arg, sizeof(plat_arg))) {
-            fPlatformID = plat_arg;
+            plat_id = plat_arg;
         } else if (ispNub) {
             if (OSData *d = OSDynamicCast(OSData, ispNub->getProperty("sensor-type"))) {
                 if (d->getLength() >= sizeof(uint32_t)) {
-                    memcpy(&fPlatformID, d->getBytesNoCopy(), sizeof(uint32_t));
+                    memcpy(&plat_id, d->getBytesNoCopy(), sizeof(uint32_t));
                 }
             }
         }
-        fuxi_h16_platform_isp_ver_rev(fPlatformID, &fIspVersion, &fIspRevision);
 
-        unsigned tele_arg = 1U;
+        int tele_override = -1; /* Default: 0 on plat=0x63 V57AP, 1 on 0x61/0x62/0x45/0x42 */
+        unsigned tele_arg = 0U;
         if (PE_parse_boot_argn("h16-tele", &tele_arg, sizeof(tele_arg))) {
-            fTeleEnabled = (tele_arg != 0U);
+            tele_override = (tele_arg != 0U) ? 1 : 0;
         }
-        native_h16_stats[1] = static_cast<int32_t>(fPlatformID);
+
+        FuxiH16Ops ops{};
+        ops.ctx                = this;
+        ops.channel_probed     = opsChannelProbed;
+        ops.tele_hw_probed     = opsTeleHwProbed;
+        ops.get_eeprom         = opsGetEeprom;
+        ops.get_lsc            = opsGetLsc;
+        ops.start_stream       = opsStartStream;
+        ops.stop_stream        = opsStopStream;
+        ops.set_mode           = opsSetMode;
+        ops.set_focus_auto     = opsSetFocusAuto;
+        ops.set_focus_dac      = opsSetFocusDac;
+        ops.set_af_roi         = opsSetAfRoi;
+        ops.update_face_roi    = opsUpdateFaceRoi;
+        ops.trigger_af         = opsTriggerAf;
+        ops.set_ae_auto        = opsSetAeAuto;
+        ops.set_ae_lock        = opsSetAeLock;
+        ops.set_ae_bias        = opsSetAeBias;
+        ops.set_ae_roi         = opsSetAeRoi;
+        ops.set_ae_metering    = opsSetAeMetering;
+        ops.set_ae_max_gain    = opsSetAeMaxGain;
+        ops.set_manual_ae      = opsSetManualAe;
+        ops.set_awb_lock       = opsSetAwbLock;
+        ops.set_wb_auto        = opsSetWbAuto;
+        ops.set_manual_awb     = opsSetManualAwb;
+        ops.set_ois_mode       = opsSetOisMode;
+        ops.set_ois_gyro_role  = opsSetOisGyroRole;
+        ops.read_ois_hall      = opsReadOisHall;
+        ops.set_isp_quality    = opsSetIspQuality;
+        ops.flash_available    = opsFlashAvail;
+        ops.set_flash_mode     = opsSetFlashMode;
+        ops.set_torch_cct      = opsSetTorchCct;
+        ops.notify_strobe_prop = opsNotifyStrobeProp;
+        ops.get_3a_telemetry   = opsGet3a;
+        ops.get_focus_state    = opsGetFocus;
+        ops.get_pdaf_telemetry = opsGetPdafActive;
+        ops.now_abs_ns         = opsNowAbs;
+        ops.now_cont_ns        = opsNowCont;
+
+        fuxi_h16_ctrl_init(fCtrl, plat_id, tele_override, &ops);
+
+        /* SEL 15 +0x14 DT "pre-loaded" and SEL 83 DT "/product/camera/front-auto-focus". */
+        fCtrl->preloaded_dt = static_cast<uint8_t>(readDtBoolOrU32(ispNub, "pre-loaded", 0U));
+        if (IORegistryEntry *prodCam = IORegistryEntry::fromPath("/product/camera", gIODTPlane)) {
+            fCtrl->front_af_dt = static_cast<uint8_t>(readDtBoolOrU32(prodCam, "front-auto-focus", 0U));
+            prodCam->release();
+        }
+
+        native_h16_stats[1] = static_cast<int32_t>(fCtrl->platform_id);
 
         setName("AppleH16CamIn");
         setProperty(kIOUserClientClassKey, "AppleH16CamInUserClient");
@@ -798,182 +1080,93 @@ public:
         __atomic_store_n(&gH16Service, this, __ATOMIC_RELEASE);
         native_h16_stats[0] = 1;
         registerService();
-        IOLog("[fuxi-h16] AppleH16CamIn registered plat=%#x ver=%#x rev=%#x ch=%u tele=%u surfRoot=%d\n",
-              fPlatformID, fIspVersion, fIspRevision, fNumChannels,
-              fTeleEnabled ? 1U : 0U, native_h16_stats[15]);
+        IOLog("[fuxi-h16] AppleH16CamIn registered plat=%#x ver=%#x rev=%#x ch=%u tele=%u frontAF=%u surfRoot=%d\n",
+              fCtrl->platform_id, fCtrl->isp_version, fCtrl->isp_revision, fCtrl->num_channels,
+              static_cast<unsigned>(fCtrl->tele_enabled), static_cast<unsigned>(fCtrl->front_af_dt),
+              native_h16_stats[15]);
         return true;
     }
 
+    uint32_t copyDiagSnapshot(FuxiH16DiagEntry *out, uint32_t max_entries) {
+        if (!fCtrl || !out || max_entries == 0U) return 0U;
+        IOLockLock(fCtrlLock);
+        const uint32_t n = fuxi_h16_diag_snapshot(&fCtrl->diag, out, max_entries);
+        IOLockUnlock(fCtrlLock);
+        return n;
+    }
+
     IOReturn handlePowerOn(uint32_t *out_epoch) {
-        IOLockLock(fLock);
-        if (fPowerRefCount == 0U) {
-            fPoweredOn = true;
-            fPowerUpCount++;
-            fPowerOnTimeNs = mach_absolute_time();
-        }
-        fPowerRefCount++;
-        const uint32_t epoch = fPowerUpCount;
+        IOLockLock(fCtrlLock);
+        uint32_t epoch = 0U;
+        const int32_t rc = fuxi_h16_ctrl_power_on(fCtrl, &epoch);
         native_h16_stats[3] = static_cast<int32_t>(epoch);
-        IOLockUnlock(fLock);
+        IOLockUnlock(fCtrlLock);
         if (out_epoch) *out_epoch = epoch;
-        return kIOReturnSuccess;
+        return static_cast<IOReturn>(rc);
     }
 
     IOReturn handlePowerOff() {
-        bool stop_all = false;
-        bool clear_strobe_prop = false;
-        IOLockLock(fLock);
-        if (fPowerRefCount > 0U) {
-            fPowerRefCount--;
-            if (fPowerRefCount == 0U) {
-                fPoweredOn = false;
-                stop_all = true;
-                if (fStrobeState) {
-                    fStrobeState = false;
-                    clear_strobe_prop = true;
-                }
-            }
+        IOLockLock(fCtrlLock);
+        const uint32_t prev_mask = fCtrl->streaming_mask;
+        const int32_t rc = fuxi_h16_ctrl_power_off(fCtrl);
+        native_h16_stats[14] = static_cast<int32_t>(fCtrl->streaming_mask);
+        const bool went_off = (fCtrl->powered_on == 0U);
+        IOLockUnlock(fCtrlLock);
+        if (went_off && prev_mask != 0U) {
+            flushChannelBuffers(0xFFFFFFFFU, kIOReturnAborted);
         }
-        IOLockUnlock(fLock);
-        if (stop_all) {
-            (void)handleStopCamera(0x3FU);
-            if (clear_strobe_prop) {
-                setProperty("StrobeState", kOSBooleanFalse);
-            }
-            if (&qcom_pmic_flash_off != nullptr) {
-                (void)qcom_pmic_flash_off();
-            }
-        }
-        return kIOReturnSuccess;
+        return static_cast<IOReturn>(rc);
     }
 
     IOReturn handleStartCamera(uint32_t ch_mask) {
-        if (ch_mask == 0U || (ch_mask & ~0x3FU) != 0U || (ch_mask & (ch_mask - 1U)) != 0U) {
-            return kIOReturnBadArgument;
-        }
         __atomic_add_fetch(&native_h16_stats[8], 1, __ATOMIC_RELAXED);
-
-        uint32_t ch = 0U;
-        while (ch < FUXI_H16_MAX_CHANNELS && (ch_mask & (1U << ch)) == 0U) {
-            ++ch;
+        IOLockLock(fCtrlLock);
+        const int32_t rc = fuxi_h16_ctrl_start_camera(fCtrl, ch_mask);
+        native_h16_stats[14] = static_cast<int32_t>(fCtrl->streaming_mask);
+        IOLockUnlock(fCtrlLock);
+        if (rc == FUXI_H16_RC_SUCCESS) {
+            IOLockLock(fLock);
+            wakePumpLocked();
+            IOLockUnlock(fLock);
         }
-        if (ch >= fNumChannels) return kIOReturnNoResources;
-
-        QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
-        uint32_t stream_idx = 0U;
-        if (!fuxi_h16_channel_to_sensor(ch, &sid, &stream_idx) || !channelProbed(ch, nullptr)) {
-            return kIOReturnUnsupported;
-        }
-
-        uint32_t prev_rear_mask = 0U;
-        uint32_t cfg_idx = 0U;
-        bool already_streaming = false;
-        const uint64_t now = mach_absolute_time();
-
-        IOLockLock(fLock);
-        cfg_idx = fSelectedConfig[ch];
-        if (cfg_idx >= static_cast<uint32_t>(QCOM_CAM_MODE_COUNT)) {
-            cfg_idx = 0U;
-        }
-        already_streaming = ((fStreamingMask & (1U << ch)) != 0U);
-        if (stream_idx == 0U) {
-            for (uint32_t other = 0U; other < FUXI_H16_MAX_CHANNELS; ++other) {
-                if (other == ch || (fStreamingMask & (1U << other)) == 0U) continue;
-                uint32_t other_stream = 0U;
-                if (fuxi_h16_channel_to_sensor(other, nullptr, &other_stream) && other_stream == 0U) {
-                    prev_rear_mask |= (1U << other);
-                    fStreamingMask &= ~(1U << other);
-                    if (now >= fStreamStartAbs[other]) {
-                        fStreamTotalAbs[other] += (now - fStreamStartAbs[other]);
-                    }
-                }
-            }
-            if (prev_rear_mask != 0U) {
-                native_h16_stats[14] = static_cast<int32_t>(fStreamingMask);
-            }
-        }
-        IOLockUnlock(fLock);
-
-        if (prev_rear_mask != 0U) {
-            qcom_camera_stop(0U);
-            for (uint32_t other = 0U; other < FUXI_H16_MAX_CHANNELS; ++other) {
-                if ((prev_rear_mask & (1U << other)) != 0U) {
-                    flushChannelBuffers(other, kIOReturnAborted);
-                    IOLog("[fuxi-h16] StartCamera preempted rear ch=%u before ch=%u\n", other, ch);
-                }
-            }
-        }
-
-        if (!already_streaming) {
-            if (stream_idx == 0U) {
-                (void)qcom_camera_select_rear(sid);
-            }
-            (void)qcom_camera_set_mode(stream_idx, static_cast<QcomCamModeId>(cfg_idx));
-            const int rc = qcom_camera_start(stream_idx);
-            IOLog("[fuxi-h16] StartCamera ch=%u sid=%u cfg=%u stream=%u rc=%d\n",
-                  ch, static_cast<unsigned>(sid), cfg_idx, stream_idx, rc);
-            if (rc != 0) {
-                return kIOReturnIOError;
-            }
-        }
-
-        IOLockLock(fLock);
-        if ((fStreamingMask & (1U << ch)) == 0U) {
-            fStreamingMask |= (1U << ch);
-            fStreamStartAbs[ch] = mach_absolute_time();
-        }
-        native_h16_stats[14] = static_cast<int32_t>(fStreamingMask);
-        wakePumpLocked();
-        IOLockUnlock(fLock);
-        return kIOReturnSuccess;
+        return static_cast<IOReturn>(rc);
     }
 
     IOReturn handleStopCamera(uint32_t ch_mask) {
-        if (ch_mask == 0U || (ch_mask & ~0x3FU) != 0U) return kIOReturnBadArgument;
         __atomic_add_fetch(&native_h16_stats[9], 1, __ATOMIC_RELAXED);
-
-        const uint64_t now = mach_absolute_time();
-        for (uint32_t ch = 0U; ch < FUXI_H16_MAX_CHANNELS; ++ch) {
-            if ((ch_mask & (1U << ch)) == 0U) continue;
-            QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
-            uint32_t stream_idx = 0U;
-            const bool has_sensor = (fuxi_h16_channel_to_sensor(ch, &sid, &stream_idx) != 0);
-            bool was_streaming = false;
-            bool turn_flash_off = false;
-            IOLockLock(fLock);
-            if ((fStreamingMask & (1U << ch)) != 0U) {
-                was_streaming = true;
-                fStreamingMask &= ~(1U << ch);
-                if (now >= fStreamStartAbs[ch]) {
-                    fStreamTotalAbs[ch] += (now - fStreamStartAbs[ch]);
-                }
-                native_h16_stats[14] = static_cast<int32_t>(fStreamingMask);
-            }
-            if (has_sensor && stream_idx == 0U && fStrobeState) {
-                fStrobeState = false;
-                turn_flash_off = true;
-            }
-            IOLockUnlock(fLock);
-            if (turn_flash_off) {
-                setProperty("StrobeState", kOSBooleanFalse);
-                if (&qcom_pmic_flash_off != nullptr) {
-                    (void)qcom_pmic_flash_off();
+        IOLockLock(fCtrlLock);
+        const int32_t rc = fuxi_h16_ctrl_stop_camera(fCtrl, ch_mask);
+        native_h16_stats[14] = static_cast<int32_t>(fCtrl->streaming_mask);
+        IOLockUnlock(fCtrlLock);
+        if (rc == FUXI_H16_RC_SUCCESS) {
+            for (uint32_t ch = 0U; ch < FUXI_H16_MAX_CHANNELS; ++ch) {
+                if ((ch_mask & (1U << ch)) != 0U) {
+                    flushChannelBuffers(ch, kIOReturnAborted);
                 }
             }
-            if (was_streaming && has_sensor) {
-                qcom_camera_stop(stream_idx);
-                IOLog("[fuxi-h16] StopCamera ch=%u stream=%u\n", ch, stream_idx);
-            }
-            flushChannelBuffers(ch, kIOReturnAborted);
         }
-        return kIOReturnSuccess;
+        return static_cast<IOReturn>(rc);
     }
 
-    IOReturn handleSendCommand(task_t task, const char *proc_name, uint64_t user_va, uint32_t size,
+    IOReturn handleSendCommand(task_t task, const char *proc_name, uint32_t client_type,
+                               uint32_t sync_epoch, uint64_t user_va, uint32_t size,
                                uint32_t queue_idx, uint32_t timeout_sec) {
         if (!task || user_va == 0ULL || size < sizeof(FuxiH16CispCmdHeader) || size > kMaxCmdBytes) {
             return kIOReturnBadArgument;
         }
+
+        /* Fast power gate before even touching user memory if powered off. */
+        IOLockLock(fCtrlLock);
+        const bool pwr = (fCtrl->powered_on != 0U);
+        const uint32_t cur_epoch = fCtrl->power_up_count;
+        IOLockUnlock(fCtrlLock);
+        if (!pwr || (client_type == 2U && sync_epoch != cur_epoch)) {
+            IOLockLock(fCtrlLock);
+            fuxi_h16_diag_record(&fCtrl->diag, 10U, 0xFFU, 0U, FUXI_H16_RC_NO_POWER);
+            IOLockUnlock(fCtrlLock);
+            return kIOReturnNoPower;
+        }
+
         IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(
             user_va, size, kIODirectionInOut, task);
         if (!md) return kIOReturnNoMemory;
@@ -999,7 +1192,8 @@ public:
         FuxiH16CispCmdHeader hdr{};
         memcpy(&hdr, buf, sizeof(hdr));
         const uint16_t opcode = hdr.opcode;
-        const uint32_t ch = (size >= 12U) ? *reinterpret_cast<const uint32_t *>(buf + 8U) : 0U;
+        uint32_t w0 = 0U;
+        if (size >= 12U) memcpy(&w0, buf + 8U, 4U);
 
         const int32_t cmd_seq = __atomic_add_fetch(&native_h16_stats[5], 1, __ATOMIC_RELAXED);
         __atomic_store_n(&native_h16_stats[12], static_cast<int32_t>(opcode), __ATOMIC_RELAXED);
@@ -1010,210 +1204,38 @@ public:
             for (uint32_t i = 0U; i < 8U && (8U + (i + 1U) * 4U) <= size; ++i) {
                 memcpy(&w[i], buf + 8U + i * 4U, 4U);
             }
-            IOLog("[fuxi-h16] cmd#%d proc=%s pwr=%u op=%#06x sz=%u q=%u to=%u w=[%#x %#x %#x %#x %#x %#x %#x %#x]\n",
-                  cmd_seq, proc_name ? proc_name : "?", fPoweredOn ? 1U : 0U,
-                  opcode, size, queue_idx, timeout_sec,
+            IOLog("[fuxi-h16] cmd#%d proc=%s op=%#06x sz=%u q=%u to=%u w=[%#x %#x %#x %#x %#x %#x %#x %#x]\n",
+                  cmd_seq, proc_name ? proc_name : "?", opcode, size, queue_idx, timeout_sec,
                   w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
         }
 
         uint16_t cisp_status = FUXI_H16_CISP_STATUS_OK;
-        IOReturn cmd_ret = kIOReturnSuccess;
-        switch (opcode) {
-        case FUXI_CISP_CMD_SYS_INFO_GET:
-            if (size >= 16U) {
-                const uint32_t clk_hz = 600000000U;
-                const uint32_t nch = fNumChannels;
-                memcpy(buf + 8U, &clk_hz, 4U);
-                memcpy(buf + 12U, &nch, 4U);
-            }
-            break;
-        case FUXI_CISP_CMD_FW_VERSION_GET:
-            if (size >= 0x68U) {
-                memset(buf + 0x28U, 0, 64U);
-                memcpy(buf + 0x28U, "2026-12-24", 11U);
-                memcpy(buf + 0x48U, "Fuxi-SM8550-Titan780-1.0", 25U);
-            }
-            break;
-        case FUXI_CISP_CMD_CH_START:
-            if (ch >= fNumChannels || handleStartCamera(1U << ch) != kIOReturnSuccess) {
-                cisp_status = FUXI_H16_CISP_STATUS_ERROR;
-            }
-            break;
-        case FUXI_CISP_CMD_CH_STOP: {
-            const uint32_t mask = (ch & 0x80000000U) ? ((ch >> 16) & 0x3FU)
-                                                     : ((ch < fNumChannels) ? (1U << ch) : 0U);
-            if (mask != 0U) {
-                (void)handleStopCamera(mask);
-            }
-            break;
-        }
-        case FUXI_CISP_CMD_CH_BUFFER_RETURN:
-            flushChannelBuffers(ch < FUXI_H16_MAX_CHANNELS ? ch : 0xFFFFFFFFU, kIOReturnAborted);
-            break;
-        case FUXI_CISP_CMD_CH_SENSOR_CONFIG_GET:
-            if (size >= (0x10U + sizeof(FuxiH16SensorConfig))) {
-                uint32_t cfg_idx = 0U;
-                memcpy(&cfg_idx, buf + 12U, 4U);
-                FuxiH16SensorConfig sc{};
-                if (ch < fNumChannels && channelProbed(ch, nullptr) &&
-                    fuxi_h16_fill_sensor_config(ch, cfg_idx, &sc)) {
-                    memcpy(buf + 0x10U, &sc, sizeof(sc));
-                } else {
-                    cisp_status = FUXI_H16_CISP_STATUS_UNSUPPORTED;
+        IOLockLock(fCtrlLock);
+        const int32_t rc = fuxi_h16_ctrl_send_command(
+            fCtrl, client_type, sync_epoch, buf, size, &cisp_status);
+        native_h16_stats[14] = static_cast<int32_t>(fCtrl->streaming_mask);
+        IOLockUnlock(fCtrlLock);
+
+        /* Handle buffer return / stop flushes outside fCtrlLock. */
+        if (opcode == FUXI_CISP_CMD_CH_BUFFER_RETURN) {
+            flushChannelBuffers(w0 < FUXI_H16_MAX_CHANNELS ? w0 : 0xFFFFFFFFU, kIOReturnAborted);
+        } else if (opcode == FUXI_CISP_CMD_CH_STOP) {
+            const uint32_t mask = (w0 & 0x80000000U) ? ((w0 >> 16) & 0x3FU)
+                                                     : ((w0 < FUXI_H16_MAX_CHANNELS) ? (1U << w0) : 0U);
+            for (uint32_t ch = 0U; ch < FUXI_H16_MAX_CHANNELS; ++ch) {
+                if ((mask & (1U << ch)) != 0U) {
+                    flushChannelBuffers(ch, kIOReturnAborted);
                 }
             }
-            break;
-        case FUXI_CISP_CMD_CH_SET_CONFIG:
-            if (ch < fNumChannels && size >= 16U) {
-                uint32_t cfg_idx = 0U;
-                memcpy(&cfg_idx, buf + 12U, 4U);
-                if (cfg_idx >= static_cast<uint32_t>(QCOM_CAM_MODE_COUNT)) {
-                    cfg_idx = static_cast<uint32_t>(QCOM_CAM_MODE_COUNT) - 1U;
-                }
-                QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
-                uint32_t stream_idx = 0U;
-                const bool mapped = (fuxi_h16_channel_to_sensor(ch, &sid, &stream_idx) != 0);
-                bool slot_streaming = false;
-                IOLockLock(fLock);
-                fSelectedConfig[ch] = cfg_idx;
-                if (mapped) {
-                    const uint32_t slot_mask = (stream_idx == 1U)
-                        ? (1U << FUXI_H16_CH_FRONT)
-                        : ((1U << FUXI_H16_CH_REAR_WIDE) |
-                           (1U << FUXI_H16_CH_REAR_TELE) |
-                           (1U << FUXI_H16_CH_REAR_ULTRAWIDE));
-                    slot_streaming = ((fStreamingMask & slot_mask) != 0U);
-                }
-                IOLockUnlock(fLock);
-                if (mapped && !slot_streaming) {
-                    (void)qcom_camera_set_mode(stream_idx, static_cast<QcomCamModeId>(cfg_idx));
-                }
-            }
-            break;
-        case FUXI_CISP_CMD_CH_INFO_GET:
-            if (size >= 12U) {
-                uint32_t chip_id = 0U;
-                const bool ok = (ch < fNumChannels) && channelProbed(ch, &chip_id);
-                QcomCamEepromCal cal{};
-                const QcomCamEepromCal *cal_ptr = nullptr;
-                if (ok) {
-                    QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
-                    if (fuxi_h16_channel_to_sensor(ch, &sid, nullptr) &&
-                        qcom_camera_get_eeprom(sid, &cal) == 0) {
-                        cal_ptr = &cal;
-                    }
-                }
-                cisp_status = fuxi_h16_fill_ch_info_cmd(ch, ok ? 1U : 0U, chip_id, cal_ptr, buf, size);
-            }
-            break;
-        case FUXI_CISP_CMD_CH_BUFFER_POOL_IDS_GET:
-            if (size >= (0x10U + sizeof(FuxiH16PoolEntry))) {
-                uint32_t max_cnt = 0U;
-                memcpy(&max_cnt, buf + 12U, 4U);
-                const uint32_t cap = (size - 0x10U) / static_cast<uint32_t>(sizeof(FuxiH16PoolEntry));
-                if (max_cnt == 0U || max_cnt > cap) max_cnt = cap;
-                const uint32_t written = fuxi_h16_build_pool_reply(
-                    ch, reinterpret_cast<FuxiH16PoolEntry *>(buf + 0x10U), max_cnt);
-                memcpy(buf + 12U, &written, 4U);
-            }
-            break;
-        case FUXI_CISP_CMD_CH_LSC_POLY_COEFFS_GET:
-            if (ch >= fNumChannels) {
-                cisp_status = FUXI_H16_CISP_STATUS_ERROR;
-                cmd_ret = kIOReturnNoResources;
-            } else if (size < 72U) {
-                cisp_status = FUXI_H16_CISP_STATUS_ERROR;
-                cmd_ret = kIOReturnBadArgument;
-            } else {
-                uint32_t cfg_idx = 0U;
-                memcpy(&cfg_idx, buf + 12U, 4U);
-                const uint32_t probed = channelProbed(ch, nullptr) ? 1U : 0U;
-                uint8_t lsc[72]{};
-                if (fuxi_h16_fill_lsc_poly(ch, cfg_idx, probed, lsc)) {
-                    memcpy(buf, lsc, 72U);
-                } else {
-                    if (size > 16U) {
-                        memset(buf + 16U, 0, size - 16U);
-                    }
-                    cisp_status = FUXI_H16_CISP_STATUS_ERROR;
-                    cmd_ret = kIOReturnBadArgument;
-                }
-            }
-            break;
-        case FUXI_CISP_CMD_CH_PROPERTY_WRITE:
-            /* Logged with 8 payload words above and acknowledged so H16ISPServices proceeds cleanly. */
-            break;
-        case FUXI_CISP_CMD_CH_NVM_READ:
-            if (size >= 20U) {
-                uint32_t off = 0U, len = 0U;
-                memcpy(&off, buf + 12U, 4U);
-                memcpy(&len, buf + 16U, 4U);
-                if (len > (size - 20U)) len = size - 20U;
-                memset(buf + 20U, 0, len);
-                uint32_t chip_id = 0U;
-                if (channelProbed(ch, &chip_id) && off == 0U && len > 0U) {
-                    QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
-                    (void)fuxi_h16_channel_to_sensor(ch, &sid, nullptr);
-                    QcomCamEepromCal cal{};
-                    const bool has_cal = (qcom_camera_get_eeprom(sid, &cal) == 0);
-                    FuxiH16ChannelInfo ci{};
-                    (void)fuxi_h16_fill_channel_info(ch, 1U, chip_id, has_cal ? &cal : nullptr, &ci);
-                    const uint32_t cp = len < sizeof(ci.nvm_prefix) ? len : static_cast<uint32_t>(sizeof(ci.nvm_prefix));
-                    memcpy(buf + 20U, ci.nvm_prefix, cp);
-                }
-            }
-            break;
-        case FUXI_CISP_CMD_ISP_VERSION_REV_GET:
-            if (size >= 16U) {
-                const uint16_t rev = static_cast<uint16_t>(fIspRevision & 0xFFFFU);
-                const uint16_t ver = static_cast<uint16_t>(fIspVersion & 0xFFFFU);
-                memcpy(buf + 0x0CU, &rev, 2U);
-                memcpy(buf + 0x0EU, &ver, 2U);
-            }
-            break;
-        case FUXI_CISP_CMD_START:
-        case FUXI_CISP_CMD_STOP:
-        case FUXI_CISP_CMD_PRINT_ENABLE:
-        case FUXI_CISP_CMD_SHMEM_POOL_REGISTER:
-        case FUXI_CISP_CMD_POOL_INIT:
-        case FUXI_CISP_CMD_POWER_DOWN:
-        case FUXI_CISP_CMD_RPC_ENABLE:
-        case FUXI_CISP_CMD_SHMEM_CONFIG:
-        case FUXI_CISP_CMD_SUSPEND:
-        case FUXI_CISP_CMD_FLICKER_SENSOR_SET:
-        case FUXI_CISP_CMD_TUNABLE_APPLY:
-        case FUXI_CISP_CMD_CED_DISABLE:
-        case FUXI_CISP_CMD_ALS_SENSOR_POWER_SET:
-        case FUXI_CISP_CMD_CH_SET_FILE_LOAD:
-        case FUXI_CISP_CMD_PROCESS_RAW_RELEASE:
-        case FUXI_CISP_CMD_CH_DATA_FILE_LOAD:
-        case FUXI_CISP_CMD_MULTICAM_SESSION_DESTROY:
-        case FUXI_CISP_CMD_CH_DATA_FILE_MULTI_LOAD:
-        case FUXI_CISP_CMD_ROMEO_STATUS_GET:
-        case FUXI_CISP_CMD_CH_SENSOR_BOOT:
-        case FUXI_CISP_CMD_PEARL_AUTH_061D:
-        case FUXI_CISP_CMD_CH_EXTRA_INFO_GET:
-        case FUXI_CISP_CMD_CH_FACE_EXTRINSICS:
-        case FUXI_CISP_CMD_SCALAR_200D:
-        case FUXI_CISP_CMD_IPC_ENDPOINT_SET2:
-        default:
-            /* Acknowledge remaining opcodes with status=0 after logging full header/payload. */
-            cisp_status = FUXI_H16_CISP_STATUS_OK;
-            break;
         }
 
-        hdr.status = cisp_status;
-        memcpy(buf, &hdr, sizeof(hdr));
-        (void)md->writeBytes(0U, buf, size);
-
+        if (rc != FUXI_H16_RC_NO_POWER) {
+            (void)md->writeBytes(0U, buf, size);
+        }
         IOFree(buf, size);
         md->complete(kIODirectionInOut);
         md->release();
-
-        if (cmd_ret != kIOReturnSuccess) return cmd_ret;
-        if (cisp_status == FUXI_H16_CISP_STATUS_OK) return kIOReturnSuccess;
-        if (cisp_status == FUXI_H16_CISP_STATUS_UNSUPPORTED) return kIOReturnUnsupported;
-        return kIOReturnError;
+        return static_cast<IOReturn>(rc);
     }
 
     IOReturn handleSendBuffers(AppleH16CamInUserClient *client, task_t task,
@@ -1242,12 +1264,23 @@ public:
         IOReturn result = kIOReturnSuccess;
         for (uint32_t i = 0U; i < count; ++i) {
             const FuxiH16SendBufferItem &it = items[i];
-            OSObject *surf = nullptr;
-            bool is_pre = false;
+            OSObject    *surf    = nullptr;
+            IOMemoryMap *map     = nullptr;
+            uint8_t     *va      = nullptr;
+            IOByteCount  map_len = 0U;
+            bool         is_pre  = false;
 
+            /* Retain BOTH cached surface and cached IOMemoryMap* atomically under fLock! */
             IOLockLock(fLock);
-            surf = findPreMappedLocked(it.surface_id, task);
-            if (surf) is_pre = true;
+            if (PreMappedSurface *pm = findPreMappedLocked(it.surface_id, task)) {
+                is_pre = true;
+                surf   = pm->surface;
+                if (surf) surf->retain();
+                map     = pm->map;
+                if (map) map->retain();
+                va      = pm->va;
+                map_len = pm->map_len;
+            }
             IOLockUnlock(fLock);
 
             if (!surf && fSurfaceRoot && it.surface_id != 0U) {
@@ -1256,37 +1289,36 @@ public:
 
             const uint32_t blog = __atomic_fetch_add(&fLogBufCount, 1U, __ATOMIC_RELAXED);
             if (blog < kMaxLogBufs) {
-                const uint32_t w = surf ? static_cast<uint32_t>(native_legacy_surface_width(surf)) : 0U;
-                const uint32_t h = surf ? static_cast<uint32_t>(native_legacy_surface_height(surf)) : 0U;
+                const uint32_t w   = surf ? static_cast<uint32_t>(native_legacy_surface_width(surf)) : 0U;
+                const uint32_t h   = surf ? static_cast<uint32_t>(native_legacy_surface_height(surf)) : 0U;
                 const uint32_t fmt = surf ? native_legacy_surface_format(surf) : 0U;
-                const uint32_t pl = surf ? native_legacy_surface_planes(surf) : 0U;
-                const uint64_t p0o = (surf && pl >= 2U) ? fuxi_surface_plane_offset(surf, 0U) : 0ULL;
-                const uint64_t p0s = (surf && pl >= 2U) ? fuxi_surface_plane_stride(surf, 0U)
-                                                        : (surf ? native_legacy_surface_stride(surf) : 0ULL);
-                const uint64_t p1o = (surf && pl >= 2U) ? fuxi_surface_plane_offset(surf, 1U) : 0ULL;
-                const uint64_t p1s = (surf && pl >= 2U) ? fuxi_surface_plane_stride(surf, 1U) : 0ULL;
-                IOLog("[fuxi-h16] sendBuf#%u sid=%u pool=%#x flags=%#x pre=%u %ux%u fmt=%#x pl=%u p0=(%#llx,%llu) p1=(%#llx,%llu)\n",
-                      blog, it.surface_id, it.pool_id, it.flags, is_pre ? 1U : 0U, w, h, fmt, pl,
-                      static_cast<unsigned long long>(p0o), static_cast<unsigned long long>(p0s),
-                      static_cast<unsigned long long>(p1o), static_cast<unsigned long long>(p1s));
+                const uint32_t pl  = surf ? native_legacy_surface_planes(surf) : 0U;
+                IOLog("[fuxi-h16] sendBuf#%u sid=%u pool=%#x pre=%u mapped=%u %ux%u fmt=%#x pl=%u\n",
+                      blog, it.surface_id, it.pool_id, is_pre ? 1U : 0U, map ? 1U : 0U, w, h, fmt, pl);
             }
 
             QueuedBuffer qb{};
-            qb.valid = true;
-            qb.owner = client;
+            qb.valid      = true;
+            qb.owner      = client;
             qb.owner_task = task;
             qb.surface_id = it.surface_id;
-            qb.pool_id = it.pool_id;
-            qb.flags = it.flags;
-            qb.channel = FUXI_H16_POOL_CH(it.pool_id);
-            qb.is_premapped = is_pre;
-            qb.surface = surf;
+            qb.pool_id    = it.pool_id;
+            qb.flags      = it.flags;
+            qb.channel    = FUXI_H16_POOL_CH(it.pool_id);
+            qb.surface    = surf;
+            qb.map        = map;
+            qb.va         = va;
+            qb.map_len    = map_len;
+            qb.callback   = it.callback;
+            qb.refcon     = it.refcon;
+            qb.wake_port  = args->asyncWakePort;
             H16AsyncHelper::setRef(qb.async_ref, args->asyncWakePort, it.callback, it.refcon);
 
             IOLockLock(fLock);
             if (fQueueCount >= kPendingBufCap) {
                 IOLockUnlock(fLock);
-                if (!is_pre && surf) surf->release();
+                if (map)  map->release();
+                if (surf) surf->release();
                 result = kIOReturnNoResources;
                 break;
             }
@@ -1304,13 +1336,12 @@ public:
 
     IOReturn handleSetStrobeState(bool enabled) {
         __atomic_add_fetch(&native_h16_stats[11], 1, __ATOMIC_RELAXED);
-        IOLockLock(fLock);
-        fStrobeState = enabled;
-        IOLockUnlock(fLock);
+        IOLockLock(fCtrlLock);
+        fCtrl->strobe_state = enabled ? 1U : 0U;
+        IOLockUnlock(fCtrlLock);
         setProperty("StrobeState", enabled ? kOSBooleanTrue : kOSBooleanFalse);
-        IOLog("[fuxi-h16] SetStrobeState=%u\n", enabled ? 1U : 0U);
-        if (!enabled && &qcom_pmic_flash_off != nullptr) {
-            (void)qcom_pmic_flash_off();
+        if (!enabled) {
+            (void)qcom_camera_set_torch_cct(0U, 500U);
         }
         return kIOReturnSuccess;
     }
@@ -1364,6 +1395,16 @@ class AppleH16CamInUserClient : public IOUserClient {
     uint32_t       fSyncEpoch = 0U;
     char           fProcName[32]{};
 
+    IOReturn recordAndReturn(uint32_t selector, uint8_t ch, IOReturn rc) {
+        if (selector != 10U && fProvider && fProvider->fCtrl) {
+            IOLockLock(fProvider->fCtrlLock);
+            fuxi_h16_diag_record(&fProvider->fCtrl->diag, static_cast<uint16_t>(selector),
+                                 ch, 0U, static_cast<int32_t>(rc));
+            IOLockUnlock(fProvider->fCtrlLock);
+        }
+        return rc;
+    }
+
 public:
     bool initWithTask(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties) override {
         if (!IOUserClient::initWithTask(owningTask, securityID, type, properties)) return false;
@@ -1410,7 +1451,7 @@ public:
 
     IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
                             IOExternalMethodDispatch *, OSObject *, void *) override {
-        if (!args || !fProvider || selector >= FUXI_H16_SELECTOR_COUNT) {
+        if (!args || !fProvider || !fProvider->fCtrl || selector >= FUXI_H16_SELECTOR_COUNT) {
             return kIOReturnBadArgument;
         }
 
@@ -1433,265 +1474,357 @@ public:
         }
 
         if ((spec->flags & FUXI_H16_SEL_FLAG_UNSUPPORTED) != 0U) {
-            return kIOReturnUnsupported;
+            return recordAndReturn(selector, 0xFFU, kIOReturnUnsupported);
         }
 
         if (args->scalarInputCount != spec->in_scalars ||
             args->scalarOutputCount != spec->out_scalars) {
-            return kIOReturnBadArgument;
+            return recordAndReturn(selector, 0xFFU, kIOReturnBadArgument);
         }
 
+        FuxiH16Controller *ctrl = fProvider->fCtrl;
         switch (selector) {
         case 3U: /* Open(type) */
             fIsOpen = true;
-            return kIOReturnSuccess;
+            return recordAndReturn(selector, 0xFFU, kIOReturnSuccess);
         case 4U: /* Close() */
-            if (!fIsOpen) return kIOReturnNotPermitted;
+            if (!fIsOpen) return recordAndReturn(selector, 0xFFU, kIOReturnNotPermitted);
             fIsOpen = false;
-            return kIOReturnSuccess;
+            return recordAndReturn(selector, 0xFFU, kIOReturnSuccess);
         case 5U: /* GetPoweredOnAndSyncEpoch() -> outSc[0] */
-            IOLockLock(fProvider->fLock);
-            fSyncEpoch = fProvider->fPowerUpCount;
-            args->scalarOutput[0] = fProvider->fPoweredOn ? 1ULL : 0ULL;
-            IOLockUnlock(fProvider->fLock);
+            IOLockLock(fProvider->fCtrlLock);
+            fSyncEpoch = ctrl->power_up_count;
+            args->scalarOutput[0] = ctrl->powered_on ? 1ULL : 0ULL;
+            IOLockUnlock(fProvider->fCtrlLock);
             return kIOReturnSuccess;
         case 6U: /* ISP_SendBuffers_gated (ASYNC) */
             return fProvider->handleSendBuffers(this, fTask, args);
         case 7U: /* LoadFirmware */
-            fProvider->fFirmwareLoaded = true;
+            IOLockLock(fProvider->fCtrlLock);
+            ctrl->firmware_loaded = 1U;
+            IOLockUnlock(fProvider->fCtrlLock);
             fProvider->setProperty("FirmwareLoaded", kOSBooleanTrue);
-            return kIOReturnSuccess;
+            return recordAndReturn(selector, 0xFFU, kIOReturnSuccess);
         case 8U: /* LoadSetfile(chan, userVA, size) */ {
             const uint32_t ch = static_cast<uint32_t>(args->scalarInput[0]);
             const uint32_t sz = static_cast<uint32_t>(args->scalarInput[2]);
             if (ch < FUXI_H16_MAX_CHANNELS) {
-                fProvider->fSetfileSize[ch] = sz;
+                IOLockLock(fProvider->fCtrlLock);
+                ctrl->ch[ch].setfile_size = sz;
+                IOLockUnlock(fProvider->fCtrlLock);
             }
-            return kIOReturnSuccess;
+            return recordAndReturn(selector, ch < FUXI_H16_MAX_CHANNELS ? static_cast<uint8_t>(ch) : 0xFFU, kIOReturnSuccess);
         }
         case 9U: /* ForgetFirmware */
-            fProvider->fFirmwareLoaded = false;
+            IOLockLock(fProvider->fCtrlLock);
+            ctrl->firmware_loaded = 0U;
+            IOLockUnlock(fProvider->fCtrlLock);
             fProvider->setProperty("FirmwareLoaded", kOSBooleanFalse);
-            return kIOReturnSuccess;
+            return recordAndReturn(selector, 0xFFU, kIOReturnSuccess);
         case 10U: /* ISP_SendCommand_gated(userVA, size, queue, timeoutSec) */
             return fProvider->handleSendCommand(
                 fTask,
                 fProcName,
+                fClientType,
+                fSyncEpoch,
                 args->scalarInput[0],
                 static_cast<uint32_t>(args->scalarInput[1]),
                 static_cast<uint32_t>(args->scalarInput[2]),
                 static_cast<uint32_t>(args->scalarInput[3]));
         case 11U: /* PowerOnCamera */
-            return fProvider->handlePowerOn(&fSyncEpoch);
+            return recordAndReturn(selector, 0xFFU, fProvider->handlePowerOn(&fSyncEpoch));
         case 12U: /* PowerOffCamera */
-            return fProvider->handlePowerOff();
+            return recordAndReturn(selector, 0xFFU, fProvider->handlePowerOff());
         case 13U: /* GetClockInfo -> 16B */ {
-            if (!fProvider->fPoweredOn) return kIOReturnNoPower;
+            IOLockLock(fProvider->fCtrlLock);
+            const bool pwr = (ctrl->powered_on != 0U);
+            IOLockUnlock(fProvider->fCtrlLock);
+            if (!pwr) return kIOReturnNoPower;
             FuxiH16ClockInfo clk{};
             clk.mach_absolute = mach_absolute_time();
             const uint64_t cont = mach_continuous_time();
-            clk.continuous_delta = cont >= clk.mach_absolute ? (cont - clk.mach_absolute) : 0ULL;
+            clk.continuous_delta = (cont >= clk.mach_absolute) ? (cont - clk.mach_absolute) : 0ULL;
             return writeArgsStructOut(args, &clk, sizeof(clk));
         }
-        case 14U: /* GetChannelInfo(chan) -> 156B */ {
+        case 14U: /* GetChannelInfo(chan) -> 156B (authentic V57AP Apple sensor_id + 16 fields) */ {
             const uint32_t ch = static_cast<uint32_t>(args->scalarInput[0]);
-            if (ch >= fProvider->fNumChannels) {
-                return kIOReturnNoResources;
+            if (ch >= ctrl->num_channels) {
+                return recordAndReturn(selector, 0xFFU, kIOReturnNoResources);
+            }
+            if (ch == FUXI_H16_CH_REAR_TELE && !ctrl->tele_enabled) {
+                return recordAndReturn(selector, static_cast<uint8_t>(ch), kIOReturnNoMedia);
             }
             uint32_t chip_id = 0U;
-            if (!fProvider->channelProbed(ch, &chip_id)) {
-                return kIOReturnNoMedia; /* 0xe00002e4 when channel absent / valid==0 */
+            if (!opsChannelProbed(nullptr, ch, &chip_id)) {
+                return recordAndReturn(selector, static_cast<uint8_t>(ch), kIOReturnNoMedia);
             }
             QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
             (void)fuxi_h16_channel_to_sensor(ch, &sid, nullptr);
             QcomCamEepromCal cal{};
             const bool has_cal = (qcom_camera_get_eeprom(sid, &cal) == 0);
             FuxiH16ChannelInfo ci{};
-            if (!fuxi_h16_fill_channel_info(ch, 1U, chip_id, has_cal ? &cal : nullptr, &ci)) {
-                return kIOReturnNoMedia;
+            if (!fuxi_h16_fill_channel_info_plat(ctrl->platform_id, ch, 1U, chip_id,
+                                                 has_cal ? &cal : nullptr, &ci)) {
+                return recordAndReturn(selector, static_cast<uint8_t>(ch), kIOReturnNoMedia);
             }
-            return writeArgsStructOut(args, &ci, sizeof(ci));
+            return recordAndReturn(selector, static_cast<uint8_t>(ch), writeArgsStructOut(args, &ci, sizeof(ci)));
         }
         case 15U: /* GetISPInfo -> 24B */ {
             FuxiH16IspInfo info{};
-            info.total_buffers_sent = __atomic_load_n(&fProvider->fTotalBufsSent, __ATOMIC_RELAXED);
+            info.total_buffers_sent     = __atomic_load_n(&fProvider->fTotalBufsSent, __ATOMIC_RELAXED);
             info.total_buffers_returned = __atomic_load_n(&fProvider->fTotalBufsReturned, __ATOMIC_RELAXED);
-            info.pearl_cam_present = 0U;
-            info.shmem_region1_size = 0x100000U;
-            info.shmem_region0_size = 0x100000U;
-            return writeArgsStructOut(args, &info, sizeof(info));
+            info.pearl_cam_present      = 0U;
+            info.shmem_region1_size     = 0x100000U;
+            info.shmem_region0_size     = 0x100000U;
+            info.flag18f                = ctrl->preloaded_dt;
+            return recordAndReturn(selector, 0xFFU, writeArgsStructOut(args, &info, sizeof(info)));
         }
         case 20U: /* GetSetfileSize(chan) -> outSc[0] */ {
             const uint32_t ch = static_cast<uint32_t>(args->scalarInput[0]);
-            args->scalarOutput[0] = (ch < FUXI_H16_MAX_CHANNELS) ? fProvider->fSetfileSize[ch] : 0ULL;
-            return kIOReturnSuccess;
+            IOLockLock(fProvider->fCtrlLock);
+            args->scalarOutput[0] = (ch < FUXI_H16_MAX_CHANNELS) ? ctrl->ch[ch].setfile_size : 0ULL;
+            IOLockUnlock(fProvider->fCtrlLock);
+            return recordAndReturn(selector, ch < FUXI_H16_MAX_CHANNELS ? static_cast<uint8_t>(ch) : 0xFFU, kIOReturnSuccess);
         }
         case 21U: /* Enable/DisableSensor(chan, enable, opt) */ {
             const uint32_t ch = static_cast<uint32_t>(args->scalarInput[0]);
             const bool en = (args->scalarInput[1] != 0ULL);
             if (ch < FUXI_H16_MAX_CHANNELS) {
-                IOLockLock(fProvider->fLock);
-                if (en) fProvider->fActiveSensorMask |= (1U << ch);
-                else fProvider->fActiveSensorMask &= ~(1U << ch);
-                IOLockUnlock(fProvider->fLock);
+                IOLockLock(fProvider->fCtrlLock);
+                if (en) ctrl->active_sensor_mask |= (1U << ch);
+                else    ctrl->active_sensor_mask &= ~(1U << ch);
+                IOLockUnlock(fProvider->fCtrlLock);
             }
-            return kIOReturnSuccess;
+            return recordAndReturn(selector, ch < FUXI_H16_MAX_CHANNELS ? static_cast<uint8_t>(ch) : 0xFFU, kIOReturnSuccess);
         }
-        case 24U: /* SelectBestMIPIFrequencyIndex */
-        case 44U: /* SelectBestChargePumpFrequencyIndex */
-        case 59U: /* SelectBestPixClockFrequencyIndex */
-        case 70U: /* Channel/ToF state query */
+        case 24U:
+        case 44U:
+        case 59U:
+        case 70U:
             args->scalarOutput[0] = 0ULL;
-            return kIOReturnSuccess;
+            return recordAndReturn(selector, 0xFFU, kIOReturnSuccess);
         case 28U: /* GetChannelSensorConfig(chan, cfgIdx) -> 212B */ {
-            const uint32_t ch = static_cast<uint32_t>(args->scalarInput[0]);
+            const uint32_t ch  = static_cast<uint32_t>(args->scalarInput[0]);
             const uint32_t cfg = static_cast<uint32_t>(args->scalarInput[1]);
-            if (ch >= fProvider->fNumChannels) {
-                return kIOReturnNoResources;
+            if (ch >= ctrl->num_channels) {
+                return recordAndReturn(selector, 0xFFU, kIOReturnNoResources);
             }
-            if (!fProvider->channelProbed(ch, nullptr)) {
-                return kIOReturnNoDevice;
-            }
-            if (cfg >= static_cast<uint32_t>(QCOM_CAM_MODE_COUNT)) {
-                return kIOReturnBadArgument;
+            if ((ch == FUXI_H16_CH_REAR_TELE && !ctrl->tele_enabled) ||
+                !opsChannelProbed(nullptr, ch, nullptr)) {
+                return recordAndReturn(selector, static_cast<uint8_t>(ch), kIOReturnNoDevice);
             }
             FuxiH16SensorConfig sc{};
             if (!fuxi_h16_fill_sensor_config(ch, cfg, &sc)) {
-                return kIOReturnBadArgument;
+                return recordAndReturn(selector, static_cast<uint8_t>(ch), kIOReturnBadArgument);
             }
-            return writeArgsStructOut(args, &sc, sizeof(sc));
+            return recordAndReturn(selector, static_cast<uint8_t>(ch), writeArgsStructOut(args, &sc, sizeof(sc)));
         }
         case 34U: /* GetISPVersion */
-            args->scalarOutput[0] = fProvider->fIspVersion;
-            return kIOReturnSuccess;
+            args->scalarOutput[0] = ctrl->isp_version;
+            return recordAndReturn(selector, 0xFFU, kIOReturnSuccess);
         case 35U: /* GetISPRevision */
-            args->scalarOutput[0] = fProvider->fIspRevision;
-            return kIOReturnSuccess;
+            args->scalarOutput[0] = ctrl->isp_revision;
+            return recordAndReturn(selector, 0xFFU, kIOReturnSuccess);
         case 36U: /* GetNumChannels */
-            args->scalarOutput[0] = fProvider->fNumChannels;
-            return kIOReturnSuccess;
+            args->scalarOutput[0] = ctrl->num_channels;
+            return recordAndReturn(selector, 0xFFU, kIOReturnSuccess);
+        case 40U: /* RegisterFirmwareWorkProcessor (24B) */ {
+            uint8_t wp[24]{};
+            uint32_t got = 0U;
+            IOReturn rr = readArgsStructIn(args, wp, sizeof(wp), &got);
+            if (rr == kIOReturnSuccess && got == sizeof(wp)) {
+                IOLockLock(fProvider->fCtrlLock);
+                memcpy(ctrl->work_proc_desc, wp, sizeof(wp));
+                IOLockUnlock(fProvider->fCtrlLock);
+            }
+            return recordAndReturn(selector, 0xFFU, rr);
+        }
         case 48U: /* ReserveChannel(chan, flags) */ {
             const uint32_t ch = static_cast<uint32_t>(args->scalarInput[0]);
-            if (ch >= FUXI_H16_MAX_CHANNELS) return kIOReturnBadArgument;
-            IOLockLock(fProvider->fLock);
-            fProvider->fReservedMask |= (1U << ch);
-            IOLockUnlock(fProvider->fLock);
-            return kIOReturnSuccess;
+            if (ch >= FUXI_H16_MAX_CHANNELS) return recordAndReturn(selector, 0xFFU, kIOReturnBadArgument);
+            IOLockLock(fProvider->fCtrlLock);
+            ctrl->reserved_mask |= (1U << ch);
+            IOLockUnlock(fProvider->fCtrlLock);
+            return recordAndReturn(selector, static_cast<uint8_t>(ch), kIOReturnSuccess);
         }
         case 49U: /* ReleaseChannel(chan) */ {
             const uint32_t ch = static_cast<uint32_t>(args->scalarInput[0]);
-            if (ch >= FUXI_H16_MAX_CHANNELS) return kIOReturnBadArgument;
-            IOLockLock(fProvider->fLock);
-            fProvider->fReservedMask &= ~(1U << ch);
-            IOLockUnlock(fProvider->fLock);
-            return kIOReturnSuccess;
+            if (ch >= FUXI_H16_MAX_CHANNELS) return recordAndReturn(selector, 0xFFU, kIOReturnBadArgument);
+            IOLockLock(fProvider->fCtrlLock);
+            ctrl->reserved_mask &= ~(1U << ch);
+            IOLockUnlock(fProvider->fCtrlLock);
+            return recordAndReturn(selector, static_cast<uint8_t>(ch), kIOReturnSuccess);
         }
-        case 52U: /* PPMAdmissionCheck(clientIdx, subClientID, budgetReq) -> budgetAlloc */
+        case 52U: /* PPMAdmissionCheck */
             args->scalarOutput[0] = args->scalarInput[2];
-            return kIOReturnSuccess;
-        case 54U: /* StartCamera(channelMask) */
-            return fProvider->handleStartCamera(static_cast<uint32_t>(args->scalarInput[0]));
+            return recordAndReturn(selector, 0xFFU, kIOReturnSuccess);
+        case 54U: /* StartCamera(channelMask) - supports single & multi-bit masks! */
+            return recordAndReturn(selector, 0xFFU,
+                                   fProvider->handleStartCamera(static_cast<uint32_t>(args->scalarInput[0])));
         case 55U: /* StopCamera(channelMask) */
-            return fProvider->handleStopCamera(static_cast<uint32_t>(args->scalarInput[0]));
-        case 57U: /* GetFlagCCD */
-        case 83U: /* GetFrontAutoFocus (OV32C is fixed-focus on Xiaomi 13) */
-        case 91U: /* GetExclaveEnablementStatus = 0 (clean legacy non-Exclave mode!) */
-        case 92U: /* GetExclaveEnabledPlatform = 0 */
-        case 93U: /* GetExclaveFinalCleanupDone */
-        case 108U:/* GetFlag194 */
-        case 116U:/* Kernel Exclave cap bit = 0 */
-            args->scalarOutput[0] = 0ULL;
-            return kIOReturnSuccess;
-        case 81U: /* PreMapClientSurface(surfaceID) */
-            return fProvider->preMapSurface(static_cast<uint32_t>(args->scalarInput[0]), fTask);
-        case 82U: /* ReleasePreMappedClientSurface(surfaceID) */
-            return fProvider->releasePreMappedSurface(static_cast<uint32_t>(args->scalarInput[0]), fTask);
-        case 86U: /* SetFaceDetectionCameraExtrinsics (12B) */ {
+            return recordAndReturn(selector, 0xFFU,
+                                   fProvider->handleStopCamera(static_cast<uint32_t>(args->scalarInput[0])));
+        case 68U: /* CreateMultiCameraSession (52B -> 0x3400) */ {
+            FuxiH16MultiCamSessionIn mc_in{};
             uint32_t got = 0U;
-            return readArgsStructIn(args, fProvider->fFaceExtrinsics, sizeof(fProvider->fFaceExtrinsics), &got);
+            IOReturn rr = readArgsStructIn(args, &mc_in, sizeof(mc_in), &got);
+            if (rr != kIOReturnSuccess || got != sizeof(mc_in)) {
+                return recordAndReturn(selector, 0xFFU, (rr != kIOReturnSuccess) ? rr : kIOReturnBadArgument);
+            }
+            IOLockLock(fProvider->fCtrlLock);
+            const int32_t rc = fuxi_h16_ctrl_create_multicam(ctrl, &mc_in);
+            IOLockUnlock(fProvider->fCtrlLock);
+            return recordAndReturn(selector, 0xFFU, static_cast<IOReturn>(rc));
         }
-        case 89U: /* RegisterExclaveChannelNotification -> Error in legacy non-Exclave mode */
-            return kIOReturnError;
+        case 69U: /* DestroyMultiCameraSession (-> 0x3401) */ {
+            IOLockLock(fProvider->fCtrlLock);
+            const int32_t rc = fuxi_h16_ctrl_destroy_multicam(ctrl);
+            IOLockUnlock(fProvider->fCtrlLock);
+            return recordAndReturn(selector, 0xFFU, static_cast<IOReturn>(rc));
+        }
+        case 83U: /* GetFrontAutoFocus (reads DT /product/camera/front-auto-focus) */
+            args->scalarOutput[0] = ctrl->front_af_dt ? 1ULL : 0ULL;
+            return recordAndReturn(selector, FUXI_H16_CH_FRONT, kIOReturnSuccess);
+        case 57U:
+        case 91U: /* GetExclaveEnablementStatus = 0 (clean non-Exclave IOSurface flow!) */
+        case 92U: /* GetExclaveEnabledPlatform = 0 */
+        case 93U:
+        case 108U:
+        case 116U:
+            args->scalarOutput[0] = 0ULL;
+            return recordAndReturn(selector, 0xFFU, kIOReturnSuccess);
+        case 81U: /* PreMapClientSurface(surfaceID) */
+            return recordAndReturn(selector, 0xFFU,
+                                   fProvider->preMapSurface(static_cast<uint32_t>(args->scalarInput[0]), fTask));
+        case 82U: /* ReleasePreMappedClientSurface(surfaceID) */
+            return recordAndReturn(selector, 0xFFU,
+                                   fProvider->releasePreMappedSurface(static_cast<uint32_t>(args->scalarInput[0]), fTask));
+        case 86U: /* SetFaceDetectionCameraExtrinsics (12B) */ {
+            uint32_t ext[3]{};
+            uint32_t got = 0U;
+            IOReturn rr = readArgsStructIn(args, ext, sizeof(ext), &got);
+            if (rr == kIOReturnSuccess) {
+                IOLockLock(fProvider->fCtrlLock);
+                memcpy(ctrl->face_extrinsics, ext, sizeof(ext));
+                IOLockUnlock(fProvider->fCtrlLock);
+            }
+            return recordAndReturn(selector, 0xFFU, rr);
+        }
+        case 89U: /* RegisterExclaveChannelNotification -> Error in non-Exclave mode */
+            return recordAndReturn(selector, 0xFFU, kIOReturnError);
         case 94U: /* GetFrontIRPDPConfig (firc absent) */
-            return kIOReturnUnsupported;
-        case 95U: /* GetChannelCalibrationNVM(chan, type) -> 8476B */ {
-            const uint32_t ch = static_cast<uint32_t>(args->scalarInput[0]);
+            return recordAndReturn(selector, FUXI_H16_CH_FIRC, kIOReturnUnsupported);
+        case 95U: /* GetChannelCalibrationNVM(chan, type) -> 8476B (0x211c) */ {
+            const uint32_t ch       = static_cast<uint32_t>(args->scalarInput[0]);
             const uint32_t cal_type = static_cast<uint32_t>(args->scalarInput[1]);
-            if (ch >= fProvider->fNumChannels) {
-                return kIOReturnNoResources;
+            if (ch >= ctrl->num_channels) {
+                return recordAndReturn(selector, 0xFFU, kIOReturnNoResources);
             }
             if (cal_type > 3U) {
-                return kIOReturnBadArgument;
+                return recordAndReturn(selector, static_cast<uint8_t>(ch), kIOReturnBadArgument);
             }
-            static constexpr uint32_t kCalNvmBytes = 8476U;
-            uint8_t *zeros = static_cast<uint8_t *>(IOMalloc(kCalNvmBytes));
-            if (!zeros) return kIOReturnNoMemory;
-            memset(zeros, 0, kCalNvmBytes);
-            (void)writeArgsStructOut(args, zeros, kCalNvmBytes);
-            IOFree(zeros, kCalNvmBytes);
-            return kIOReturnNoMedia;
+            FuxiH16CalNvmLsc *nvm = static_cast<FuxiH16CalNvmLsc *>(IOMalloc(sizeof(FuxiH16CalNvmLsc)));
+            if (!nvm) return recordAndReturn(selector, static_cast<uint8_t>(ch), kIOReturnNoMemory);
+            memset(nvm, 0, sizeof(*nvm));
+
+            IOReturn rc = kIOReturnNoMedia;
+            const bool probed = !(ch == FUXI_H16_CH_REAR_TELE && !ctrl->tele_enabled) &&
+                                (opsChannelProbed(nullptr, ch, nullptr) != 0);
+            if (cal_type == FUXI_H16_CAL_NVM_TYPE_LSC && probed) {
+                QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
+                QcomCamLscTable lsc{};
+                const QcomCamLscTable *lsc_ptr = nullptr;
+                if (fuxi_h16_channel_to_sensor(ch, &sid, nullptr) &&
+                    qcom_camera_get_lsc(sid, &lsc) == 0 && lsc.valid) {
+                    lsc_ptr = &lsc;
+                }
+                if (fuxi_h16_fill_cal_nvm_lsc(ch, 1U, lsc_ptr, nvm)) {
+                    rc = writeArgsStructOut(args, nvm, sizeof(*nvm));
+                }
+            } else {
+                (void)writeArgsStructOut(args, nvm, sizeof(*nvm));
+            }
+            IOFree(nvm, sizeof(*nvm));
+            return recordAndReturn(selector, static_cast<uint8_t>(ch), rc);
         }
         case 96U: /* SetStrobeState(bool) */
-            return fProvider->handleSetStrobeState(args->scalarInput[0] != 0ULL);
+            return recordAndReturn(selector, 0xFFU,
+                                   fProvider->handleSetStrobeState(args->scalarInput[0] != 0ULL));
         case 97U: /* SetLidarState(bool) */
-            fProvider->fLidarState = (args->scalarInput[0] != 0ULL);
-            fProvider->setProperty("LidarState", fProvider->fLidarState ? kOSBooleanTrue : kOSBooleanFalse);
-            return kIOReturnSuccess;
+            IOLockLock(fProvider->fCtrlLock);
+            ctrl->lidar_state = (args->scalarInput[0] != 0ULL) ? 1U : 0U;
+            IOLockUnlock(fProvider->fCtrlLock);
+            fProvider->setProperty("LidarState", (args->scalarInput[0] != 0ULL) ? kOSBooleanTrue : kOSBooleanFalse);
+            return recordAndReturn(selector, FUXI_H16_CH_LIDAR, kIOReturnSuccess);
         case 99U: /* GetChannelStreamStats(chan) -> 8B */ {
             const uint32_t ch = static_cast<uint32_t>(args->scalarInput[0]);
-            if (ch >= fProvider->fNumChannels) {
-                return kIOReturnNoResources;
+            if (ch >= ctrl->num_channels) {
+                return recordAndReturn(selector, 0xFFU, kIOReturnNoResources);
             }
-            uint64_t total = 0ULL;
-            IOLockLock(fProvider->fLock);
-            total = fProvider->fStreamTotalAbs[ch];
-            fProvider->fStreamTotalAbs[ch] = 0ULL;
-            IOLockUnlock(fProvider->fLock);
-            return writeArgsStructOut(args, &total, sizeof(total));
+            IOLockLock(fProvider->fCtrlLock);
+            const uint64_t total = ctrl->ch[ch].stream_total_abs;
+            ctrl->ch[ch].stream_total_abs = 0ULL;
+            IOLockUnlock(fProvider->fCtrlLock);
+            return recordAndReturn(selector, static_cast<uint8_t>(ch),
+                                   writeArgsStructOut(args, &total, sizeof(total)));
         }
         case 100U: /* GetPowerTimeStats -> 16B */ {
-            uint64_t times[2] = { fProvider->fPowerOnTimeNs, mach_absolute_time() };
-            return writeArgsStructOut(args, times, sizeof(times));
+            IOLockLock(fProvider->fCtrlLock);
+            const uint64_t on_ns = ctrl->power_on_time_ns;
+            IOLockUnlock(fProvider->fCtrlLock);
+            uint64_t times[2] = { on_ns, mach_absolute_time() };
+            return recordAndReturn(selector, 0xFFU, writeArgsStructOut(args, times, sizeof(times)));
         }
-        case 101U: /* PublishInfoToRegistry(namePtr, nameLen, dataPtr, dataLen) */
-            return fProvider->handlePublishInfoToRegistry(
-                fTask,
-                args->scalarInput[0],
-                static_cast<uint32_t>(args->scalarInput[1]),
-                args->scalarInput[2],
-                static_cast<uint32_t>(args->scalarInput[3]));
-        case 102U: /* GetChannelLSCPolyCoeffs(chan, cfgIdx) -> 72B */ {
-            const uint32_t ch = static_cast<uint32_t>(args->scalarInput[0]);
+        case 101U: /* PublishInfoToRegistry */
+            return recordAndReturn(selector, 0xFFU,
+                                   fProvider->handlePublishInfoToRegistry(
+                                       fTask,
+                                       args->scalarInput[0],
+                                       static_cast<uint32_t>(args->scalarInput[1]),
+                                       args->scalarInput[2],
+                                       static_cast<uint32_t>(args->scalarInput[3])));
+        case 102U: /* GetChannelLSCPolyCoeffs(chan, cfgIdx) -> 72B (7 x int64 Q7.56) */ {
+            const uint32_t ch  = static_cast<uint32_t>(args->scalarInput[0]);
             const uint32_t cfg = static_cast<uint32_t>(args->scalarInput[1]);
-            if (ch >= fProvider->fNumChannels) {
-                return kIOReturnNoResources;
+            if (ch >= ctrl->num_channels) {
+                return recordAndReturn(selector, 0xFFU, kIOReturnNoResources);
             }
-            uint8_t lsc[72]{};
-            const uint32_t probed = fProvider->channelProbed(ch, nullptr) ? 1U : 0U;
-            if (!fuxi_h16_fill_lsc_poly(ch, cfg, probed, lsc)) {
-                return kIOReturnBadArgument;
+            const bool probed = !(ch == FUXI_H16_CH_REAR_TELE && !ctrl->tele_enabled) &&
+                                (opsChannelProbed(nullptr, ch, nullptr) != 0);
+            QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
+            QcomCamLscTable lsc{};
+            const QcomCamLscTable *lsc_ptr = nullptr;
+            if (probed && fuxi_h16_channel_to_sensor(ch, &sid, nullptr) &&
+                qcom_camera_get_lsc(sid, &lsc) == 0 && lsc.valid) {
+                lsc_ptr = &lsc;
             }
-            return writeArgsStructOut(args, lsc, sizeof(lsc));
+            uint8_t poly[FUXI_H16_LSC_POLY_BYTES]{};
+            if (!fuxi_h16_fill_lsc_poly_from_lsc(ch, cfg, probed ? 1U : 0U, lsc_ptr, poly)) {
+                return recordAndReturn(selector, static_cast<uint8_t>(ch), kIOReturnBadArgument);
+            }
+            return recordAndReturn(selector, static_cast<uint8_t>(ch),
+                                   writeArgsStructOut(args, poly, sizeof(poly)));
         }
-        case 104U: /* GetISPVersionRev -> {ver, rev} */
-            args->scalarOutput[0] = fProvider->fIspVersion;
-            args->scalarOutput[1] = fProvider->fIspRevision;
-            return kIOReturnSuccess;
+        case 104U: /* GetISPVersionRev -> {ver, rev} (matches 0x0632 word order) */
+            args->scalarOutput[0] = ctrl->isp_version;
+            args->scalarOutput[1] = ctrl->isp_revision;
+            return recordAndReturn(selector, 0xFFU, kIOReturnSuccess);
         case 105U: /* IsISPPoweredOffAndIdle */
-            args->scalarOutput[0] = (!fProvider->fPoweredOn && fProvider->fStreamingMask == 0U) ? 1ULL : 0ULL;
-            return kIOReturnSuccess;
+            IOLockLock(fProvider->fCtrlLock);
+            args->scalarOutput[0] = (!ctrl->powered_on && ctrl->streaming_mask == 0U) ? 1ULL : 0ULL;
+            IOLockUnlock(fProvider->fCtrlLock);
+            return recordAndReturn(selector, 0xFFU, kIOReturnSuccess);
         default: {
-            /* Zero-fill any fixed-size diagnostic struct outputs cleanly so callers see valid buffers. */
             if (spec->out_struct_size > 0U && spec->out_struct_size != FUXI_H16_VAR_STRUCT &&
                 spec->out_struct_size <= 8192U) {
                 uint8_t *z = static_cast<uint8_t *>(IOMalloc(spec->out_struct_size));
-                if (!z) return kIOReturnNoMemory;
+                if (!z) return recordAndReturn(selector, 0xFFU, kIOReturnNoMemory);
                 memset(z, 0, spec->out_struct_size);
                 IOReturn wr = writeArgsStructOut(args, z, spec->out_struct_size);
                 IOFree(z, spec->out_struct_size);
-                return wr;
+                return recordAndReturn(selector, 0xFFU, wr);
             }
-            return kIOReturnSuccess;
+            return recordAndReturn(selector, 0xFFU, kIOReturnSuccess);
         }
         }
     }
@@ -1701,6 +1834,21 @@ OSDefineMetaClassAndStructors(AppleH16CamIn, IOService)
 OSDefineMetaClassAndStructors(AppleH16CamInUserClient, IOUserClient)
 static_assert(sizeof(AppleH16CamIn) <= 4096U, "AppleH16CamIn instance must fit well below 16 KiB OSMetaClass limit");
 static_assert(sizeof(AppleH16CamInUserClient) <= 4096U, "AppleH16CamInUserClient instance must fit well below 16 KiB OSMetaClass limit");
+
+extern "C" void fuxi_apple_h16_get_stats(int32_t out_stats[16])
+{
+    if (!out_stats) return;
+    for (uint32_t i = 0U; i < 16U; ++i) {
+        out_stats[i] = __atomic_load_n(&native_h16_stats[i], __ATOMIC_RELAXED);
+    }
+}
+
+extern "C" uint32_t fuxi_apple_h16_get_diag_ring(FuxiH16DiagEntry *out_entries, uint32_t max_entries)
+{
+    AppleH16CamIn *svc = __atomic_load_n(&gH16Service, __ATOMIC_ACQUIRE);
+    if (!svc) return 0U;
+    return svc->copyDiagSnapshot(out_entries, max_entries);
+}
 
 extern "C" void fuxi_apple_h16_camin_start(void)
 {
@@ -1718,7 +1866,6 @@ extern "C" void fuxi_apple_h16_camin_start(void)
         return;
     }
 
-    /* Prefer the /arm-io/isp IOService nub created by CameraProbe; fall back to platform. */
     IOService *parent = nullptr;
     IORegistryEntry *ispEntry = IORegistryEntry::fromPath("/arm-io/isp", gIODTPlane);
     if (ispEntry) {

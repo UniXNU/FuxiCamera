@@ -1,0 +1,4 @@
+#ifndef STUB_IOKIT_IOPLATFORMEXPERT_H
+#define STUB_IOKIT_IOPLATFORMEXPERT_H
+#include <IOKit/IOService.h>
+#endif

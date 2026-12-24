@@ -163,17 +163,32 @@ int      qcom_camera_set_ois_gyro_role(uint32_t idx, int is_master);
 int      qcom_camera_get_ois_info(QcomCamSensorId id, QcomCamOisInfo *out);
 int      qcom_camera_read_ois_hall(uint32_t idx, uint64_t qtime_ns, QcomCamOisHallBatch *out_samples);
 int      qcom_camera_get_eeprom(QcomCamSensorId id, QcomCamEepromCal *out);
+int      qcom_camera_get_lsc(QcomCamSensorId id, QcomCamLscTable *out);
 
 /* Synchronized QcomPmicFlash hooks (weak extern "C" link, safe when QcomPmicFlash absent) */
 int  qcom_camera_flash_available(void);
 int  qcom_camera_set_flash_mode(uint32_t idx, QcomCamFlashMode mode);
+int  qcom_camera_set_torch_cct(uint32_t level_milli, uint32_t warm_permille);
 int  qcom_camera_capture_still_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h,
                                     int use_flash, uint32_t timeout_ms);
+int  qcom_camera_capture_still_nv12_strided(uint32_t idx, uint8_t *y_dst, uint32_t y_stride,
+                                            uint8_t *uv_dst, uint32_t uv_stride,
+                                            uint32_t dst_w, uint32_t dst_h,
+                                            int use_flash, uint32_t warm_permille,
+                                            uint32_t timeout_ms, uint32_t *out_flash_fired,
+                                            uint32_t *out_strobe_ma, uint32_t *out_strobe_cct);
+int  qcom_camera_capture_still_bgra_strided(uint32_t idx, uint8_t *bgra_dst, uint32_t bgra_stride,
+                                            uint32_t dst_w, uint32_t dst_h,
+                                            int use_flash, uint32_t warm_permille,
+                                            uint32_t timeout_ms, uint32_t *out_flash_fired,
+                                            uint32_t *out_strobe_ma, uint32_t *out_strobe_cct);
 
 /* Unified single-master 3A (AE/AWB) & Chromatix ISP controls + V57AP META telemetry */
 int  qcom_camera_set_ae_lock(uint32_t idx, int lock);
 int  qcom_camera_set_ae_bias(uint32_t idx, int32_t bias_ev_q8);
 int  qcom_camera_set_ae_roi(uint32_t idx, const QcomCamAeRoi *roi);
+int  qcom_camera_set_ae_metering(uint32_t idx, QcomCamAeMeterMode mode);
+int  qcom_camera_set_ae_max_gain(uint32_t idx, uint32_t max_gain_q8);
 int  qcom_camera_set_manual_ae(uint32_t idx, uint64_t shutter_ns, uint32_t again_q8);
 int  qcom_camera_set_awb_lock(uint32_t idx, int lock);
 int  qcom_camera_set_manual_awb(uint32_t idx, uint32_t r_gain_q12, uint32_t g_gain_q12, uint32_t b_gain_q12);

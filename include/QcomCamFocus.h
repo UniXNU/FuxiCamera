@@ -531,6 +531,8 @@ void     qcom_cam_ae_set_auto(QcomCamAeState *ae, int auto_enable);
 void     qcom_cam_ae_set_lock(QcomCamAeState *ae, int lock);
 void     qcom_cam_ae_set_bias(QcomCamAeState *ae, int32_t ev_bias_q8);
 int      qcom_cam_ae_set_roi(QcomCamAeState *ae, const QcomCamAeRoi *roi);
+void     qcom_cam_ae_set_metering(QcomCamAeState *ae, QcomCamAeMeterMode mode);
+void     qcom_cam_ae_set_max_gain(QcomCamAeState *ae, uint32_t max_gain_q8);
 void     qcom_cam_ae_set_manual(QcomCamAeState *ae, uint64_t shutter_ns, uint32_t again_q8);
 uint32_t qcom_cam_ae_frame_isp_dgain_q8(const QcomCamAeState *ae, uint32_t frame_seq);
 /* Unified Chromatix N+2 AE step (16x16 metering, FrameSA, SatPrevSA, DarkPrevSA, knee table, anti-banding). */

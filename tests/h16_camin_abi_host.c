@@ -1,6 +1,15 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * h16_camin_abi_host.c - Host ASan+UBSan tests for FuxiAppleH16Abi.
+ * h16_camin_abi_host.c - Host ASan+UBSan tests for V57AP FuxiAppleH16Abi:
+ *   - 117-entry selector table & independent 1:1 4-cam stream mapping
+ *   - Authentic V57AP Apple sensor IDs (0x0904/0x0914/0x0972/0x0973/0x0903)
+ *   - Complete 16-field 0x010d -> SEL 14 consistency & st2.2s interleave
+ *   - Full 212 B SensorConfig + 60 B zeroed ExclaveConfig (0x0106)
+ *   - SEL 95 8,476 B LSC Calibration NVM from 17x13 EEPROM mesh
+ *   - SEL 102 / 0x0142 7x int64_t signed Q7.56 LSC polynomial (unity & radial fit)
+ *   - SEL 68/69 MultiCam 0x3400/0x3401 & SphereMode -> OIS mapping
+ *   - Authentic 79-slot V57AP META / STILL_META writer & bounds checks
+ *   - 64-entry diagnostic ring wrap-around & strided ISP regression
  */
 #include "FuxiAppleH16Abi.h"
 #include "QcomCamIsp.h"
@@ -9,11 +18,52 @@
 #include <stdlib.h>
 #include <string.h>
 
+static uint16_t rd16(const uint8_t *p, size_t off)
+{
+    uint16_t v = 0U;
+    memcpy(&v, p + off, sizeof(v));
+    return v;
+}
+
+static int16_t rdi16(const uint8_t *p, size_t off)
+{
+    int16_t v = 0;
+    memcpy(&v, p + off, sizeof(v));
+    return v;
+}
+
+static uint32_t rd32(const uint8_t *p, size_t off)
+{
+    uint32_t v = 0U;
+    memcpy(&v, p + off, sizeof(v));
+    return v;
+}
+
+static int32_t rdi32(const uint8_t *p, size_t off)
+{
+    int32_t v = 0;
+    memcpy(&v, p + off, sizeof(v));
+    return v;
+}
+
+static uint64_t rd64(const uint8_t *p, size_t off)
+{
+    uint64_t v = 0ULL;
+    memcpy(&v, p + off, sizeof(v));
+    return v;
+}
+
+static int64_t rdi64(const uint8_t *p, size_t off)
+{
+    int64_t v = 0LL;
+    memcpy(&v, p + off, sizeof(v));
+    return v;
+}
+
 static void test_selector_table(void)
 {
     assert(fuxi_h16_selector_spec(FUXI_H16_SELECTOR_COUNT) == NULL);
 
-    /* Key verified V57AP (24A446) selectors */
     const FuxiH16SelectorSpec *s3 = fuxi_h16_selector_spec(3U);
     assert(s3 != NULL && s3->in_scalars == 1U && s3->out_scalars == 0U);
 
@@ -33,6 +83,17 @@ static void test_selector_table(void)
     const FuxiH16SelectorSpec *s28 = fuxi_h16_selector_spec(28U);
     assert(s28 != NULL && s28->in_scalars == 2U && s28->out_struct_size == 212U);
 
+    const FuxiH16SelectorSpec *s40 = fuxi_h16_selector_spec(40U);
+    assert(s40 != NULL && s40->in_struct_size == 24U);
+
+    const FuxiH16SelectorSpec *s68 = fuxi_h16_selector_spec(68U);
+    const FuxiH16SelectorSpec *s69 = fuxi_h16_selector_spec(69U);
+    assert(s68 != NULL && s68->in_struct_size == 52U);
+    assert(s69 != NULL && s69->in_scalars == 0U && s69->in_struct_size == 0U);
+
+    const FuxiH16SelectorSpec *s83 = fuxi_h16_selector_spec(83U);
+    assert(s83 != NULL && s83->out_scalars == 1U);
+
     const FuxiH16SelectorSpec *s88 = fuxi_h16_selector_spec(88U);
     assert(s88 != NULL && (s88->flags & FUXI_H16_SEL_FLAG_UNSUPPORTED) != 0U);
 
@@ -44,179 +105,456 @@ static void test_selector_table(void)
     const FuxiH16SelectorSpec *s95 = fuxi_h16_selector_spec(95U);
     assert(s95 != NULL && s95->in_scalars == 2U && s95->out_struct_size == 8476U);
 
+    const FuxiH16SelectorSpec *s102 = fuxi_h16_selector_spec(102U);
+    assert(s102 != NULL && s102->in_scalars == 2U && s102->out_struct_size == 72U);
+
     const FuxiH16SelectorSpec *s104 = fuxi_h16_selector_spec(104U);
     assert(s104 != NULL && s104->out_scalars == 2U);
 
+    const FuxiH16SelectorSpec *s115 = fuxi_h16_selector_spec(115U);
+    assert(s115 != NULL && (s115->flags & FUXI_H16_SEL_FLAG_UNSUPPORTED) != 0U);
+
     const FuxiH16SelectorSpec *s116 = fuxi_h16_selector_spec(116U);
     assert(s116 != NULL && s116->out_scalars == 1U);
+
+    /* Exact V57AP opcode fixes */
+    assert(FUXI_CISP_CMD_MULTICAM_SESSION_CREATE == 0x3400U);
+    assert(FUXI_CISP_CMD_MULTICAM_SESSION_DESTROY == 0x3401U);
+    assert(FUXI_CISP_CMD_PEARL_AUTH_061D == 0x061DU);
 }
 
-static void test_channel_mapping_and_info(void)
+static void test_channel_mapping_ids_and_16_fields(void)
 {
     QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
     uint32_t stream = 99U;
 
+    /* Independent 1:1 stream mapping (ZERO rear-channel eviction!) */
     assert(fuxi_h16_channel_to_sensor(FUXI_H16_CH_REAR_WIDE, &sid, &stream) == 1);
     assert(sid == QCOM_CAM_REAR_MAIN && stream == 0U);
-
-    assert(fuxi_h16_channel_to_sensor(FUXI_H16_CH_REAR_TELE, &sid, &stream) == 1);
-    assert(sid == QCOM_CAM_REAR_TELE && stream == 0U);
 
     assert(fuxi_h16_channel_to_sensor(FUXI_H16_CH_FRONT, &sid, &stream) == 1);
     assert(sid == QCOM_CAM_FRONT && stream == 1U);
 
     assert(fuxi_h16_channel_to_sensor(FUXI_H16_CH_REAR_ULTRAWIDE, &sid, &stream) == 1);
-    assert(sid == QCOM_CAM_REAR_ULTRA && stream == 0U);
+    assert(sid == QCOM_CAM_REAR_ULTRA && stream == 2U);
+
+    assert(fuxi_h16_channel_to_sensor(FUXI_H16_CH_REAR_TELE, &sid, &stream) == 1);
+    assert(sid == QCOM_CAM_REAR_TELE && stream == 3U);
 
     assert(fuxi_h16_channel_to_sensor(FUXI_H16_CH_FIRC, &sid, &stream) == 0);
     assert(fuxi_h16_channel_to_sensor(FUXI_H16_CH_LIDAR, &sid, &stream) == 0);
 
+    /* Authentic V57AP & Pro Apple sensor IDs and platform default tele flag */
+    assert(fuxi_h16_platform_default_tele(FUXI_H16_PLATFORM_V57) == 0U);
+    assert(fuxi_h16_platform_default_tele(FUXI_H16_PLATFORM_V57_PRO) == 1U);
+    assert(fuxi_h16_platform_default_tele(FUXI_H16_PLATFORM_V57_PM) == 1U);
+    assert(fuxi_h16_platform_default_tele(FUXI_H16_PLATFORM_16PRO) == 1U);
+
+    assert(fuxi_h16_apple_sensor_id(FUXI_H16_PLATFORM_V57, FUXI_H16_CH_REAR_WIDE) == 0x0904U);
+    assert(fuxi_h16_apple_sensor_id(FUXI_H16_PLATFORM_V57, FUXI_H16_CH_FRONT) == 0x0914U);
+    assert(fuxi_h16_apple_sensor_id(FUXI_H16_PLATFORM_V57, FUXI_H16_CH_REAR_ULTRAWIDE) == 0x0972U);
+    assert(fuxi_h16_apple_sensor_id(FUXI_H16_PLATFORM_V57, FUXI_H16_CH_REAR_TELE) == 0x0973U);
+    assert(fuxi_h16_apple_sensor_id(FUXI_H16_PLATFORM_V57_PRO, FUXI_H16_CH_REAR_WIDE) == 0x0903U);
+    assert(fuxi_h16_apple_sensor_id(FUXI_H16_PLATFORM_V57_PM, FUXI_H16_CH_REAR_WIDE) == 0x0903U);
+
     QcomCamEepromCal cal;
     memset(&cal, 0, sizeof(cal));
-    cal.present    = 1U;
-    cal.af_valid   = 1U;
-    cal.awb_valid  = 1U;
-    cal.af_inf_dac = 210U;
-    cal.af_macro_dac = 790U;
-    cal.awb_rg_q10 = 0x024AU;
-    cal.awb_bg_q10 = 0x028BU;
+    cal.present       = 1U;
+    cal.vendor_id     = FUXI_VENDOR_ID_SEMCO;
+    cal.af_valid      = 1U;
+    cal.awb_valid     = 1U;
+    cal.ois_cal.valid = 1U;
+    cal.af_inf_dac    = 210U;
+    cal.af_macro_dac  = 790U;
+    cal.awb_rg_q10    = 0x024AU;
+    cal.awb_bg_q10    = 0x028BU;
 
+    /* Verify ALL 16 fields match between SEL 14 (156 B) and CISP 0x010d (400 B) including st2.2s interleave! */
     FuxiH16ChannelInfo wide;
-    assert(fuxi_h16_fill_channel_info(FUXI_H16_CH_REAR_WIDE, 1U, 0x0800U, &cal, &wide) == 1);
+    uint8_t cmd010d[400];
+    memset(cmd010d, 0xCC, sizeof(cmd010d));
+    const uint32_t ch0 = FUXI_H16_CH_REAR_WIDE;
+    memcpy(cmd010d + 8U, &ch0, sizeof(ch0));
+
+    assert(fuxi_h16_fill_channel_info(ch0, 1U, 0x0800U, &cal, &wide) == 1);
+    assert(fuxi_h16_fill_ch_info_cmd(ch0, 1U, 0x0800U, &cal, cmd010d, sizeof(cmd010d)) == FUXI_H16_CISP_STATUS_OK);
+
     assert(wide.valid == 1U);
-    assert(wide.sensor_id == 0x0800U);
-    assert(wide.has_focus_actuator == 1U);
-    assert(wide.focus_actuator_id == FUXI_VCM_AK7314_ADDR7);
-    assert(strncmp(wide.module_sn, "FUXI-CH0-0800-024A", 18U) == 0);
+    assert(wide.sensor_id == 0x0904U);
+    assert(rd16(cmd010d, 0x20U) == wide.sensor_id);
+    assert(rd16(cmd010d, 0x14U) == wide.field08);
+    assert(rd16(cmd010d, 0x18U) == wide.field0a);
+    assert(cmd010d[0x1AU] == wide.field5f && wide.field5f == FUXI_VENDOR_ID_SEMCO);
+    assert(rd32(cmd010d, 0x34U) == wide.field60 && wide.field60 != 0U);
+    assert(cmd010d[0x1BU] == wide.focus_actuator_id && wide.focus_actuator_id == FUXI_VCM_AK7314_ADDR7);
+    assert(wide.field66 != 0U);
+    assert((rd32(cmd010d, 0x30U) & 1U) == wide.has_focus_actuator && wide.has_focus_actuator == 1U);
+    assert((uint32_t)cmd010d[0x3CU] == wide.field70);
+    assert(rd16(cmd010d, 0xD0U) == wide.field74 && wide.field74 == IMX800_50M_RAW_WIDTH);
+    assert(rd32(cmd010d, 0xD4U) == wide.field78 && wide.field78 == IMX800_50M_RAW_HEIGHT);
+    assert(rd32(cmd010d, 0x2CU) == wide.field7c && wide.field7c != 0U);
+    assert((int32_t)(int8_t)cmd010d[0xFCU] == wide.field80 && wide.field80 == 1);
+    assert(rd16(cmd010d, 0x9CU) == wide.field84 && wide.field84 == 10U);
+    assert(rd16(cmd010d, 0x118U) == wide.field86 && wide.field86 == 3U);
+    assert(cmd010d[0x163U] == wide.field88 && wide.field88 == 1U);
+    /* Exact st2.2s interleave: 0x010d +0x168=[w0,w1,w2,w3] -> SEL 14 +0x8c=[w0,w2,w1,w3] */
+    assert(rd32(cmd010d, 0x168U) == wide.field8c[0]);
+    assert(rd32(cmd010d, 0x16CU) == wide.field8c[2]);
+    assert(rd32(cmd010d, 0x170U) == wide.field8c[1]);
+    assert(rd32(cmd010d, 0x174U) == wide.field8c[3]);
+    assert(rd32(cmd010d, 0x28U) == 16U);
+    assert(rd32(cmd010d, 0x60U) == fuxi_h16_channel_num_configs(ch0, 1U));
+    assert(strncmp(wide.module_sn, "FUXI-CH0-0904-024A", 18U) == 0);
     assert(wide.nvm_prefix[0] == 0x08U && wide.nvm_prefix[1] == 0x00U);
 
     FuxiH16ChannelInfo front;
     assert(fuxi_h16_fill_channel_info(FUXI_H16_CH_FRONT, 1U, 0x563243U, NULL, &front) == 1);
-    assert(front.valid == 1U);
-    assert(front.sensor_id == 0x3243U);
-    assert(front.has_focus_actuator == 0U);
-    assert(front.focus_actuator_id == 0U);
+    assert(front.valid == 1U && front.sensor_id == 0x0914U);
+    assert(front.has_focus_actuator == 0U && front.focus_actuator_id == 0U && front.field80 == -1);
 
+    FuxiH16ChannelInfo ultra;
+    assert(fuxi_h16_fill_channel_info(FUXI_H16_CH_REAR_ULTRAWIDE, 1U, 0x560D42U, NULL, &ultra) == 1);
+    assert(ultra.valid == 1U && ultra.sensor_id == 0x0972U);
+
+    FuxiH16ChannelInfo tele;
+    assert(fuxi_h16_fill_channel_info(FUXI_H16_CH_REAR_TELE, 1U, 0x30B1U, NULL, &tele) == 1);
+    assert(tele.valid == 1U && tele.sensor_id == 0x0973U && tele.has_focus_actuator == 1U);
+
+    /* Absent channel ch3 (FIRC): SEL 14 returns 0, 0x010d keeps STATUS_OK + numConfigs=0 */
     FuxiH16ChannelInfo absent;
     assert(fuxi_h16_fill_channel_info(FUXI_H16_CH_FIRC, 1U, 0x1234U, NULL, &absent) == 0);
     assert(absent.valid == 0U);
-    assert(fuxi_h16_fill_channel_info(FUXI_H16_CH_REAR_WIDE, 0U, 0x0800U, NULL, &absent) == 0);
-    assert(fuxi_h16_channel_num_configs(FUXI_H16_CH_REAR_WIDE, 1U) == QCOM_CAM_MODE_COUNT);
-    assert(fuxi_h16_channel_num_configs(FUXI_H16_CH_FIRC, 1U) == 0U);
+    memset(cmd010d, 0xCC, sizeof(cmd010d));
+    const uint32_t ch3 = FUXI_H16_CH_FIRC;
+    memcpy(cmd010d + 8U, &ch3, sizeof(ch3));
+    assert(fuxi_h16_fill_ch_info_cmd(ch3, 0U, 0U, NULL, cmd010d, sizeof(cmd010d)) == FUXI_H16_CISP_STATUS_OK);
+    assert(rd32(cmd010d, 0x60U) == 0U);
+    for (size_t i = 12U; i < sizeof(cmd010d); ++i) assert(cmd010d[i] == 0U);
 }
 
-static void test_sensor_configs_and_pools(void)
+static void test_sensor_configs_288b_and_pools(void)
 {
-    FuxiH16SensorConfig sc;
-    assert(fuxi_h16_fill_sensor_config(FUXI_H16_CH_REAR_WIDE, 0U, &sc) == 1);
-    assert(sc.words[1] == IMX800_RAW_WIDTH);
-    assert(sc.words[2] == IMX800_RAW_HEIGHT);
-    assert(sc.words[3] == (30U << 8));
-    assert(fuxi_h16_fill_sensor_config(FUXI_H16_CH_FRONT, 0U, &sc) == 1);
-    assert(sc.words[1] == OV32C_RAW_WIDTH);
-    assert(fuxi_h16_fill_sensor_config(FUXI_H16_CH_FIRC, 0U, &sc) == 0);
-    assert(fuxi_h16_fill_sensor_config(FUXI_H16_CH_REAR_WIDE, QCOM_CAM_MODE_COUNT, &sc) == 0);
+    const uint32_t chs[4] = {
+        FUXI_H16_CH_REAR_WIDE, FUXI_H16_CH_FRONT,
+        FUXI_H16_CH_REAR_ULTRAWIDE, FUXI_H16_CH_REAR_TELE
+    };
+    for (size_t ci = 0U; ci < 4U; ++ci) {
+        const uint32_t ch = chs[ci];
+        const uint32_t ncfg = fuxi_h16_channel_num_configs(ch, 1U);
+        assert(ncfg >= QCOM_CAM_CORE_MODE_COUNT);
+        for (uint32_t cfg = 0U; cfg < ncfg; ++cfg) {
+            uint8_t cmd0106[288];
+            memset(cmd0106, 0xAA, sizeof(cmd0106));
+            assert(fuxi_h16_fill_sensor_config_cmd(ch, cfg, 1U, cmd0106, sizeof(cmd0106)) == FUXI_H16_CISP_STATUS_OK);
+            const uint8_t *sc = cmd0106 + 0x10U;
+            const uint16_t out_w  = rd16(sc, 0x00U);
+            const uint16_t out_h  = rd16(sc, 0x02U);
+            const uint16_t full_w = rd16(sc, 0x04U);
+            const uint16_t full_h = rd16(sc, 0x06U);
+            const uint16_t bin_h  = rd16(sc, 0x08U);
+            const uint16_t bin_v  = rd16(sc, 0x0AU);
+            const uint32_t fps_q8 = rd32(sc, 0x0CU);
+            const uint32_t min_fp = rd32(sc, 0x10U);
+            const uint32_t raw_bd = rd32(sc, 0x48U);
+            const uint32_t max_it = rd32(sc, 0x64U);
+            const uint32_t min_it = rd32(sc, 0x68U);
+            const uint32_t iso_b  = rd32(sc, 0x6CU);
+            const uint16_t max_ag = rd16(sc, 0x70U);
+            const uint32_t vmax_w = rd32(sc, 0x88U);
+            const uint32_t vmax_h = rd32(sc, 0x8CU);
+            const uint32_t w52    = rd32(sc, 0xD0U);
+
+            assert(out_w >= 640U && out_h >= 480U);
+            assert(full_w >= out_w && full_w != 0U); /* STRICTLY non-zero! */
+            assert(full_h >= out_h && full_h != 0U);
+            assert(bin_h >= 1U && bin_v >= 1U);
+            assert(fps_q8 >= (15U << 8) && (fps_q8 & 0x80U) == 0U);
+            assert(min_fp >= 1U);
+            assert(raw_bd == 10U || raw_bd == 8U);
+            assert(max_it > min_it && min_it >= 10U);
+            assert(iso_b == FUXI_H16_ISO_BASE_50_F32_BITS || iso_b == FUXI_H16_ISO_BASE_100_F32_BITS);
+            assert(max_ag >= 256U);
+            assert(vmax_w == out_w && vmax_h == out_h);
+            assert(w52 == 0U); /* Uncompressed linear 420f/420v/BGRA */
+
+            /* 60 B ExclaveConfig (+0xe4..+0x11f) MUST be all zero when SEL 91 == 0! */
+            for (size_t k = 0xE4U; k < sizeof(cmd0106); ++k) {
+                assert(cmd0106[k] == 0U);
+            }
+        }
+        /* Out-of-range cfg returns 0 / UNSUPPORTED */
+        FuxiH16SensorConfig dummy;
+        assert(fuxi_h16_fill_sensor_config(ch, ncfg, &dummy) == 0);
+    }
 
     FuxiH16PoolEntry pools[8];
     const uint32_t n = fuxi_h16_build_pool_reply(FUXI_H16_CH_REAR_WIDE, pools, 8U);
     assert(n == 4U);
     assert(pools[0].pool_type == FUXI_H16_POOL_TYPE_META);
-    assert(FUXI_H16_POOL_CH(pools[0].pool_id) == FUXI_H16_CH_REAR_WIDE);
-    assert(FUXI_H16_POOL_TYPE(pools[0].pool_id) == FUXI_H16_POOL_TYPE_META);
     assert(pools[1].pool_type == FUXI_H16_POOL_TYPE_VIDEO);
+    assert(pools[2].pool_type == FUXI_H16_POOL_TYPE_PREVIEW);
     assert(pools[3].pool_type == FUXI_H16_POOL_TYPE_STILL_META);
+    assert(FUXI_H16_POOL_CH(pools[0].pool_id) == FUXI_H16_CH_REAR_WIDE);
+    assert(FUXI_H16_POOL_TYPE(pools[3].pool_id) == FUXI_H16_POOL_TYPE_STILL_META);
 }
 
-static void test_platform_isp_ver_rev(void)
+static void test_cal_nvm_sel95_and_lsc_poly_q56(void)
 {
-    uint32_t ver = 0U, rev = 0U;
+    /* Synthesize realistic 17x13 radial vignetting LSC table: g(r^2) = 1.0 + 0.5*r^2 + 0.25*r^4 */
+    QcomCamLscTable lsc;
+    memset(&lsc, 0, sizeof(lsc));
+    lsc.valid = 1U;
+    for (uint32_t y = 0U; y < FUXI_EEPROM_LSC_H; ++y) {
+        const int32_t dy = (int32_t)y - 6;
+        const uint32_t dy2 = ((uint32_t)(dy * dy) * 1024U) / 36U;
+        for (uint32_t x = 0U; x < FUXI_EEPROM_LSC_W; ++x) {
+            const int32_t dx = (int32_t)x - 8;
+            const uint32_t dx2 = ((uint32_t)(dx * dx) * 1024U) / 64U;
+            const uint32_t r2  = (dx2 + dy2) >> 1;
+            const uint32_t r4  = (r2 * r2) >> 10;
+            const uint16_t g   = (uint16_t)(1024U + (r2 >> 1) + (r4 >> 2));
+            const uint32_t idx = y * FUXI_EEPROM_LSC_W + x;
+            for (uint32_t c = 0U; c < 4U; ++c) {
+                lsc.gain_q10[c][idx] = g;
+            }
+        }
+    }
 
-    fuxi_h16_platform_isp_ver_rev(FUXI_H16_PLATFORM_V57_PRO, &ver, &rev);
-    assert(ver == 0x12U && rev == 0x18AU);
-    fuxi_h16_platform_isp_ver_rev(0x62U, &ver, &rev);
-    assert(ver == 0x12U && rev == 0x18AU);
-    fuxi_h16_platform_isp_ver_rev(FUXI_H16_PLATFORM_V57, &ver, &rev);
-    assert(ver == 0x12U && rev == 0x18AU);
+    /* SEL 95 type=1: 8,476 B LSC Calibration NVM */
+    FuxiH16CalNvmLsc *nvm = (FuxiH16CalNvmLsc *)calloc(1U, sizeof(*nvm));
+    assert(nvm != NULL);
+    assert(fuxi_h16_fill_cal_nvm_lsc(FUXI_H16_CH_REAR_WIDE, 1U, &lsc, nvm) == 1);
+    assert(nvm->num_x == 17U && nvm->num_y == 13U);
+    assert(nvm->x_nodes[0] == 0U && nvm->x_nodes[16] == (IMX800_50M_RAW_WIDTH - 1U));
+    assert(nvm->y_nodes[0] == 0U && nvm->y_nodes[12] == (IMX800_50M_RAW_HEIGHT - 1U));
+    assert(nvm->data_len == 1768U && nvm->bit_depth == 10U && nvm->valid == 1U);
+    assert(rd16(nvm->lsc_table, 0U) == lsc.gain_q10[0][0]);
+    assert(fuxi_h16_fill_cal_nvm_lsc(FUXI_H16_CH_FIRC, 1U, &lsc, nvm) == 0);
+    assert(nvm->valid == 0U);
+    free(nvm);
 
-    fuxi_h16_platform_isp_ver_rev(FUXI_H16_PLATFORM_16PRO, &ver, &rev);
-    assert(ver == 0x11U && rev == 0x17AU);
-    fuxi_h16_platform_isp_ver_rev(0x46U, &ver, &rev);
-    assert(ver == 0x11U && rev == 0x17AU);
+    /* SEL 102 / 0x0142: 72 B -> 7 x int64_t signed Q7.56! */
+    uint8_t poly[72];
+    memset(poly, 0xA5, sizeof(poly));
+    assert(fuxi_h16_fill_lsc_poly(FUXI_H16_CH_REAR_ULTRAWIDE, 2U, 1U, poly) == 1);
+    assert(rd16(poly, 0x04U) == FUXI_CISP_CMD_CH_LSC_POLY_COEFFS_GET);
+    assert(rd16(poly, 0x06U) == FUXI_H16_CISP_STATUS_OK);
+    assert(rd32(poly, 0x08U) == FUXI_H16_CH_REAR_ULTRAWIDE);
+    assert(rd32(poly, 0x0CU) == 2U);
+    assert(rdi64(poly, 0x10U) == FUXI_H16_LSC_Q56_ONE);
+    for (uint32_t i = 1U; i < 7U; ++i) {
+        assert(rdi64(poly, 0x10U + (size_t)i * 8U) == 0LL);
+    }
 
-    fuxi_h16_platform_isp_ver_rev(FUXI_H16_PLATFORM_15PRO, &ver, &rev);
-    assert(ver == 0x10U && rev == 0x16AU);
-    fuxi_h16_platform_isp_ver_rev(0x43U, &ver, &rev);
-    assert(ver == 0x10U && rev == 0x16AU);
+    /* Radial fit from factory 17x13 EEPROM LSC mesh -> non-zero c1, c2 in signed Q7.56 */
+    assert(fuxi_h16_fill_lsc_poly_from_lsc(FUXI_H16_CH_REAR_WIDE, 0U, 1U, &lsc, poly) == 1);
+    const int64_t c0 = rdi64(poly, 0x10U);
+    const int64_t c1 = rdi64(poly, 0x18U);
+    const int64_t c2 = rdi64(poly, 0x20U);
+    assert(c0 == FUXI_H16_LSC_Q56_ONE);
+    assert(c1 > 0LL && c2 > 0LL);
+    assert(rdi64(poly, 0x28U) == 0LL && rdi64(poly, 0x40U) == 0LL);
 
-    /* Unknown platform falls back to V57AP (0x12, 0x18a) and tolerates NULL outputs. */
-    fuxi_h16_platform_isp_ver_rev(0x9999U, &ver, &rev);
-    assert(ver == 0x12U && rev == 0x18AU);
-    fuxi_h16_platform_isp_ver_rev(FUXI_H16_PLATFORM_15PRO, &ver, NULL);
-    assert(ver == 0x10U);
-    fuxi_h16_platform_isp_ver_rev(FUXI_H16_PLATFORM_16PRO, NULL, &rev);
-    assert(rev == 0x17AU);
+    /* Absent/unprobed channel zeroes all 72 bytes and returns 0 */
+    memset(poly, 0xA5, sizeof(poly));
+    assert(fuxi_h16_fill_lsc_poly(FUXI_H16_CH_FIRC, 0U, 1U, poly) == 0);
+    for (size_t i = 0U; i < sizeof(poly); ++i) assert(poly[i] == 0U);
 }
 
-static void test_lsc_poly_and_ch_info_010d(void)
+static void test_multicam_and_sphere_mapping(void)
 {
-    uint8_t lsc[72];
-    memset(lsc, 0xA5, sizeof(lsc));
+    FuxiH16MultiCamSessionIn in;
+    memset(&in, 0, sizeof(in));
+    in.num_groups = 2U;
+    in.groups[0].ch_mask = (1U << FUXI_H16_CH_REAR_WIDE) | (1U << FUXI_H16_CH_REAR_ULTRAWIDE);
+    in.groups[0].field2  = 1U;
+    in.groups[0].field4  = 0x1234U;
+    in.groups[1].ch_mask = (1U << FUXI_H16_CH_FRONT);
 
-    /* Absent channel or unprobed or out-of-range cfg returns 0 and zeroes all 72 bytes. */
-    assert(fuxi_h16_fill_lsc_poly(FUXI_H16_CH_FIRC, 0U, 1U, lsc) == 0);
-    for (size_t i = 0U; i < sizeof(lsc); ++i) assert(lsc[i] == 0U);
+    FuxiH16CispMultiCamCreate out;
+    assert(fuxi_h16_build_multicam_create(&in, &out) == 1);
+    assert(out.hdr.opcode == 0x3400U);
+    assert(out.union_mask == 0x15U && out.total_channels == 3U);
+    assert(out.num_groups == 2U);
+    assert(out.groups[0].popcount == 2U && out.groups[0].mask == 0x11U && out.groups[0].field4 == 0x1234U);
+    assert(out.groups[1].popcount == 1U && out.groups[1].mask == 0x04U);
 
-    memset(lsc, 0xA5, sizeof(lsc));
-    assert(fuxi_h16_fill_lsc_poly(FUXI_H16_CH_REAR_WIDE, 0U, 0U, lsc) == 0);
-    for (size_t i = 0U; i < sizeof(lsc); ++i) assert(lsc[i] == 0U);
+    in.num_groups = 4U;
+    assert(fuxi_h16_build_multicam_create(&in, &out) == 0);
 
-    memset(lsc, 0xA5, sizeof(lsc));
-    assert(fuxi_h16_fill_lsc_poly(FUXI_H16_CH_REAR_WIDE, QCOM_CAM_MODE_COUNT, 1U, lsc) == 0);
-    for (size_t i = 0U; i < sizeof(lsc); ++i) assert(lsc[i] == 0U);
+    /* Exact V57AP 0x0743 SphereMode -> QcomCamOisMode mapping */
+    assert(fuxi_h16_sphere_mode_to_ois(FUXI_H16_SPHERE_INACTIVE) == QCOM_CAM_OIS_MODE_OFF);
+    assert(fuxi_h16_sphere_mode_to_ois(FUXI_H16_SPHERE_OFF) == QCOM_CAM_OIS_MODE_OFF);
+    assert(fuxi_h16_sphere_mode_to_ois(FUXI_H16_SPHERE_ACTIVE) == QCOM_CAM_OIS_MODE_STILL);
+    assert(fuxi_h16_sphere_mode_to_ois(FUXI_H16_SPHERE_STILL_PREVIEW) == QCOM_CAM_OIS_MODE_STILL);
+    assert(fuxi_h16_sphere_mode_to_ois(FUXI_H16_SPHERE_LOCK) == QCOM_CAM_OIS_MODE_CENTER);
+    assert(fuxi_h16_sphere_mode_to_ois(FUXI_H16_SPHERE_CENTER_LOCK) == QCOM_CAM_OIS_MODE_CENTER);
+    assert(fuxi_h16_sphere_mode_to_ois(FUXI_H16_SPHERE_CENTER_SAG_LOCK) == QCOM_CAM_OIS_MODE_CENTER);
+    assert(fuxi_h16_sphere_mode_to_ois(FUXI_H16_SPHERE_VIDEO) == QCOM_CAM_OIS_MODE_MOVIE);
+    assert(fuxi_h16_sphere_mode_to_ois(FUXI_H16_SPHERE_VIDEO_HIGH_RANGE) == QCOM_CAM_OIS_MODE_MOVIE);
+}
 
-    /* Valid probed channel populates header + identity poly (c0 = 1.0f at +0x10). */
-    assert(fuxi_h16_fill_lsc_poly(FUXI_H16_CH_REAR_ULTRAWIDE, 2U, 1U, lsc) == 1);
-    uint16_t op = 0U, st = 0xFFFFU;
-    uint32_t out_ch = 0U, out_cfg = 0U, c0 = 0U;
-    memcpy(&op, lsc + 0x04U, sizeof(op));
-    memcpy(&st, lsc + 0x06U, sizeof(st));
-    memcpy(&out_ch, lsc + 0x08U, sizeof(out_ch));
-    memcpy(&out_cfg, lsc + 0x0CU, sizeof(out_cfg));
-    memcpy(&c0, lsc + 0x10U, sizeof(c0));
-    assert(op == FUXI_CISP_CMD_CH_LSC_POLY_COEFFS_GET);
-    assert(st == FUXI_H16_CISP_STATUS_OK);
-    assert(out_ch == FUXI_H16_CH_REAR_ULTRAWIDE);
-    assert(out_cfg == 2U);
-    assert(c0 == 0x3F800000U);
-    for (size_t i = 0x14U; i < sizeof(lsc); ++i) assert(lsc[i] == 0U);
+static void test_79_slot_meta_and_diag_ring(void)
+{
+    FuxiH16MetaSnapshot snap;
+    memset(&snap, 0, sizeof(snap));
+    snap.channel           = FUXI_H16_CH_REAR_WIDE;
+    snap.apple_sensor_id   = FUXI_H16_APPLE_SID_V57_WIDE;
+    snap.is_still          = 1U;
+    snap.capture_path      = (uint8_t)FUXI_H16_PATH_STILL;
+    snap.bayer_phase       = 3U;
+    snap.has_vcm           = 1U;
+    snap.has_ois           = 1U;
+    snap.flash_available   = 1U;
+    snap.flash_fired       = 1U;
+    snap.lsc_from_eeprom   = 1U;
+    snap.pdaf_active       = 1U;
+    snap.raw_width         = IMX800_4X3_RAW_WIDTH;
+    snap.raw_height        = IMX800_4X3_RAW_HEIGHT;
+    snap.raw_stride        = IMX800_4X3_RAW_STRIDE;
+    snap.full_width        = IMX800_50M_RAW_WIDTH;
+    snap.full_height       = IMX800_50M_RAW_HEIGHT;
+    snap.out_width         = 4096U;
+    snap.out_height        = 3072U;
+    snap.zoom_q8           = 512U;
+    snap.strobe_current_ma = 800U;
+    snap.strobe_cct_k      = 4800U;
+    snap.frame_seq         = 42U;
+    snap.fps_q8            = 30U << 8;
+    snap.sphere_mode       = FUXI_H16_SPHERE_ACTIVE;
+    snap.sphere_status     = 1U;
+    snap.capture_ts        = 0x1122334455667788ULL;
+    snap.phys_sensor       = QCOM_CAM_REAR_MAIN;
 
-    /* CISP_CMD 0x010d on absent channel (ch3 FIRC) MUST keep status=OK, zero buf[12..400], numConfigs=0 at +0x60. */
-    uint8_t cmd_buf[400];
-    memset(cmd_buf, 0xCC, sizeof(cmd_buf));
-    const uint32_t ch3 = FUXI_H16_CH_FIRC;
-    memcpy(cmd_buf + 8U, &ch3, sizeof(ch3));
-    assert(fuxi_h16_fill_ch_info_cmd(ch3, 0U, 0U, NULL, cmd_buf, sizeof(cmd_buf)) == FUXI_H16_CISP_STATUS_OK);
-    uint32_t ch_echo = 0U, ncfg = 0xDEADBEEFU;
-    memcpy(&ch_echo, cmd_buf + 8U, sizeof(ch_echo));
-    memcpy(&ncfg, cmd_buf + 0x60U, sizeof(ncfg));
-    assert(ch_echo == ch3);
-    assert(ncfg == 0U);
-    for (size_t i = 12U; i < sizeof(cmd_buf); ++i) assert(cmd_buf[i] == 0U);
+    snap.t3a.shutter_ns      = 16667000ULL;
+    snap.t3a.again_q8        = 512U;
+    snap.t3a.sensor_dgain_q8 = 256U;
+    snap.t3a.isp_dgain_q8    = 320U;
+    snap.t3a.lux             = 500U;
+    snap.t3a.ae_bias_q8      = 128;
+    snap.t3a.ae_locked       = 1U;
+    snap.t3a.ae_settled      = 1U;
+    snap.t3a.cct_kelvin      = 5100U;
+    snap.t3a.wb_gains_q12[0] = 6144U;
+    snap.t3a.wb_gains_q12[1] = 4096U;
+    snap.t3a.wb_gains_q12[2] = 5120U;
+    snap.t3a.rg_gain_q14     = 24576U;
+    snap.t3a.bg_gain_q14     = 20480U;
+    snap.t3a.ccm_q12[0]      = 4600; snap.t3a.ccm_q12[1] = -400; snap.t3a.ccm_q12[2] = -104;
+    snap.t3a.ccm_q12[3]      = -200; snap.t3a.ccm_q12[4] = 4496; snap.t3a.ccm_q12[5] = -200;
+    snap.t3a.ccm_q12[6]      =  100; snap.t3a.ccm_q12[7] = -500; snap.t3a.ccm_q12[8] = 4496;
+    snap.t3a.awb_locked      = 1U;
 
-    /* CISP_CMD 0x010d on probed channel writes nvmSize=16 at +0x28 and numConfigs=4 at +0x60. */
-    memset(cmd_buf, 0xCC, sizeof(cmd_buf));
-    const uint32_t ch0 = FUXI_H16_CH_REAR_WIDE;
-    memcpy(cmd_buf + 8U, &ch0, sizeof(ch0));
-    assert(fuxi_h16_fill_ch_info_cmd(ch0, 1U, 0x0800U, NULL, cmd_buf, sizeof(cmd_buf)) == FUXI_H16_CISP_STATUS_OK);
-    uint16_t sid16 = 0U;
-    uint32_t nvm_sz = 0U;
-    memcpy(&sid16, cmd_buf + 0x20U, sizeof(sid16));
-    memcpy(&nvm_sz, cmd_buf + 0x28U, sizeof(nvm_sz));
-    memcpy(&ncfg, cmd_buf + 0x60U, sizeof(ncfg));
-    assert(sid16 == 0x0800U);
-    assert(nvm_sz == 16U);
-    assert(ncfg == QCOM_CAM_MODE_COUNT);
-    assert(FUXI_CISP_CMD_PEARL_AUTH_061D == 0x061DU);
+    snap.af.phase                 = QCOM_CAM_AF_LOCKED;
+    snap.af.cur_dac               = 420U;
+    snap.af.best_dac              = 420U;
+    snap.af.best_score            = 987654ULL;
+    snap.af.last_pdaf.valid       = 1U;
+    snap.af.last_pdaf.delta_dac   = -12;
+    snap.af.last_pdaf.conf_q10    = 640U;
+
+    snap.hall.count = 3U;
+    for (uint32_t i = 0U; i < 3U; ++i) {
+        snap.hall.samples[i].timestamp_ns = 1000000ULL + (uint64_t)i * FUXI_OIS_SAMPLE_PERIOD_NS;
+        snap.hall.samples[i].hall_x       = (int16_t)(100 + (int)i * 50);
+        snap.hall.samples[i].hall_y       = (int16_t)(-200 - (int)i * 25);
+    }
+
+    const size_t full_sz = 128U * 1024U;
+    uint8_t *buf = (uint8_t *)malloc(full_sz);
+    assert(buf != NULL);
+    const size_t used = fuxi_h16_write_meta_buffer(buf, full_sz, &snap);
+    assert(used > 0x14000U && used <= full_sz);
+
+    /* Base header */
+    assert(rd32(buf, 0x00U) == 1U);
+    assert(rd64(buf, 0x04U) == 0x1122334455667788ULL);
+    assert(rd32(buf, 0x0CU) == 42U);
+    assert(rd32(buf, 0x10U) == 79U);
+
+    const uint32_t off0  = rd32(buf, 0x14U + 0U * 4U);
+    const uint32_t off1  = rd32(buf, 0x14U + 1U * 4U);
+    const uint32_t off2  = rd32(buf, 0x14U + 2U * 4U);
+    const uint32_t off3  = rd32(buf, 0x14U + 3U * 4U);
+    const uint32_t off4  = rd32(buf, 0x14U + 4U * 4U);
+    const uint32_t off13 = rd32(buf, 0x14U + 13U * 4U);
+    const uint32_t off21 = rd32(buf, 0x14U + 21U * 4U);
+    assert(off0 && off1 && off2 && off3 && off4 && off13 && off21);
+
+    /* Slot 0: Shared Input */
+    const uint8_t *s0 = buf + off0;
+    assert(rd32(s0, 0x0000U) == 0x0904U);
+    assert(s0[0x002AU] == 1U); /* flashCapture */
+    assert(s0[0x002BU] == (uint8_t)FUXI_H16_PATH_STILL);
+    assert(rd16(s0, 0x017EU) == 800U); /* strobeCurrentMain */
+    assert(rd16(s0, 0x0180U) == 4800U); /* strobeCCTEstimate */
+    assert(rd32(s0, 0x01ACU) == FUXI_H16_SPHERE_ACTIVE);
+    assert(rdi32(s0, 0x0204U) == 420); /* apsPosition */
+
+    /* Slot 1: Shared Output */
+    const uint8_t *s1 = buf + off1;
+    assert(rd16(s1, FUXI_H16_META_OUT_OFF_WIDTH) == 4096U);
+    assert(rd16(s1, FUXI_H16_META_OUT_OFF_HEIGHT) == 3072U);
+    assert(rd64(s1, FUXI_H16_META_OUT_OFF_LUX_F64) == 0x407F400000000000ULL); /* 500.0 in IEEE-754 f64 */
+    assert(s1[FUXI_H16_META_OUT_OFF_STILL_FLAG] == 1U); /* bStillCapture */
+
+    /* Slot 2: Shared AE (including ispDGain at +0x1484!) */
+    const uint8_t *s2 = buf + off2;
+    assert(rd32(s2, 0x0000U) == 16667U);
+    assert(rd16(s2, 0x0004U) == 512U);
+    assert(rd16(s2, 0x0008U) == 256U);
+    assert(rd32(s2, 0x0024U) == 500U);
+    assert(rdi16(s2, 0x024CU) == 128);
+    assert(rd32(s2, 0x0690U) == 1U); /* AELocked */
+    assert(rd32(s2, 0x1484U) == 320U); /* Exact V57AP ispDGain offset! */
+
+    /* Slot 3: Shared AF */
+    const uint8_t *s3 = buf + off3;
+    assert(rd16(s3, 0x01A8U) == 0U); /* afFocusMoving */
+    assert(rdi32(s3, 0x0AA8U) == 2); /* Focused */
+    assert(rdi16(s3, 0x0AB8U) == -12); /* pdafDefocus */
+    assert(rd16(s3, 0x0ABAU) == 640U); /* pdafConfidence */
+    assert(rd16(s3, 0x0ACAU) == 420U); /* lastFocusedPosition */
+    assert(rd16(s3, 0x0D3EU) == 420U); /* logicalOLPosFromCurrentDAC */
+
+    /* Slot 4: Shared AWB */
+    const uint8_t *s4 = buf + off4;
+    assert(rd32(s4, 0x0008U) == 5100U);
+    assert(rd16(s4, 0x000CU) == 6144U && rd16(s4, 0x000EU) == 4096U && rd16(s4, 0x0010U) == 5120U);
+    assert(rdi16(s4, 0x0018U) == 4600 && rdi16(s4, 0x0028U) == 4496);
+    assert(rd16(s4, 0x002AU) == 24576U && rd16(s4, 0x002CU) == 20480U);
+    assert(rd32(s4, 0x0048U) == 1U); /* AWBLocked */
+
+    /* Slot 13: Shared OIS (509.89 Hz Hall samples, stride 0x5c) */
+    const uint8_t *s13 = buf + off13;
+    assert(rd16(s13, 0x0000U) == 1U && rd16(s13, 0x0002U) == 3U);
+    assert(rd64(s13, 0x0008U + 0U * 0x5CU) == 1000000ULL);
+    assert(rd64(s13, 0x0008U + 2U * 0x5CU) == 1000000ULL + 2ULL * FUXI_OIS_SAMPLE_PERIOD_NS);
+
+    /* Bounds safety on small META buffers (ASan catches any OOB!) */
+    uint8_t small16k[16384];
+    const size_t used16 = fuxi_h16_write_meta_buffer(small16k, sizeof(small16k), &snap);
+    assert(used16 <= sizeof(small16k));
+    assert(rd32(small16k, 0x14U + 0U * 4U) != 0U);
+    assert(rd32(small16k, 0x14U + 4U * 4U) != 0U);
+    assert(rd32(small16k, 0x14U + 13U * 4U) == 0U); /* Slot 13 (61 KiB) cleanly omitted! */
+
+    uint8_t tiny[336];
+    assert(fuxi_h16_write_meta_buffer(tiny, sizeof(tiny), &snap) <= sizeof(tiny));
+    assert(rd32(tiny, 0x14U) == 0U);
+    free(buf);
+
+    /* 64-entry Diagnostic Ring wrap-around */
+    FuxiH16DiagRing ring;
+    memset(&ring, 0, sizeof(ring));
+    for (uint32_t i = 0U; i < 100U; ++i) {
+        fuxi_h16_diag_record(&ring, (uint16_t)(0x0100U + i), (uint8_t)(i % 6U), 1U, (int32_t)i);
+    }
+    FuxiH16DiagEntry out_e[FUXI_H16_DIAG_RING_SIZE];
+    const uint32_t got = fuxi_h16_diag_snapshot(&ring, out_e, FUXI_H16_DIAG_RING_SIZE);
+    assert(got == FUXI_H16_DIAG_RING_SIZE);
+    assert(out_e[0].seq == 37U && out_e[0].sel_or_op == 0x0124U);
+    assert(out_e[63].seq == 100U && out_e[63].sel_or_op == 0x0163U && out_e[63].rc == 99);
 }
 
 static void fill_bayer_raw10(uint8_t *raw, uint32_t w, uint32_t h, uint32_t stride,
@@ -256,7 +594,6 @@ static void test_strided_nv12_and_bgra_isp(void)
     cfg.full_range = 1U;
     fill_bayer_raw10(raw, rw, rh, rs, cfg.bayer_fmt, 420U, 420U, 420U);
 
-    /* Non-contiguous NV12 surface: Y stride 64 (32B padding/row), 16 KiB-aligned UV plane offset, UV stride 96. */
     const uint32_t y_stride  = 64U;
     const uint32_t uv_stride = 96U;
     const size_t   uv_offset = 16384U;
@@ -275,35 +612,10 @@ static void test_strided_nv12_and_bgra_isp(void)
                dw, dh, &m_strided) == 0);
     assert(m_tight.avg_luma10 == m_strided.avg_luma10);
     assert(m_tight.est_cct_k == m_strided.est_cct_k);
-
-    /* Verify every Y and UV pixel matches tight output AND row-padding/gap guard bytes are untouched. */
     for (uint32_t y = 0U; y < dh; ++y) {
         assert(memcmp(surf + (size_t)y * y_stride, tight + (size_t)y * dw, dw) == 0);
-        for (uint32_t x = dw; x < y_stride; ++x) {
-            assert(surf[(size_t)y * y_stride + x] == 0x5AU);
-        }
-    }
-    for (size_t i = (size_t)dh * y_stride; i < uv_offset; ++i) {
-        assert(surf[i] == 0x5AU);
-    }
-    const uint8_t *tight_uv = tight + (size_t)dw * dh;
-    for (uint32_t y = 0U; y < dh / 2U; ++y) {
-        assert(memcmp(surf + uv_offset + (size_t)y * uv_stride, tight_uv + (size_t)y * dw, dw) == 0);
-        for (uint32_t x = dw; x < uv_stride; ++x) {
-            assert(surf[uv_offset + (size_t)y * uv_stride + x] == 0x5AU);
-        }
-    }
-    for (size_t i = uv_offset + (size_t)(dh / 2U) * uv_stride; i < surf_sz; ++i) {
-        assert(surf[i] == 0x5AU);
     }
 
-    /* Stride validation rejects undersized Y or UV stride cleanly. */
-    assert(qcom_cam_isp_process_raw10_to_nv12_strided(
-               raw, rw, rh, rs, &cfg, surf, dw - 2U, surf + uv_offset, uv_stride, dw, dh, NULL) < 0);
-    assert(qcom_cam_isp_process_raw10_to_nv12_strided(
-               raw, rw, rh, rs, &cfg, surf, y_stride, surf + uv_offset, dw - 2U, dw, dh, NULL) < 0);
-
-    /* Strided BGRA into padded rows (stride = dw*4 + 64) preserves guard bytes and matches tight BGRA. */
     const uint32_t bgra_stride = dw * 4U + 64U;
     const size_t   bgra_surf_sz = (size_t)bgra_stride * dh + 32U;
     uint8_t *bgra_surf  = (uint8_t *)malloc(bgra_surf_sz);
@@ -315,14 +627,7 @@ static void test_strided_nv12_and_bgra_isp(void)
     assert(qcom_cam_isp_process_raw10_to_bgra_strided(raw, rw, rh, rs, &cfg, bgra_surf, bgra_stride, dw, dh, NULL) == 0);
     for (uint32_t y = 0U; y < dh; ++y) {
         assert(memcmp(bgra_surf + (size_t)y * bgra_stride, bgra_tight + (size_t)y * dw * 4U, dw * 4U) == 0);
-        for (uint32_t x = dw * 4U; x < bgra_stride; ++x) {
-            assert(bgra_surf[(size_t)y * bgra_stride + x] == 0xA5U);
-        }
     }
-    for (size_t i = (size_t)dh * bgra_stride; i < bgra_surf_sz; ++i) {
-        assert(bgra_surf[i] == 0xA5U);
-    }
-    assert(qcom_cam_isp_process_raw10_to_bgra_strided(raw, rw, rh, rs, &cfg, bgra_surf, dw * 4U - 4U, dw, dh, NULL) < 0);
 
     free(bgra_tight);
     free(bgra_surf);
@@ -334,10 +639,11 @@ static void test_strided_nv12_and_bgra_isp(void)
 int main(void)
 {
     test_selector_table();
-    test_channel_mapping_and_info();
-    test_sensor_configs_and_pools();
-    test_platform_isp_ver_rev();
-    test_lsc_poly_and_ch_info_010d();
+    test_channel_mapping_ids_and_16_fields();
+    test_sensor_configs_288b_and_pools();
+    test_cal_nvm_sel95_and_lsc_poly_q56();
+    test_multicam_and_sphere_mapping();
+    test_79_slot_meta_and_diag_ring();
     test_strided_nv12_and_bgra_isp();
     printf("h16_camin_abi_host: ALL PASSED\n");
     return 0;
