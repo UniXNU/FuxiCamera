@@ -211,8 +211,9 @@ static void test_channel_mapping_ids_and_16_fields(void)
     assert(rd32(cmd010d, 0x16CU) == wide.field8c[2]);
     assert(rd32(cmd010d, 0x170U) == wide.field8c[1]);
     assert(rd32(cmd010d, 0x174U) == wide.field8c[3]);
-    /* V57 SensorDimensions at 0x010d +0x132/+0x134 */
+    /* V57 SensorDimensions at 0x010d +0x132/+0x134 & ANST v2.1 version word at +0x13c */
     assert(rd16(cmd010d, 0x132U) == 4224U && rd16(cmd010d, 0x134U) == 3024U);
+    assert(rd32(cmd010d, 0x13CU) == FUXI_H16_ANST_VERSION_2_1);
     assert(rd32(cmd010d, 0x28U) == 16U);
     assert(rd32(cmd010d, 0x60U) == 16U && rd32(cmd010d, 0x60U) == fuxi_h16_channel_num_configs(ch0, 1U));
     assert(strncmp(wide.module_sn, "FUXI-CH0-0904-024A", 18U) == 0);
@@ -228,6 +229,7 @@ static void test_channel_mapping_ids_and_16_fields(void)
     assert(fuxi_h16_fill_ch_info_cmd(FUXI_H16_CH_FRONT, 1U, 0x563243U, NULL, cmd010d, sizeof(cmd010d)) == FUXI_H16_CISP_STATUS_OK);
     assert(rd32(cmd010d, 0x60U) == 13U);
     assert(rd16(cmd010d, 0x132U) == 4896U && rd16(cmd010d, 0x134U) == 4896U);
+    assert(rd32(cmd010d, 0x13CU) == FUXI_H16_ANST_VERSION_2_1);
     assert(rd32(cmd010d, 0x168U) == FUXI_H16_F32_2_0 && rd32(cmd010d, 0x16CU) == FUXI_H16_F32_1_0 &&
            rd32(cmd010d, 0x170U) == FUXI_H16_F32_2_69 && rd32(cmd010d, 0x174U) == 0U);
 

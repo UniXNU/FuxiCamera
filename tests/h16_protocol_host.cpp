@@ -165,7 +165,8 @@ int main()
 
     /* 2. Authentic V57AP discovery + 47 SensorConfigs + 0x0814/0x0d02/0x200b/0x7005/0x7002 */
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_INFO_GET, 0U, cmd, 400U) == FUXI_H16_RC_SUCCESS);
-    assert(mockGetLe16(cmd + 0x20U) == 0x0904U && mockGetLe32(cmd + 0x60U) == 16U);
+    assert(mockGetLe16(cmd + 0x20U) == 0x0904U && mockGetLe32(cmd + 0x60U) == 16U &&
+           mockGetLe32(cmd + 0x13CU) == FUXI_H16_ANST_VERSION_2_1);
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_INFO_GET, 2U, cmd, 400U) == FUXI_H16_RC_SUCCESS);
     assert(mockGetLe16(cmd + 0x20U) == 0x0914U && mockGetLe32(cmd + 0x60U) == 13U);
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_INFO_GET, 4U, cmd, 400U) == FUXI_H16_RC_SUCCESS);
@@ -526,6 +527,41 @@ int main()
     memset(cmd, 0, 64U);
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_MULTICAM_POOL_CFG_3408, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
     assert(ctrl->last_cmd_unhandled == 0U);
+
+    /* V57AP 0x200e..0x2011 PrePostLTM/WSeg thumbnail max dims + config */
+    memset(cmd, 0xAA, 24U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_PREPOST_LTM_MAX_DIMS_GET, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+    assert(mockGetLe16(cmd + 0x0CU) == FUXI_H16_THUMB_MAX_W && mockGetLe16(cmd + 0x0EU) == FUXI_H16_THUMB_MAX_H);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_PREPOST_LTM_MAX_DIMS_GET, 0U, cmd, 12U) == FUXI_H16_RC_BAD_ARGUMENT);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_PREPOST_LTM_CFG_SET, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+
+    memset(cmd, 0xAA, 24U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_WSEG_THUMB_MAX_DIMS_GET, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+    assert(mockGetLe16(cmd + 0x0CU) == FUXI_H16_THUMB_MAX_W && mockGetLe16(cmd + 0x0EU) == FUXI_H16_THUMB_MAX_H);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_WSEG_THUMB_MAX_DIMS_GET, 0U, cmd, 12U) == FUXI_H16_RC_BAD_ARGUMENT);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_WSEG_THUMB_CFG_SET, 0U, cmd, 24U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+
+    /* V57AP H16Ops2 pure-SET opcodes: 0x010e, 0x010f, 0x0167, 0x0900, 0x0901, 0x0903, 0x8102 */
+    memset(cmd, 0, 32U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_CFG_010E, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_CFG_010F, 0U, cmd, 12U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_CFG_0167, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_FD_PARAMS_0900, 0U, cmd, 28U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_FD_PARAMS_0901, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_FD_COORD_SPACE_SET, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_META_CFG_8102, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_FD_PARAMS_0900, 0U, cmd, 20U) == FUXI_H16_RC_BAD_ARGUMENT);
 
     /* V57AP 0x3409 (GetSharedRawBufferPoolInfo, 0x34 B) */
     uint8_t cmd3409[0x34]{};

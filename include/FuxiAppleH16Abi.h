@@ -124,6 +124,14 @@ extern "C" {
 #define FUXI_H16_F32_6_765               0x40D87AE1U /* 6.765f (ch0 Wide focal length mm) */
 #define FUXI_H16_F32_7_1                 0x40E33333U /* 7.1f   (ch1 Tele focal length mm) */
 
+/* Exact V57AP ANST / SemanticMask version word at 0x010d +0x13c:
+ * H16ISP 0x24eb974d8 computes (major = (v>>16)&0xff) + (minor = (v>>8)&0xff) / 10.0f;
+ * 0x24eb9442c sets [ch+0xbf1] = (ver >= 2.1f) for ANSTFeatureAnnounceSupport (4 semantic masks, pools 0x23..0x26). */
+#define FUXI_H16_ANST_VERSION_2_1        0x00020100U
+/* Default thumbnail max dimensions returned by 0x200f / 0x2011 (matches pools 0x2a / 0x2d). */
+#define FUXI_H16_THUMB_MAX_W             320U
+#define FUXI_H16_THUMB_MAX_H             240U
+
 /* Exact IEEE-754 float32/float64 bit patterns for CISP 0x7005 & 0x7002 (ZERO float instructions). */
 #define FUXI_H16_F64_ONE                 0x3FF0000000000000ULL /* 1.0 */
 #define FUXI_H16_GDC_VERSION_TAG         0x0000C306U           /* 0x7002 +0x10 format tag */
@@ -168,6 +176,8 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_CH_SENSOR_CONFIG_GET      = 0x0106U,
     FUXI_CISP_CMD_CH_SET_CONFIG             = 0x0107U,
     FUXI_CISP_CMD_CH_INFO_GET               = 0x010DU,
+    FUXI_CISP_CMD_CH_CFG_010E               = 0x010EU, /* 16 B: +0x08 u32 ch, +0x0c u32 en */
+    FUXI_CISP_CMD_CH_CFG_010F               = 0x010FU, /* 12 B: +0x08 u32 ch */
     FUXI_CISP_CMD_CH_SET_FILE_LOAD          = 0x0111U,
     FUXI_CISP_CMD_PROCESS_RAW_RELEASE       = 0x0113U,
     FUXI_CISP_CMD_CH_STREAM_PARAM           = 0x0115U,
@@ -191,6 +201,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_CH_FLASH_AUX_AWB_GAINS    = 0x0159U,
     FUXI_CISP_CMD_CH_PFL_STATE_SAVE         = 0x0165U, /* PFLEstimatorState save */
     FUXI_CISP_CMD_CH_PFL_STATE_LOAD         = 0x0166U, /* PFLEstimatorState load (0x202c B) */
+    FUXI_CISP_CMD_CH_CFG_0167               = 0x0167U, /* 16 B: +0x08 u16 ch, +0x0c u32 val */
     FUXI_CISP_CMD_ROMEO_STATUS_GET          = 0x0168U,
 
     /* AE, Frame Rate, Flash AE & Bracket Capture (0x02xx / 0x82xx) */
@@ -267,6 +278,12 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_ZOOM_FACTOR_SET           = 0x0810U,
     FUXI_CISP_CMD_CH_SCALE_0814             = 0x0814U,
 
+    /* Face Detection & Metadata (0x09xx / 0x81xx) */
+    FUXI_CISP_CMD_FD_PARAMS_0900            = 0x0900U, /* 28 B: +0x08 u32 ch, +0x0c..+0x1b u32[4] */
+    FUXI_CISP_CMD_FD_PARAMS_0901            = 0x0901U, /* 20 B: +0x08 u32 ch, +0x0c u32, +0x10 u32 */
+    FUXI_CISP_CMD_FD_COORD_SPACE_SET        = 0x0903U, /* 16 B: +0x08 u16 ch, +0x0c u8 coord_space */
+    FUXI_CISP_CMD_CH_META_CFG_8102          = 0x8102U, /* 20 B: +0x08 u32 ch, +0x0c u32, +0x10 u32 */
+
     /* Output Config & Still Pools (0x0Bxx) */
     FUXI_CISP_CMD_OUTPUT_CONFIG_SET         = 0x0B01U,
     FUXI_CISP_CMD_STILL_RAW_POOL_ACTIVATE   = 0x0B07U,
@@ -279,6 +296,10 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_CH_PARAM_1005             = 0x1005U, /* 20 B: +0x08 u32 ch, +0x0c..+0x13 u32[2] */
     FUXI_CISP_CMD_AMBIENT_VIEWING_LEVEL_GET = 0x200BU,
     FUXI_CISP_CMD_SCALAR_200D               = 0x200DU,
+    FUXI_CISP_CMD_PREPOST_LTM_CFG_SET       = 0x200EU, /* 20 B: PrePostLTMThumbnail config */
+    FUXI_CISP_CMD_PREPOST_LTM_MAX_DIMS_GET  = 0x200FU, /* 16 B: +0x08 u32 ch -> +0x0c u16 max_w, +0x0e u16 max_h */
+    FUXI_CISP_CMD_WSEG_THUMB_CFG_SET        = 0x2010U, /* 24 B: WSegThumbnail config */
+    FUXI_CISP_CMD_WSEG_THUMB_MAX_DIMS_GET   = 0x2011U, /* 16 B: +0x08 u32 ch -> +0x0c u16 max_w, +0x0e u16 max_h */
     FUXI_CISP_CMD_STILL_FLASH_TRIGGER       = 0x3003U,
     FUXI_CISP_CMD_IPC_ENDPOINT_SET2         = 0x300CU,
     FUXI_CISP_CMD_MULTICAM_SESSION_CREATE   = 0x3400U,
