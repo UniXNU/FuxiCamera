@@ -2,6 +2,7 @@
  * QcomCamPipeline.c - Pure-kernel SM8550 Titan 780 camera pipeline for Xiaomi 13 (fuxi).
  */
 #include "QcomCamPipeline.h"
+#include <string.h>
 
 static void sync_stream_isp_calibration(QcomCamPipeline *p, uint32_t idx)
 {
@@ -445,24 +446,84 @@ QcomCamIspConfig *qcom_cam_pipeline_isp_config(QcomCamPipeline *p, uint32_t idx)
     return &p->streams[idx].isp_cfg;
 }
 
-int qcom_cam_pipeline_copy_nv12_metrics(QcomCamPipeline *p, uint32_t idx,
-                                        uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h,
-                                        QcomCamIspMetrics *out_metrics)
+int qcom_cam_pipeline_copy_nv12_strided_metrics(QcomCamPipeline *p, uint32_t idx,
+                                                uint8_t *y_dst, uint32_t y_stride,
+                                                uint8_t *uv_dst, uint32_t uv_stride,
+                                                uint32_t dst_w, uint32_t dst_h,
+                                                QcomCamIspMetrics *out_metrics)
 {
-    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || !nv12_dst) return -1;
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || !y_dst || !uv_dst) return -1;
     QcomCamStreamState *s = &p->streams[idx];
     const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
     if (!m || s->hw_frames == 0U) return -2;
     const uint8_t *raw = s->dma_va[s->ready_buf & 1U];
     if (!raw || s->dma_bytes < m->raw_bytes) return -3;
     QcomCamIspMetrics met;
-    const int rc = qcom_cam_isp_process_raw10_to_nv12(raw, m->raw_width, m->raw_height, m->raw_stride,
-                                                      &s->isp_cfg, nv12_dst, dst_w, dst_h, &met);
+    const int rc = qcom_cam_isp_process_raw10_to_nv12_strided(
+        raw, m->raw_width, m->raw_height, m->raw_stride,
+        &s->isp_cfg, y_dst, y_stride, uv_dst, uv_stride, dst_w, dst_h, &met);
     if (rc == 0) {
         s->last_metrics = met;
         if (out_metrics) *out_metrics = met;
     }
     return rc;
+}
+
+int qcom_cam_pipeline_copy_bgra_strided_metrics(QcomCamPipeline *p, uint32_t idx,
+                                                uint8_t *bgra_dst, uint32_t bgra_stride,
+                                                uint32_t dst_w, uint32_t dst_h,
+                                                QcomCamIspMetrics *out_metrics)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || !bgra_dst) return -1;
+    QcomCamStreamState *s = &p->streams[idx];
+    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
+    if (!m || s->hw_frames == 0U) return -2;
+    const uint8_t *raw = s->dma_va[s->ready_buf & 1U];
+    if (!raw || s->dma_bytes < m->raw_bytes) return -3;
+    QcomCamIspMetrics met;
+    const int rc = qcom_cam_isp_process_raw10_to_bgra_strided(
+        raw, m->raw_width, m->raw_height, m->raw_stride,
+        &s->isp_cfg, bgra_dst, bgra_stride, dst_w, dst_h, &met);
+    if (rc == 0) {
+        s->last_metrics = met;
+        if (out_metrics) *out_metrics = met;
+    }
+    return rc;
+}
+
+int qcom_cam_pipeline_copy_raw10(const QcomCamPipeline *p, uint32_t idx,
+                                 uint8_t *dst, uint32_t dst_stride,
+                                 uint32_t dst_h, size_t dst_bytes)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || !dst || dst_stride == 0U || dst_h == 0U) return -1;
+    const QcomCamStreamState *s = &p->streams[idx];
+    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
+    if (!m || s->hw_frames == 0U) return -2;
+    const uint8_t *raw = s->dma_va[s->ready_buf & 1U];
+    if (!raw || s->dma_bytes < m->raw_bytes) return -3;
+    const uint32_t rows = (dst_h < m->raw_height) ? dst_h : m->raw_height;
+    const uint32_t copy_bytes = (dst_stride < m->raw_stride) ? dst_stride : m->raw_stride;
+    if (rows == 0U || copy_bytes == 0U) return -1;
+    const size_t need = (size_t)rows * (size_t)dst_stride;
+    if (dst_bytes < need) return -4;
+    for (uint32_t r = 0U; r < rows; ++r) {
+        uint8_t *drow = dst + (size_t)r * (size_t)dst_stride;
+        memcpy(drow, raw + (size_t)r * (size_t)m->raw_stride, copy_bytes);
+        if (dst_stride > copy_bytes) {
+            memset(drow + copy_bytes, 0, (size_t)(dst_stride - copy_bytes));
+        }
+    }
+    return 0;
+}
+
+int qcom_cam_pipeline_copy_nv12_metrics(QcomCamPipeline *p, uint32_t idx,
+                                        uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h,
+                                        QcomCamIspMetrics *out_metrics)
+{
+    if (!nv12_dst || dst_w < 2U || dst_h < 2U || (dst_w & 1U) || (dst_h & 1U)) return -1;
+    return qcom_cam_pipeline_copy_nv12_strided_metrics(
+        p, idx, nv12_dst, dst_w, nv12_dst + (size_t)dst_w * (size_t)dst_h, dst_w,
+        dst_w, dst_h, out_metrics);
 }
 
 int qcom_cam_pipeline_copy_yuy2_metrics(QcomCamPipeline *p, uint32_t idx,
@@ -489,20 +550,9 @@ int qcom_cam_pipeline_copy_bgra_metrics(QcomCamPipeline *p, uint32_t idx,
                                         uint8_t *bgra_dst, uint32_t dst_w, uint32_t dst_h,
                                         QcomCamIspMetrics *out_metrics)
 {
-    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || !bgra_dst) return -1;
-    QcomCamStreamState *s = &p->streams[idx];
-    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
-    if (!m || s->hw_frames == 0U) return -2;
-    const uint8_t *raw = s->dma_va[s->ready_buf & 1U];
-    if (!raw || s->dma_bytes < m->raw_bytes) return -3;
-    QcomCamIspMetrics met;
-    const int rc = qcom_cam_isp_process_raw10_to_bgra(raw, m->raw_width, m->raw_height, m->raw_stride,
-                                                      &s->isp_cfg, bgra_dst, dst_w, dst_h, &met);
-    if (rc == 0) {
-        s->last_metrics = met;
-        if (out_metrics) *out_metrics = met;
-    }
-    return rc;
+    if (!bgra_dst || dst_w < 1U || dst_h < 1U || dst_w > (0xFFFFFFFFU / 4U)) return -1;
+    return qcom_cam_pipeline_copy_bgra_strided_metrics(
+        p, idx, bgra_dst, dst_w * 4U, dst_w, dst_h, out_metrics);
 }
 
 int qcom_cam_pipeline_copy_nv12(const QcomCamPipeline *p, uint32_t idx,

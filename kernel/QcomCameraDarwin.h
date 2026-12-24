@@ -43,6 +43,27 @@ typedef struct QcomCameraInfo {
     int32_t  bringup_error;
 } QcomCameraInfo;
 
+typedef struct QcomCameraStreamTelemetry {
+    uint32_t sensor_id;
+    uint32_t mode_id;
+    uint32_t streaming;
+    uint32_t hw_frames;
+    uint32_t raw_width;
+    uint32_t raw_height;
+    uint32_t max_fps;
+    uint32_t exposure_lines;
+    uint32_t gain_q8;
+    uint32_t ae_settled;
+    uint32_t focus_dac;
+    uint32_t af_phase;
+    uint32_t est_cct_k;
+    uint32_t avg_luma10;
+    uint32_t gain_r_q8;
+    uint32_t gain_g_q8;
+    uint32_t gain_b_q8;
+    uint32_t reserved;
+} QcomCameraStreamTelemetry;
+
 extern volatile int32_t native_camera_stats[16];
 
 int  qcom_camera_probe(void);
@@ -62,10 +83,19 @@ QcomCamModeId qcom_camera_get_mode(uint32_t idx);
 int  qcom_camera_copy_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h);
 int  qcom_camera_copy_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h);
 int  qcom_camera_copy_bgra(uint32_t idx, uint8_t *bgra_dst, uint32_t dst_w, uint32_t dst_h);
+int  qcom_camera_copy_raw10(uint32_t idx, uint8_t *dst, uint32_t dst_stride,
+                            uint32_t dst_h, size_t dst_bytes);
 int  qcom_camera_grab_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h,
                            uint32_t *last_seq, uint32_t timeout_ms);
 int  qcom_camera_grab_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h,
                            uint32_t *last_seq, uint32_t timeout_ms);
+int  qcom_camera_grab_nv12_strided(uint32_t idx, uint8_t *y_dst, uint32_t y_stride,
+                                   uint8_t *uv_dst, uint32_t uv_stride,
+                                   uint32_t dst_w, uint32_t dst_h,
+                                   uint32_t *last_seq, uint32_t timeout_ms);
+int  qcom_camera_grab_bgra_strided(uint32_t idx, uint8_t *bgra_dst, uint32_t bgra_stride,
+                                   uint32_t dst_w, uint32_t dst_h,
+                                   uint32_t *last_seq, uint32_t timeout_ms);
 
 /* Exposure, Gain, Anti-Banding, White Balance, Brightness, and Color Space controls (UVC CT/PU) */
 int  qcom_camera_set_exposure(uint32_t idx, uint32_t lines);
@@ -93,6 +123,7 @@ int  qcom_camera_capture_still_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t ds
                                     int use_flash, uint32_t timeout_ms);
 
 void qcom_camera_get_info(QcomCameraInfo *out);
+int  qcom_camera_get_stream_telemetry(uint32_t idx, QcomCameraStreamTelemetry *out);
 
 #ifdef __cplusplus
 }

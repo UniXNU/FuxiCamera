@@ -369,10 +369,38 @@ int main()
     assert(qcom_camera_set_brightness(0u, 0) == 0);
     assert(qcom_camera_set_color_space(0u, 0, 0) == 0);
 
-    /* BGRA32 & NV12 grab + Manual Focus DAC + Flash strobe sync */
+    /* BGRA32 & NV12 strided grab + RAW10 copy + Stream telemetry + Manual Focus DAC + Flash strobe sync */
     uint8_t bgra[64u * 48u * 4u]{};
     assert(qcom_camera_copy_bgra(0u, bgra, 64u, 48u) == 0);
     assert(bgra[3] == 0xFFu);
+
+    const uint32_t yStr = 96u, uvStr = 128u;
+    const size_t uvOff = 8192u;
+    uint8_t stridedNv12[uvOff + uvStr * 24u]{};
+    uint32_t nv12Seq = 0u;
+    assert(qcom_camera_grab_nv12_strided(0u, stridedNv12, yStr, stridedNv12 + uvOff, uvStr,
+                                         64u, 48u, &nv12Seq, 20u) == 1);
+    assert(nv12Seq == 1u);
+    assert(stridedNv12[0] == 16u && stridedNv12[uvOff] == 128u && stridedNv12[uvOff + 1u] == 128u);
+    assert(qcom_camera_grab_nv12_strided(0u, stridedNv12, yStr, stridedNv12 + uvOff, uvStr,
+                                         64u, 48u, &nv12Seq, 20u) == 0);
+
+    const uint32_t bgraStr = 64u * 4u + 32u;
+    uint8_t stridedBgra[bgraStr * 48u]{};
+    uint32_t bgraSeq = 0u;
+    assert(qcom_camera_grab_bgra_strided(0u, stridedBgra, bgraStr, 64u, 48u, &bgraSeq, 20u) == 1);
+    assert(bgraSeq == 1u && stridedBgra[3] == 0xFFu);
+
+    uint8_t rawSlice[IMX800_RAW_STRIDE * 4u]{};
+    assert(qcom_camera_copy_raw10(0u, rawSlice, IMX800_RAW_STRIDE, 4u, sizeof(rawSlice)) == 0);
+    assert(qcom_camera_copy_raw10(0u, rawSlice, IMX800_RAW_STRIDE, 4u, sizeof(rawSlice) - 1u) == -4);
+
+    QcomCameraStreamTelemetry tel{};
+    assert(qcom_camera_get_stream_telemetry(0u, &tel) == 0);
+    assert(tel.sensor_id == QCOM_CAM_REAR_MAIN && tel.streaming == 1u && tel.hw_frames == 1u);
+    assert(tel.raw_width == IMX800_RAW_WIDTH && tel.raw_height == IMX800_RAW_HEIGHT && tel.max_fps == 30u);
+    assert(qcom_camera_get_stream_telemetry(QCOM_CAM_ACTIVE_STREAMS, &tel) == -1);
+
     assert(qcom_camera_set_focus_dac(0u, 480u) == 0);
     assert(qcom_camera_get_focus_dac(0u) == 480u);
     assert(qcom_camera_set_focus_auto(0u, 1) == 0);

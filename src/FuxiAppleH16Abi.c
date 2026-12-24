@@ -47,8 +47,8 @@ static const FuxiH16SelectorSpec kFuxiH16Selectors[FUXI_H16_SELECTOR_COUNT] FUXI
     /*  31 */ { 1U, 0U,                  0U, 0U,                  FUXI_H16_SEL_FLAG_UNSUPPORTED },
     /*  32 */ { 0U, 0U,                  1U, 0U,                  FUXI_H16_SEL_FLAG_UNSUPPORTED },
     /*  33 */ { 0U, 0U,                  0U, 0U,                  FUXI_H16_SEL_FLAG_NONE }, /* FlushInactiveDART */
-    /*  34 */ { 0U, 0U,                  1U, 0U,                  FUXI_H16_SEL_FLAG_NONE }, /* GetPlatformID */
-    /*  35 */ { 0U, 0U,                  1U, 0U,                  FUXI_H16_SEL_FLAG_NONE }, /* GetBoardType */
+    /*  34 */ { 0U, 0U,                  1U, 0U,                  FUXI_H16_SEL_FLAG_NONE }, /* GetISPVersion */
+    /*  35 */ { 0U, 0U,                  1U, 0U,                  FUXI_H16_SEL_FLAG_NONE }, /* GetISPRevision */
     /*  36 */ { 0U, 0U,                  1U, 0U,                  FUXI_H16_SEL_FLAG_NONE }, /* GetNumChannels */
     /*  37 */ { 4U, 0U,                  0U, 0U,                  FUXI_H16_SEL_FLAG_NONE }, /* LoadDataFile */
     /*  38 */ { 0U, 968U,                0U, 0U,                  FUXI_H16_SEL_FLAG_NONE },
@@ -312,4 +312,85 @@ uint32_t fuxi_h16_build_pool_reply(uint32_t ch, FuxiH16PoolEntry *entries, uint3
         entries[i].pool_id   = FUXI_H16_MAKE_POOL_ID(ch, kPoolTypes[i]);
     }
     return count;
+}
+
+void fuxi_h16_platform_isp_ver_rev(uint32_t plat_id, uint32_t *out_ver, uint32_t *out_rev)
+{
+    uint32_t ver = 0x12U;
+    uint32_t rev = 0x18AU;
+    if (plat_id == 0x45U || plat_id == 0x46U) {
+        ver = 0x11U;
+        rev = 0x17AU;
+    } else if (plat_id == 0x42U || plat_id == 0x43U) {
+        ver = 0x10U;
+        rev = 0x16AU;
+    } else if (plat_id == 0x61U || plat_id == 0x62U || plat_id == 0x63U) {
+        ver = 0x12U;
+        rev = 0x18AU;
+    }
+    if (out_ver != NULL) {
+        *out_ver = ver;
+    }
+    if (out_rev != NULL) {
+        *out_rev = rev;
+    }
+}
+
+int fuxi_h16_fill_lsc_poly(uint32_t ch, uint32_t cfg_idx, uint32_t probed, uint8_t out_72[72])
+{
+    if (out_72 == NULL) {
+        return 0;
+    }
+    memset(out_72, 0, 72U);
+    if (probed == 0U || !fuxi_h16_channel_to_sensor(ch, NULL, NULL) ||
+        cfg_idx >= (uint32_t)QCOM_CAM_MODE_COUNT) {
+        return 0;
+    }
+    const uint16_t op = (uint16_t)FUXI_CISP_CMD_CH_LSC_POLY_COEFFS_GET;
+    const uint16_t st = (uint16_t)FUXI_H16_CISP_STATUS_OK;
+    const uint32_t one_f32 = 0x3F800000U; /* IEEE-754 1.0f without FP instructions */
+    memcpy(out_72 + 0x04U, &op, sizeof(op));
+    memcpy(out_72 + 0x06U, &st, sizeof(st));
+    memcpy(out_72 + 0x08U, &ch, sizeof(ch));
+    memcpy(out_72 + 0x0CU, &cfg_idx, sizeof(cfg_idx));
+    /* Identity polynomial in +0x10..+0x47: c0 = 1.0f, higher-order terms = 0.0f. */
+    memcpy(out_72 + 0x10U, &one_f32, sizeof(one_f32));
+    return 1;
+}
+
+uint16_t fuxi_h16_fill_ch_info_cmd(uint32_t ch, uint32_t probed, uint32_t chip_id,
+                                   const QcomCamEepromCal *eeprom, uint8_t *buf, uint32_t size)
+{
+    if (buf == NULL || size < 12U) {
+        return FUXI_H16_CISP_STATUS_ERROR;
+    }
+    if (size > 12U) {
+        memset(buf + 12U, 0, (size_t)(size - 12U));
+    }
+    if (size < 400U) {
+        return FUXI_H16_CISP_STATUS_OK;
+    }
+    FuxiH16ChannelInfo ci;
+    if (!fuxi_h16_fill_channel_info(ch, probed, chip_id, eeprom, &ci)) {
+        const uint32_t zero_cfg = 0U;
+        memcpy(buf + 0x60U, &zero_cfg, sizeof(zero_cfg));
+        return FUXI_H16_CISP_STATUS_OK;
+    }
+    const uint16_t field08 = ci.field08;
+    const uint16_t field0a = ci.field0a;
+    const uint16_t sens_id = ci.sensor_id;
+    const uint32_t has_act = ci.has_focus_actuator;
+    const uint32_t ncfg    = fuxi_h16_channel_num_configs(ch, 1U);
+    const uint32_t nvm_sz  = (uint32_t)sizeof(ci.nvm_prefix);
+    memcpy(buf + 0x14U, &field08, sizeof(field08));
+    memcpy(buf + 0x18U, &field0a, sizeof(field0a));
+    buf[0x1BU] = ci.focus_actuator_id;
+    memcpy(buf + 0x20U, &sens_id, sizeof(sens_id));
+    memcpy(buf + 0x28U, &nvm_sz, sizeof(nvm_sz));
+    memcpy(buf + 0x30U, &has_act, sizeof(has_act));
+    memcpy(buf + 0x60U, &ncfg, sizeof(ncfg));
+    memcpy(buf + 0x84U, ci.sensor_sn, sizeof(ci.sensor_sn));
+    memcpy(buf + 0x9EU, ci.module_sn, sizeof(ci.module_sn));
+    memcpy(buf + 0x150U, ci.camera_snum, sizeof(ci.camera_snum));
+    return FUXI_H16_CISP_STATUS_OK;
 }

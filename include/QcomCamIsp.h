@@ -73,6 +73,17 @@ void           qcom_cam_isp_interp_ccm(QcomCamSensorId id, uint32_t cct_k, int16
 const uint8_t *qcom_cam_isp_sensor_gamma_lut(QcomCamSensorId id); /* 257-knot Chromatix curve */
 
 /* Full Chromatix ISP pipeline entry points (returns 0 on success, negative on error) */
+int qcom_cam_isp_process_raw10_to_nv12_strided(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
+                                               uint32_t raw_stride, const QcomCamIspConfig *cfg,
+                                               uint8_t *y_dst, uint32_t y_stride,
+                                               uint8_t *uv_dst, uint32_t uv_stride,
+                                               uint32_t dst_w, uint32_t dst_h,
+                                               QcomCamIspMetrics *out_metrics);
+int qcom_cam_isp_process_raw10_to_bgra_strided(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
+                                               uint32_t raw_stride, const QcomCamIspConfig *cfg,
+                                               uint8_t *bgra_dst, uint32_t bgra_stride,
+                                               uint32_t dst_w, uint32_t dst_h,
+                                               QcomCamIspMetrics *out_metrics);
 int qcom_cam_isp_process_raw10_to_nv12(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
                                        uint32_t raw_stride, const QcomCamIspConfig *cfg,
                                        uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h,

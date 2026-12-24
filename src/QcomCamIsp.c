@@ -686,23 +686,24 @@ static inline void rgb_to_uv(const IspRuntime *rt, int32_t r, int32_t g, int32_t
     *out_v = clamp_u8(v);
 }
 
-int qcom_cam_isp_process_raw10_to_nv12(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
-                                       uint32_t raw_stride, const QcomCamIspConfig *cfg,
-                                       uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h,
-                                       QcomCamIspMetrics *out_metrics)
+int qcom_cam_isp_process_raw10_to_nv12_strided(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
+                                               uint32_t raw_stride, const QcomCamIspConfig *cfg,
+                                               uint8_t *y_dst, uint32_t y_stride,
+                                               uint8_t *uv_dst, uint32_t uv_stride,
+                                               uint32_t dst_w, uint32_t dst_h,
+                                               QcomCamIspMetrics *out_metrics)
 {
-    if (!raw || !cfg || !nv12_dst || raw_w < 4U || raw_h < 4U ||
+    if (!raw || !cfg || !y_dst || !uv_dst || raw_w < 4U || raw_h < 4U ||
         dst_w < 2U || dst_h < 2U || (dst_w & 1U) || (dst_h & 1U)) {
         return -1;
     }
     const uint32_t min_stride = ((raw_w + 3U) / 4U) * 5U;
     if (raw_stride < min_stride) return -2;
+    if (y_stride < dst_w || uv_stride < dst_w) return -3;
 
     IspRuntime rt;
     prepare_isp_runtime(raw, raw_w, raw_h, raw_stride, cfg, &rt, out_metrics);
 
-    uint8_t *y_plane  = nv12_dst;
-    uint8_t *uv_plane = nv12_dst + (size_t)dst_w * dst_h;
     const uint32_t step_x = ((raw_w - 2U) << 16) / dst_w;
     const uint32_t step_y = ((raw_h - 2U) << 16) / dst_h;
 
@@ -711,8 +712,8 @@ int qcom_cam_isp_process_raw10_to_nv12(const uint8_t *raw, uint32_t raw_w, uint3
         if (sy + 1U >= raw_h) sy = (raw_h - 2U) & ~1U;
         const uint8_t *r0 = raw + (size_t)sy * raw_stride;
         const uint8_t *r1 = r0 + raw_stride;
-        uint8_t *y_row  = y_plane + (size_t)dy * dst_w;
-        uint8_t *uv_row = ((dy & 1U) == 0U) ? (uv_plane + (size_t)(dy >> 1) * dst_w) : NULL;
+        uint8_t *y_row  = y_dst + (size_t)dy * (size_t)y_stride;
+        uint8_t *uv_row = ((dy & 1U) == 0U) ? (uv_dst + (size_t)(dy >> 1) * (size_t)uv_stride) : NULL;
 
         uint32_t fx = 0U;
         for (uint32_t dx = 0U; dx < dst_w; dx++, fx += step_x) {
@@ -727,6 +728,20 @@ int qcom_cam_isp_process_raw10_to_nv12(const uint8_t *raw, uint32_t raw_w, uint3
         }
     }
     return 0;
+}
+
+int qcom_cam_isp_process_raw10_to_nv12(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
+                                       uint32_t raw_stride, const QcomCamIspConfig *cfg,
+                                       uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h,
+                                       QcomCamIspMetrics *out_metrics)
+{
+    if (!nv12_dst || dst_w < 2U || dst_h < 2U || (dst_w & 1U) || (dst_h & 1U)) {
+        return -1;
+    }
+    uint8_t *uv_plane = nv12_dst + (size_t)dst_w * (size_t)dst_h;
+    return qcom_cam_isp_process_raw10_to_nv12_strided(
+        raw, raw_w, raw_h, raw_stride, cfg,
+        nv12_dst, dst_w, uv_plane, dst_w, dst_w, dst_h, out_metrics);
 }
 
 int qcom_cam_isp_process_raw10_to_yuy2(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
@@ -782,16 +797,18 @@ int qcom_cam_isp_process_raw10_to_yuy2(const uint8_t *raw, uint32_t raw_w, uint3
     return 0;
 }
 
-int qcom_cam_isp_process_raw10_to_bgra(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
-                                       uint32_t raw_stride, const QcomCamIspConfig *cfg,
-                                       uint8_t *bgra_dst, uint32_t dst_w, uint32_t dst_h,
-                                       QcomCamIspMetrics *out_metrics)
+int qcom_cam_isp_process_raw10_to_bgra_strided(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
+                                               uint32_t raw_stride, const QcomCamIspConfig *cfg,
+                                               uint8_t *bgra_dst, uint32_t bgra_stride,
+                                               uint32_t dst_w, uint32_t dst_h,
+                                               QcomCamIspMetrics *out_metrics)
 {
     if (!raw || !cfg || !bgra_dst || raw_w < 4U || raw_h < 4U || dst_w < 1U || dst_h < 1U) {
         return -1;
     }
     const uint32_t min_stride = ((raw_w + 3U) / 4U) * 5U;
     if (raw_stride < min_stride) return -2;
+    if ((uint64_t)bgra_stride < (uint64_t)dst_w * 4ULL) return -3;
 
     IspRuntime rt;
     prepare_isp_runtime(raw, raw_w, raw_h, raw_stride, cfg, &rt, out_metrics);
@@ -804,7 +821,7 @@ int qcom_cam_isp_process_raw10_to_bgra(const uint8_t *raw, uint32_t raw_w, uint3
         if (sy + 1U >= raw_h) sy = (raw_h - 2U) & ~1U;
         const uint8_t *r0 = raw + (size_t)sy * raw_stride;
         const uint8_t *r1 = r0 + raw_stride;
-        uint8_t *dst_row = bgra_dst + (size_t)dy * dst_w * 4U;
+        uint8_t *dst_row = bgra_dst + (size_t)dy * (size_t)bgra_stride;
 
         uint32_t fx = 0U;
         for (uint32_t dx = 0U; dx < dst_w; dx++, fx += step_x) {
@@ -819,6 +836,19 @@ int qcom_cam_isp_process_raw10_to_bgra(const uint8_t *raw, uint32_t raw_w, uint3
         }
     }
     return 0;
+}
+
+int qcom_cam_isp_process_raw10_to_bgra(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
+                                       uint32_t raw_stride, const QcomCamIspConfig *cfg,
+                                       uint8_t *bgra_dst, uint32_t dst_w, uint32_t dst_h,
+                                       QcomCamIspMetrics *out_metrics)
+{
+    if (!bgra_dst || dst_w < 1U || dst_h < 1U || dst_w > (0xFFFFFFFFU / 4U)) {
+        return -1;
+    }
+    return qcom_cam_isp_process_raw10_to_bgra_strided(
+        raw, raw_w, raw_h, raw_stride, cfg,
+        bgra_dst, dst_w * 4U, dst_w, dst_h, out_metrics);
 }
 
 int qcom_cam_debayer_raw10_to_nv12(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,

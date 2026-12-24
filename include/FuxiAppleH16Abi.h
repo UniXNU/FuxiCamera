@@ -24,7 +24,9 @@ extern "C" {
 
 /* Platform IDs from V57AP AppleH16CamIn platform table (overridable via h16-plat= boot-arg). */
 #define FUXI_H16_PLATFORM_V57          0x0063U /* V57AP DeviceTree /arm-io/isp sensor-type */
+#define FUXI_H16_PLATFORM_V57_PRO      0x0061U /* V57 Pro platform */
 #define FUXI_H16_PLATFORM_16PRO        0x0045U /* 6-channel legacy non-Exclave Pro platform */
+#define FUXI_H16_PLATFORM_15PRO        0x0042U /* 15 Pro platform */
 
 /* Standard Apple H16 ISP channel indices -> Xiaomi 13 (fuxi) verified physical sensors. */
 #define FUXI_H16_CH_REAR_WIDE          0U      /* 'rear' -> Sony IMX800 (0x0800, CSIPHY2) */
@@ -78,6 +80,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_ROMEO_STATUS_GET          = 0x0168U,
     FUXI_CISP_CMD_CH_NVM_READ               = 0x0501U,
     FUXI_CISP_CMD_CH_SENSOR_BOOT            = 0x0523U,
+    FUXI_CISP_CMD_PEARL_AUTH_061D           = 0x061DU,
     FUXI_CISP_CMD_ISP_VERSION_REV_GET       = 0x0632U,
     FUXI_CISP_CMD_CH_EXTRA_INFO_GET         = 0x0701U,
     FUXI_CISP_CMD_CH_FACE_EXTRINSICS        = 0x0D0EU,
@@ -240,6 +243,18 @@ uint32_t fuxi_h16_build_pool_reply(uint32_t ch, FuxiH16PoolEntry *entries, uint3
 
 /* Return number of supported sensor configs for channel ch (4 for physical sensors, 0 for absent). */
 uint32_t fuxi_h16_channel_num_configs(uint32_t ch, uint32_t probed);
+
+/* Map Apple H16 platform ID to verified V57AP ISP (version, revision) pair. */
+void fuxi_h16_platform_isp_ver_rev(uint32_t plat_id, uint32_t *out_ver, uint32_t *out_rev);
+
+/* Populate 72-byte CISP_CMD 0x0142 / SEL 102 LSC polynomial reply (identity curve).
+ * Returns 1 if channel is probed and cfg_idx < QCOM_CAM_MODE_COUNT, 0 otherwise. */
+int fuxi_h16_fill_lsc_poly(uint32_t ch, uint32_t cfg_idx, uint32_t probed, uint8_t out_72[72]);
+
+/* Populate CISP_CMD 0x010d (CH_INFO_GET) bidirectional command buffer (>= 400B).
+ * Zeroes buf[12..size] first; absent channels keep STATUS_OK with numConfigs=0 at +0x60. */
+uint16_t fuxi_h16_fill_ch_info_cmd(uint32_t ch, uint32_t probed, uint32_t chip_id,
+                                   const QcomCamEepromCal *eeprom, uint8_t *buf, uint32_t size);
 
 #ifdef __cplusplus
 }
