@@ -1,0 +1,1927 @@
+/*
+ * QcomCamIpeBps.c - SM8550 Titan 780 IPE 680, ICA411 Cooperative OIS+EIS,
+ * BPS 680 Offline Bayer, SFE 780 Inline sHDR, and Unified IPE/BPS Striping.
+ *
+ * 100% pure-integer freestanding C11 (-mgeneral-regs-only -fno-builtin,
+ * 0 B in __TEXT,__const, 0 B in __DATA_CONST,__const via QCOM_CAM_RO_DATA).
+ */
+#include "QcomCamIpeBps.h"
+
+/* ============================================================================
+ * Read-Only Hardware Tables (QCOM_CAM_RO_DATA -> __DATA,__firmware on iOS KERNEL)
+ * ============================================================================ */
+
+/* Official 29-entry CAMERA_ICP.elf::ppsDisableTbl @ 0x000e9a00 (rel. IPE0 0x0AC42000). */
+static const uint32_t kIpe680PpsDisableOffsets[29] QCOM_CAM_RO_DATA = {
+    0x10260U, /* HNR11      */ 0x10460U, /* LENR10     */ 0x10860U, /* BLUR10     */
+    0x10A60U, /* CAC23      */ 0x10C60U, /* CHROMA_UP0 */ 0x10E60U, /* UVG10      */
+    0x11060U, /* CST12_0    */ 0x11260U, /* HDR10P     */ 0x11460U, /* 2DLUT11    */
+    0x11660U, /* CV_CHR_ENH */ 0x11860U, /* CS20       */ 0x11A60U, /* SCE11      */
+    0x11C60U, /* ASF35      */ 0x12060U, /* VSE10      */ 0x14060U, /* CHROMA_UP1 */
+    0x14260U, /* CHROMA_UP2 */ 0x14460U, /* CST12_1    */ 0x14660U, /* CST12_2    */
+    0x14860U, /* MFHDR_GAM0 */ 0x14A60U, /* MFHDR_GAM1 */ 0x14C60U, /* MFHDR_GAM2 */
+    0x14E60U, /* GAMMA_GLUT */ 0x15060U, /* GTM13      */ 0x15560U, /* LTM20      */
+    0x15760U, /* CC14       */ 0x15960U, /* MFHDR_MAC  */ 0x08C60U, /* UPSCALE_Y  */
+    0x08C68U, /* UPSCALE_C  */ 0x08E60U, /* GRA10      */
+};
+
+/* Verified CST 1.2 Q10 register sets (bps_ipe_sfe_spec.md §5.7): 3 ch x {c0, c1, add, sub, min, max}. */
+typedef struct Cst12Preset {
+    uint32_t words[18];
+} Cst12Preset;
+
+static const Cst12Preset kCst12Presets[5] QCOM_CAM_RO_DATA = {
+    /* 0: BT.601 Full (420f) */
+    {{
+        0x02590132U, 0x00000075U, (0U   << 22), 0U, (0U  << 22), (1023U << 22),
+        0x1EAD1F53U, 0x00000200U, (512U << 22), 0U, (0U  << 22), (1023U << 22),
+        0x1E530200U, 0x00001FADU, (512U << 22), 0U, (0U  << 22), (1023U << 22),
+    }},
+    /* 1: BT.601 Video (420v) */
+    {{
+        0x02040107U, 0x00000064U, (64U  << 22), 0U, (64U << 22), (940U  << 22),
+        0x1ED61F68U, 0x000001C2U, (512U << 22), 0U, (64U << 22), (960U  << 22),
+        0x1E8701C2U, 0x00001FB7U, (512U << 22), 0U, (64U << 22), (960U  << 22),
+    }},
+    /* 2: BT.709 Full (420f — iOS Preview + Display P3) */
+    {{
+        0x02DC00DAU, 0x0000004AU, (0U   << 22), 0U, (0U  << 22), (1023U << 22),
+        0x1E751F8BU, 0x00000200U, (512U << 22), 0U, (0U  << 22), (1023U << 22),
+        0x1E2F0200U, 0x00001FD1U, (512U << 22), 0U, (0U  << 22), (1023U << 22),
+    }},
+    /* 3: BT.709 Video (420v — iOS Video / QcomIris) */
+    {{
+        0x027500BBU, 0x0000003FU, (64U  << 22), 0U, (64U << 22), (940U  << 22),
+        0x1EA51F99U, 0x000001C2U, (512U << 22), 0U, (64U << 22), (960U  << 22),
+        0x1E6701C2U, 0x00001FD7U, (512U << 22), 0U, (64U << 22), (960U  << 22),
+    }},
+    /* 4: BT.2020-NCL Video (P010 / HDR10 / HLG) */
+    {{
+        0x025200E6U, 0x00000034U, (64U  << 22), 0U, (64U << 22), (940U  << 22),
+        0x1EBC1F83U, 0x000001C2U, (512U << 22), 0U, (64U << 22), (960U  << 22),
+        0x1E6301C2U, 0x00001FDBU, (512U << 22), 0U, (64U << 22), (960U  << 22),
+    }},
+};
+
+/* Official Xiaomi 13 ASF35 SharpnessCompensateRatio (%) per QcomCamSensorId [Wide, Front, Ultra, Tele]. */
+static const uint16_t kFuxiAsfCompPct[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
+    QCOM_CAM_FUXI_ASF_RATIO_WIDE_PCT,  /* 0: IMX800 Wide  -> 45% (0.45x override!) */
+    QCOM_CAM_FUXI_ASF_RATIO_FRONT_PCT, /* 1: OV32C Front  -> 100% */
+    QCOM_CAM_FUXI_ASF_RATIO_ULTRA_PCT, /* 2: OV13B10 Ultra-> 45% (0.45x override!) */
+    QCOM_CAM_FUXI_ASF_RATIO_TELE_PCT,  /* 3: S5K3K1 Tele  -> 100% */
+};
+
+/* 16-phase 4-tap Catmull-Rom bicubic weights in signed Q9 (sum = 512 per phase), packed 2 taps/reg (32 regs). */
+static const uint32_t kIcaBicubicLut32[32] QCOM_CAM_RO_DATA = {
+    0x02000000U, 0x00000000U, 0x01FCFFEBU, 0xFFFE0019U,
+    0x01F0FFDCU, 0xFFF9003BU, 0x01DDFFD1U, 0xFFF4005EU,
+    0x01C4FFCCU, 0xFFEF0081U, 0x01A6FFCAU, 0xFFE900A7U,
+    0x0184FFCCU, 0xFFE400CCU, 0x0160FFD0U, 0xFFE000F0U,
+    0x0138FFD8U, 0xFFDC0114U, 0x0114FFDCU, 0xFFD80138U,
+    0x00F0FFE0U, 0xFFD00160U, 0x00CCFFE4U, 0xFFCC0184U,
+    0x00A7FFE9U, 0xFFCA01A6U, 0x0081FFEFU, 0xFFCC01C4U,
+    0x005EFFF4U, 0xFFD101DDU, 0x003BFFF9U, 0xFFDC01F0U,
+};
+
+/* Gain-adaptive baseline Chromatix V3.5.1 ANR14 & TF22 profiles per sensor (bps_ipe_sfe_spec.md §5.8). */
+typedef struct SensorNrProfile {
+    uint16_t anr_y_thr_base;
+    uint16_t anr_c_thr_base;
+    uint16_t anr_y_bil_base;
+    uint16_t anr_c_bil_base;
+    uint16_t tf_blend_y_max_lo;
+    uint16_t tf_blend_y_max_hi;
+    uint16_t tf_blend_y_min_lo;
+    uint16_t tf_blend_y_min_hi;
+} SensorNrProfile;
+
+static const SensorNrProfile kFuxiNrProfiles[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
+    /* Wide IMX800 */   { 12U, 20U, 8U,  12U, 100U, 100U, 30U, 30U },
+    /* Front OV32C */   { 16U, 24U, 10U, 16U,  23U, 148U, 10U, 86U },
+    /* Ultra OV13B10 */ { 18U, 28U, 12U, 18U, 100U, 100U, 30U, 30U },
+    /* Tele S5K3K1 */   { 16U, 26U, 10U, 16U, 100U, 100U, 30U, 30U },
+};
+
+/* Static RO tables in QCOM_CAM_RO_DATA (__DATA,__firmware) to keep __TEXT,__const at 0 B. */
+static const uint32_t kBpsDmCfg[2] QCOM_CAM_RO_DATA = { 102U, (128U << 16) | 128U };
+static const uint32_t kBpsDsDiv[3] QCOM_CAM_RO_DATA = { 4U, 16U, 64U };
+static const uint32_t kSfeRmBases[3] QCOM_CAM_RO_DATA = {
+    QCOM_CAM_SFE_BUS_RM0, QCOM_CAM_SFE_BUS_RM1, QCOM_CAM_SFE_BUS_RM2,
+};
+static const uint32_t kSfeRsBases[3] QCOM_CAM_RO_DATA = {
+    QCOM_CAM_SFE_RS0_BASE, QCOM_CAM_SFE_RS2_BASE, QCOM_CAM_SFE_RS1_BASE,
+};
+static const uint32_t kIpePassDivs[4] QCOM_CAM_RO_DATA = { 1U, 4U, 16U, 64U };
+
+/* ============================================================================
+ * Freestanding Memory & Fixed-Point Math Helpers
+ * ============================================================================ */
+
+static void ipe_memzero(void *dst, size_t n)
+{
+    uint8_t *p = (uint8_t *)dst;
+    for (size_t i = 0U; i < n; i++) p[i] = 0U;
+}
+
+static inline int32_t ipe_clamp_i32(int32_t v, int32_t lo, int32_t hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static inline uint32_t ipe_clamp_u32(uint32_t v, uint32_t lo, uint32_t hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static inline int32_t ipe_rshift_round(int64_t v, uint32_t shift)
+{
+    if (shift == 0U) return (int32_t)v;
+    const int64_t half = 1LL << (shift - 1U);
+    if (v >= 0) return (int32_t)((v + half) >> shift);
+    return (int32_t)(-(((-v) + half) >> shift));
+}
+
+/* Pure-integer 64-bit floor sqrt for Q30 quaternion renormalization (exact bit-by-bit). */
+static uint64_t ipe_isqrt64(uint64_t x)
+{
+    if (x == 0ULL) return 0ULL;
+    uint64_t bit = 1ULL << 62;
+    while (bit > x) bit >>= 2;
+    uint64_t res = 0ULL;
+    while (bit != 0ULL) {
+        if (x >= res + bit) {
+            x -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    return res;
+}
+
+/* ============================================================================
+ * 1. Pure-Integer Q30 Quaternion & Cooperative OIS+EIS Engine
+ * ============================================================================ */
+
+static QcomCamQuatQ30 quat_identity(void)
+{
+    QcomCamQuatQ30 q;
+    q.w = (int32_t)(1U << 30);
+    q.x = 0;
+    q.y = 0;
+    q.z = 0;
+    return q;
+}
+
+static QcomCamQuatQ30 quat_conj(QcomCamQuatQ30 q)
+{
+    QcomCamQuatQ30 r;
+    r.w =  q.w;
+    r.x = -q.x;
+    r.y = -q.y;
+    r.z = -q.z;
+    return r;
+}
+
+static QcomCamQuatQ30 quat_normalize(QcomCamQuatQ30 q)
+{
+    const uint64_t norm2 = (uint64_t)((int64_t)q.w * q.w + (int64_t)q.x * q.x +
+                                      (int64_t)q.y * q.y + (int64_t)q.z * q.z);
+    if (norm2 == 0ULL) return quat_identity();
+    const uint64_t norm = ipe_isqrt64(norm2);
+    if (norm == 0ULL) return quat_identity();
+    QcomCamQuatQ30 out;
+    const int64_t scale = (int64_t)(1ULL << 30);
+    out.w = (int32_t)(((int64_t)q.w * scale) / (int64_t)norm);
+    out.x = (int32_t)(((int64_t)q.x * scale) / (int64_t)norm);
+    out.y = (int32_t)(((int64_t)q.y * scale) / (int64_t)norm);
+    out.z = (int32_t)(((int64_t)q.z * scale) / (int64_t)norm);
+    return out;
+}
+
+static QcomCamQuatQ30 quat_mul(QcomCamQuatQ30 a, QcomCamQuatQ30 b)
+{
+    QcomCamQuatQ30 r;
+    const int64_t rw = (int64_t)a.w * b.w - (int64_t)a.x * b.x - (int64_t)a.y * b.y - (int64_t)a.z * b.z;
+    const int64_t rx = (int64_t)a.w * b.x + (int64_t)a.x * b.w + (int64_t)a.y * b.z - (int64_t)a.z * b.y;
+    const int64_t ry = (int64_t)a.w * b.y - (int64_t)a.x * b.z + (int64_t)a.y * b.w + (int64_t)a.z * b.x;
+    const int64_t rz = (int64_t)a.w * b.z + (int64_t)a.x * b.y - (int64_t)a.y * b.x + (int64_t)a.z * b.w;
+    r.w = ipe_rshift_round(rw, 30U);
+    r.x = ipe_rshift_round(rx, 30U);
+    r.y = ipe_rshift_round(ry, 30U);
+    r.z = ipe_rshift_round(rz, 30U);
+    return r;
+}
+
+static QcomCamQuatQ30 quat_nlerp(QcomCamQuatQ30 a, QcomCamQuatQ30 b, uint32_t t_q16)
+{
+    if (t_q16 > 65536U) t_q16 = 65536U;
+    /* Shortest hemisphere check */
+    const int64_t dot = (int64_t)a.w * b.w + (int64_t)a.x * b.x +
+                        (int64_t)a.y * b.y + (int64_t)a.z * b.z;
+    if (dot < 0) {
+        b.w = -b.w; b.x = -b.x; b.y = -b.y; b.z = -b.z;
+    }
+    const int64_t t   = (int64_t)t_q16;
+    const int64_t omt = 65536LL - t;
+    QcomCamQuatQ30 r;
+    r.w = ipe_rshift_round(omt * a.w + t * b.w, 16U);
+    r.x = ipe_rshift_round(omt * a.x + t * b.x, 16U);
+    r.y = ipe_rshift_round(omt * a.y + t * b.y, 16U);
+    r.z = ipe_rshift_round(omt * a.z + t * b.z, 16U);
+    return quat_normalize(r);
+}
+
+/* Build incremental delta quaternion from small rotation vector dtheta in Q24 radians. */
+static QcomCamQuatQ30 quat_from_dtheta_q24(int32_t dx_q24, int32_t dy_q24, int32_t dz_q24)
+{
+    /* dq = (1 - |dtheta|^2 / 8, dtheta / 2) in Q30 */
+    const int64_t sq_q48 = (int64_t)dx_q24 * dx_q24 + (int64_t)dy_q24 * dy_q24 + (int64_t)dz_q24 * dz_q24;
+    const int64_t w_corr = sq_q48 >> 21; /* (Q48 >> 18 = Q30) / 8 = >> 21 */
+    QcomCamQuatQ30 dq;
+    dq.w = (int32_t)((1LL << 30) - w_corr);
+    dq.x = (int32_t)((int64_t)dx_q24 * 32LL); /* Q24 / 2 * 2^6 = * 32 -> Q30 */
+    dq.y = (int32_t)((int64_t)dy_q24 * 32LL);
+    dq.z = (int32_t)((int64_t)dz_q24 * 32LL);
+    return quat_normalize(dq);
+}
+
+/* Convert unit Q30 quaternion to 3x3 rotation matrix R in Q15 (32768 = 1.0). */
+static void quat_to_rot_q15(QcomCamQuatQ30 q, int32_t r_q15[9])
+{
+    const int64_t w = q.w, x = q.x, y = q.y, z = q.z;
+    /* Products of Q30*Q30 = Q60 -> shift right by 45 to get Q15 (with factor 2 -> >> 44). */
+    const int32_t xx = ipe_rshift_round(x * x, 44U);
+    const int32_t yy = ipe_rshift_round(y * y, 44U);
+    const int32_t zz = ipe_rshift_round(z * z, 44U);
+    const int32_t xy = ipe_rshift_round(x * y, 44U);
+    const int32_t xz = ipe_rshift_round(x * z, 44U);
+    const int32_t yz = ipe_rshift_round(y * z, 44U);
+    const int32_t wx = ipe_rshift_round(w * x, 44U);
+    const int32_t wy = ipe_rshift_round(w * y, 44U);
+    const int32_t wz = ipe_rshift_round(w * z, 44U);
+
+    r_q15[0] = 32768 - (yy + zz);
+    r_q15[1] = xy - wz;
+    r_q15[2] = xz + wy;
+    r_q15[3] = xy + wz;
+    r_q15[4] = 32768 - (xx + zz);
+    r_q15[5] = yz - wx;
+    r_q15[6] = xz - wy;
+    r_q15[7] = yz + wx;
+    r_q15[8] = 32768 - (xx + yy);
+}
+
+/* Device ENU angular velocity -> Camera sensor frame (afd_eis_fd_spec.md §2.2.D). */
+static void gyro_enu_to_cam(uint16_t roll_deg, int32_t gx, int32_t gy, int32_t gz,
+                            int32_t *cx, int32_t *cy, int32_t *cz)
+{
+    if (roll_deg == 90U) {
+        /* Rear 90 deg: (sensor +u = -Y_dev, +v = -X_dev, +w = -Z_dev) */
+        *cx = -gy;
+        *cy = -gx;
+        *cz = -gz;
+    } else if (roll_deg == 270U) {
+        /* Front 270 deg (+w = +Z_dev) */
+        *cx = -gy;
+        *cy =  gx;
+        *cz =  gz;
+    } else {
+        *cx = gx;
+        *cy = gy;
+        *cz = gz;
+    }
+}
+
+uint32_t qcom_cam_ica411_pack_fp18_6(int32_t value_q16)
+{
+    /* Qualcomm ICA411 FP18.6: word = (mantissa_s18 & 0x3FFFF) | ((exp_s6 & 0x3F) << 18),
+     * value = mantissa_s18 * 2^exp_s6. Input is Q16 (value_q16 * 2^-16). */
+    if (value_q16 == 0) return 0U;
+    int64_t mant = (int64_t)value_q16;
+    int32_t exp  = -16;
+    while (mant > 131071LL || mant < -131072LL) {
+        mant >>= 1;
+        exp++;
+    }
+    while (exp > -32 && mant != 0 && (mant * 2LL) <= 131071LL && (mant * 2LL) >= -131072LL) {
+        mant *= 2LL;
+        exp--;
+    }
+    exp = ipe_clamp_i32(exp, -32, 31);
+    return ((uint32_t)((int32_t)mant) & 0x3FFFFU) | (((uint32_t)exp & 0x3FU) << 18);
+}
+
+void qcom_cam_ica411_identity_pose(QcomCamIcaRowPose *pose)
+{
+    if (!pose) return;
+    ipe_memzero(pose, sizeof(*pose));
+    pose->r_q15[0] = 32768;
+    pose->r_q15[4] = 32768;
+    pose->r_q15[8] = 32768;
+}
+
+void qcom_cam_eis_init(QcomCamEisState *eis, QcomCamSensorId sensor_id,
+                       uint32_t smooth_alpha_q16, uint64_t ois_disable_exp_ns)
+{
+    if (!eis) return;
+    ipe_memzero(eis, sizeof(*eis));
+    eis->sensor_id          = sensor_id;
+    eis->initialized        = 1U;
+    eis->ois_coop_enabled   = (uint8_t)(qcom_cam_sensor_has_ois(sensor_id) ? 1U : 0U);
+    eis->smooth_alpha_q16   = (smooth_alpha_q16 == 0U || smooth_alpha_q16 > 65536U)
+                                  ? 6554U /* ~0.10 default */
+                                  : smooth_alpha_q16;
+    eis->ois_disable_exp_ns = (ois_disable_exp_ns == 0ULL) ? 66000000ULL : ois_disable_exp_ns;
+    eis->q_curr             = quat_identity();
+    eis->q_smooth           = quat_identity();
+}
+
+void qcom_cam_eis_compute_query_windows(QcomCamSensorId sensor_id,
+                                        uint64_t sof_ns, uint64_t exposure_ns,
+                                        uint64_t readout_ns, uint64_t frame_period_ns,
+                                        QcomCamEisQueryWindow *out_win)
+{
+    if (!out_win) return;
+    const QcomCamOisEisParams *p = qcom_cam_ois_eis_params(sensor_id);
+    const int64_t gyro_off_ns = p ? (int64_t)p->gyro_sof_offset_ns : 0LL;
+    const int64_t ois_off_ns  = p ? (int64_t)p->ois_sof_offset_ns  : 0LL;
+
+    /* Exact com.qti.eisv3.so (0x5d620..0x5d8b8) window padding constants in ns:
+     * gyro_pad = 2,625,000 ns (1.05 / 400 Hz), ois_pad = 2,059,000 ns (1.05 / 509.89 Hz). */
+    const uint64_t gyro_pad_ns = 2625000ULL;
+    const uint64_t ois_pad_ns  = 2059000ULL;
+    const uint64_t frame_pad   = frame_period_ns / 10ULL;
+
+    const int64_t half_exp     = (int64_t)(exposure_ns >> 1);
+    const int64_t g_shift      = gyro_off_ns - half_exp;
+    const int64_t g_start_s    = (int64_t)sof_ns + ((g_shift < 0) ? g_shift : 0LL)
+                                 - (int64_t)frame_pad - (int64_t)(2ULL * gyro_pad_ns);
+    const int64_t ro_pad       = (int64_t)((readout_ns * 105ULL) / 100ULL);
+    const int64_t g_end_s      = (int64_t)sof_ns + ((g_shift > 0) ? g_shift : 0LL)
+                                 + ro_pad + (int64_t)gyro_pad_ns;
+
+    out_win->gyro_start_ns = (g_start_s > 0) ? (uint64_t)g_start_s : 0ULL;
+    out_win->gyro_end_ns   = (g_end_s > g_start_s + (int64_t)(2ULL * gyro_pad_ns))
+                                 ? (uint64_t)g_end_s
+                                 : (out_win->gyro_start_ns + 2ULL * gyro_pad_ns);
+
+    const int64_t o_shift   = ois_off_ns - half_exp;
+    const int64_t o_anc_s   = (int64_t)sof_ns + ((o_shift < 0) ? o_shift : 0LL)
+                              - (int64_t)frame_pad - (int64_t)(2ULL * ois_pad_ns);
+    const uint64_t o_anc    = (o_anc_s > 0) ? (uint64_t)o_anc_s : 0ULL;
+    const uint64_t o_from_g = (out_win->gyro_start_ns > 2ULL * ois_pad_ns)
+                                  ? (out_win->gyro_start_ns - 2ULL * ois_pad_ns)
+                                  : 0ULL;
+    out_win->ois_start_ns   = (o_anc < o_from_g) ? o_anc : o_from_g;
+    /* 7 * ois_pad (~14.4 ms) lookahead for CCI Hall FIFO burst latency (eisv3 0x5d890). */
+    out_win->ois_end_ns     = out_win->gyro_end_ns + 7ULL * ois_pad_ns;
+}
+
+static void eis_interp_ois_hall(const QcomCamOisHallSample *samples, uint32_t count,
+                                uint64_t t_ns, int32_t *out_hx_q8, int32_t *out_hy_q8)
+{
+    *out_hx_q8 = 0;
+    *out_hy_q8 = 0;
+    if (!samples || count == 0U) return;
+    if (count == 1U || t_ns <= samples[0].timestamp_ns) {
+        *out_hx_q8 = (int32_t)samples[0].hall_x * 256;
+        *out_hy_q8 = (int32_t)samples[0].hall_y * 256;
+        return;
+    }
+    if (t_ns >= samples[count - 1U].timestamp_ns) {
+        *out_hx_q8 = (int32_t)samples[count - 1U].hall_x * 256;
+        *out_hy_q8 = (int32_t)samples[count - 1U].hall_y * 256;
+        return;
+    }
+    for (uint32_t i = 0U; i + 1U < count; i++) {
+        const uint64_t t0 = samples[i].timestamp_ns;
+        const uint64_t t1 = samples[i + 1U].timestamp_ns;
+        if (t_ns >= t0 && t_ns <= t1) {
+            if (t1 <= t0) {
+                *out_hx_q8 = (int32_t)samples[i].hall_x * 256;
+                *out_hy_q8 = (int32_t)samples[i].hall_y * 256;
+                return;
+            }
+            const int64_t frac_q8 = (int64_t)(((t_ns - t0) << 8) / (t1 - t0));
+            const int64_t dx = (int64_t)samples[i + 1U].hall_x - (int64_t)samples[i].hall_x;
+            const int64_t dy = (int64_t)samples[i + 1U].hall_y - (int64_t)samples[i].hall_y;
+            *out_hx_q8 = (int32_t)((int64_t)samples[i].hall_x * 256LL + dx * frac_q8);
+            *out_hy_q8 = (int32_t)((int64_t)samples[i].hall_y * 256LL + dy * frac_q8);
+            return;
+        }
+    }
+}
+
+int qcom_cam_eis_solve_row_poses(QcomCamEisState *eis,
+                                 const QcomCamIcaWarpCfg *warp_cfg,
+                                 const QcomCamEisFrameInput *frame_in,
+                                 QcomCamIcaRowPose *out_poses, uint32_t num_rows)
+{
+    if (!eis || !warp_cfg || !frame_in || !out_poses || num_rows == 0U || num_rows > 67U) {
+        return -1;
+    }
+
+    /* Integrate up to 64 gyro samples in this frame window into timestamped Q30 quaternions. */
+    uint64_t       g_ts[64];
+    QcomCamQuatQ30 g_q[64];
+    uint32_t       g_cnt = 0U;
+
+    const uint64_t sof_ns = qcom_cam_csid_qtimer_to_ns(frame_in->sof_qtimer_ticks);
+    const QcomCamOisEisParams *ois_p = qcom_cam_ois_eis_params(eis->sensor_id);
+    const int64_t gyro_sof_off = ois_p ? (int64_t)ois_p->gyro_sof_offset_ns : 0LL;
+    const int64_t ois_sof_off  = ois_p ? (int64_t)ois_p->ois_sof_offset_ns  : 0LL;
+
+    if (frame_in->gyro_samples && frame_in->gyro_count > 0U) {
+        const uint32_t n = (frame_in->gyro_count <= 64U) ? frame_in->gyro_count : 64U;
+        QcomCamQuatQ30 q_run = eis->q_curr;
+        int32_t prev_wx = 0, prev_wy = 0, prev_wz = 0;
+        uint64_t prev_t = 0ULL;
+
+        for (uint32_t i = 0U; i < n; i++) {
+            const uint64_t t_ns = qcom_cam_csid_qtimer_to_ns(frame_in->gyro_samples[i].timestamp_qtimer);
+            int32_t wx = 0, wy = 0, wz = 0;
+            gyro_enu_to_cam(warp_cfg->roll_deg,
+                            frame_in->gyro_samples[i].gx_q16,
+                            frame_in->gyro_samples[i].gy_q16,
+                            frame_in->gyro_samples[i].gz_q16,
+                            &wx, &wy, &wz);
+            if (i > 0U && t_ns > prev_t) {
+                const uint64_t dt_ns = t_ns - prev_t;
+                /* Midpoint trapezoidal integration: dtheta_q24 = ((w0+w1)/2)_q16 * (dt_ns * 2^8 / 1e9) */
+                const int64_t avg_wx = ((int64_t)prev_wx + (int64_t)wx) >> 1;
+                const int64_t avg_wy = ((int64_t)prev_wy + (int64_t)wy) >> 1;
+                const int64_t avg_wz = ((int64_t)prev_wz + (int64_t)wz) >> 1;
+                const int32_t dx_q24 = (int32_t)((avg_wx * (int64_t)dt_ns * 256LL) / 1000000000LL);
+                const int32_t dy_q24 = (int32_t)((avg_wy * (int64_t)dt_ns * 256LL) / 1000000000LL);
+                const int32_t dz_q24 = (int32_t)((avg_wz * (int64_t)dt_ns * 256LL) / 1000000000LL);
+                const QcomCamQuatQ30 dq = quat_from_dtheta_q24(dx_q24, dy_q24, dz_q24);
+                q_run = quat_normalize(quat_mul(q_run, dq));
+            }
+            g_ts[g_cnt] = t_ns;
+            g_q[g_cnt]  = q_run;
+            g_cnt++;
+            prev_t  = t_ns;
+            prev_wx = wx;
+            prev_wy = wy;
+            prev_wz = wz;
+        }
+        eis->q_curr          = q_run;
+        eis->last_gyro_ts_ns = prev_t;
+    }
+
+    /* Helper lambda-equivalent lookup: interpolate q_meas at center row to update q_smooth. */
+    const uint64_t mid_y   = (uint64_t)warp_cfg->in_h >> 1;
+    const int64_t  t_mid_s = (int64_t)sof_ns - (int64_t)(frame_in->exposure_ns >> 1)
+                             + (int64_t)(mid_y * (uint64_t)frame_in->line_time_ns) + gyro_sof_off;
+    const uint64_t t_mid_g = (t_mid_s > 0) ? (uint64_t)t_mid_s : 0ULL;
+
+    QcomCamQuatQ30 q_center = eis->q_curr;
+    if (g_cnt > 0U) {
+        if (t_mid_g <= g_ts[0]) {
+            q_center = g_q[0];
+        } else if (t_mid_g >= g_ts[g_cnt - 1U]) {
+            q_center = g_q[g_cnt - 1U];
+        } else {
+            for (uint32_t i = 0U; i + 1U < g_cnt; i++) {
+                if (t_mid_g >= g_ts[i] && t_mid_g <= g_ts[i + 1U]) {
+                    const uint64_t span = g_ts[i + 1U] - g_ts[i];
+                    const uint32_t frac = (span > 0ULL) ? (uint32_t)(((t_mid_g - g_ts[i]) << 16) / span) : 0U;
+                    q_center = quat_nlerp(g_q[i], g_q[i + 1U], frac);
+                    break;
+                }
+            }
+        }
+    }
+
+    if (eis->smooth_alpha_q16 > 0U) {
+        eis->q_smooth = quat_nlerp(eis->q_smooth, q_center, eis->smooth_alpha_q16);
+    }
+    const QcomCamQuatQ30 q_smooth_inv = quat_conj(eis->q_smooth);
+
+    /* Determine whether cooperative OIS Hall subtraction is active for this frame. */
+    const int ois_active = (eis->ois_coop_enabled && ois_p != NULL &&
+                            frame_in->ois_samples != NULL && frame_in->ois_count > 0U &&
+                            frame_in->exposure_ns <= eis->ois_disable_exp_ns) ? 1 : 0;
+    const uint32_t ref_w = (frame_in->ref_width_px > 0U) ? frame_in->ref_width_px : (uint32_t)warp_cfg->in_w;
+
+    for (uint32_t r = 0U; r < num_rows; r++) {
+        /* Map grid row index [0..num_rows-1] to sensor scanline y in [0..in_h-1]. */
+        const uint32_t sensor_y = (num_rows > 1U)
+                                      ? ((r * (uint32_t)(warp_cfg->in_h - 1U)) / (num_rows - 1U))
+                                      : 0U;
+        const int64_t t_row_base = (int64_t)sof_ns - (int64_t)(frame_in->exposure_ns >> 1)
+                                   + (int64_t)((uint64_t)sensor_y * (uint64_t)frame_in->line_time_ns);
+        const uint64_t t_g = (t_row_base + gyro_sof_off > 0) ? (uint64_t)(t_row_base + gyro_sof_off) : 0ULL;
+        const uint64_t t_o = (t_row_base + ois_sof_off  > 0) ? (uint64_t)(t_row_base + ois_sof_off)  : 0ULL;
+
+        QcomCamQuatQ30 q_row = q_center;
+        if (g_cnt > 0U) {
+            if (t_g <= g_ts[0]) {
+                q_row = g_q[0];
+            } else if (t_g >= g_ts[g_cnt - 1U]) {
+                q_row = g_q[g_cnt - 1U];
+            } else {
+                for (uint32_t i = 0U; i + 1U < g_cnt; i++) {
+                    if (t_g >= g_ts[i] && t_g <= g_ts[i + 1U]) {
+                        const uint64_t span = g_ts[i + 1U] - g_ts[i];
+                        const uint32_t frac = (span > 0ULL) ? (uint32_t)(((t_g - g_ts[i]) << 16) / span) : 0U;
+                        q_row = quat_nlerp(g_q[i], g_q[i + 1U], frac);
+                        break;
+                    }
+                }
+            }
+        }
+
+        /* Residual body rotation to undo: q_corr(row) = q_meas(row) * conj(q_smooth). */
+        const QcomCamQuatQ30 q_corr = quat_normalize(quat_mul(q_row, q_smooth_inv));
+        quat_to_rot_q15(q_corr, out_poses[r].r_q15);
+
+        /* Cooperative BU24721 / BU24618 OIS Hall shift converted to virtual S13.4 px. */
+        out_poses[r].ois_du_vpx_q4 = 0;
+        out_poses[r].ois_dv_vpx_q4 = 0;
+        if (ois_active && warp_cfg->in_w > 0U && warp_cfg->in_h > 0U && ref_w > 0U) {
+            int32_t hx_q8 = 0, hy_q8 = 0;
+            eis_interp_ois_hall(frame_in->ois_samples, frame_in->ois_count, t_o, &hx_q8, &hy_q8);
+            /* shift_ref_px_q24 = hall_q8 * hall_scale_q16; virtual_px_q4 = shift_ref_px * (8192 / ref_w) * 16 */
+            const int64_t du_ref_q24 = (int64_t)hx_q8 * (int64_t)ois_p->hall_x_scale_q16;
+            const int64_t dv_ref_q24 = (int64_t)hy_q8 * (int64_t)ois_p->hall_y_scale_q16;
+            const int64_t num_u = (du_ref_q24 >> 8) * (int64_t)(QCOM_CAM_ICA_VIRT_W * 16U); /* Q16 * 131072 */
+            const int64_t num_v = (dv_ref_q24 >> 8) * (int64_t)(QCOM_CAM_ICA_VIRT_H * 16U);
+            const int64_t den_u = (int64_t)ref_w << 16;
+            const int64_t ref_h = ((int64_t)ref_w * (int64_t)warp_cfg->in_h) / (int64_t)warp_cfg->in_w;
+            const int64_t den_v = ((ref_h > 0) ? ref_h : (int64_t)warp_cfg->in_h) << 16;
+            out_poses[r].ois_du_vpx_q4 = (int32_t)(num_u / den_u);
+            out_poses[r].ois_dv_vpx_q4 = (int32_t)(num_v / den_v);
+        }
+    }
+
+    return 0;
+}
+
+static int pose_is_identity(const QcomCamIcaRowPose *p)
+{
+    return (p->r_q15[0] == 32768 && p->r_q15[1] == 0 && p->r_q15[2] == 0 &&
+            p->r_q15[3] == 0     && p->r_q15[4] == 32768 && p->r_q15[5] == 0 &&
+            p->r_q15[6] == 0     && p->r_q15[7] == 0 && p->r_q15[8] == 32768) ? 1 : 0;
+}
+
+int qcom_cam_ica411_build_grid(const QcomCamIcaWarpCfg *cfg,
+                               const QcomCamIcaRowPose *row_poses, uint32_t num_poses,
+                               uint64_t *dmi_even, uint32_t max_even,
+                               uint64_t *dmi_odd, uint32_t max_odd,
+                               uint32_t *out_even_cnt, uint32_t *out_odd_cnt)
+{
+    if (!cfg || !dmi_even || !dmi_odd) return -1;
+
+    uint32_t grid_w = 0U, grid_h = 0U;
+    int32_t  cx = 0, cy = 0, step = 0;
+    uint32_t req_even = 0U, req_odd = 0U;
+
+    if (cfg->grid_geometry == QCOM_CAM_ICA_GRID_GEOM_35X27) {
+        grid_w   = QCOM_CAM_ICA_GRID_35X27_W;
+        grid_h   = QCOM_CAM_ICA_GRID_35X27_H;
+        cx       = 17;
+        cy       = 13;
+        step     = 256;
+        req_even = QCOM_CAM_ICA_GRID_35X27_EVEN_PTS;
+        req_odd  = QCOM_CAM_ICA_GRID_35X27_ODD_PTS;
+    } else if (cfg->grid_geometry == QCOM_CAM_ICA_GRID_GEOM_67X51) {
+        grid_w   = QCOM_CAM_ICA_GRID_67X51_W;
+        grid_h   = QCOM_CAM_ICA_GRID_67X51_H;
+        cx       = 33;
+        cy       = 25;
+        step     = 128;
+        req_even = QCOM_CAM_ICA_GRID_67X51_EVEN_PTS;
+        req_odd  = QCOM_CAM_ICA_GRID_67X51_ODD_PTS;
+    } else {
+        return -1;
+    }
+
+    if (max_even < req_even || max_odd < req_odd) return -2;
+
+    QcomCamIcaRowPose id_pose;
+    qcom_cam_ica411_identity_pose(&id_pose);
+    const int has_ldc = (cfg->ldc_k1_q20 != 0 || cfg->ldc_k2_q20 != 0 ||
+                         cfg->ldc_p1_q20 != 0 || cfg->ldc_p2_q20 != 0) ? 1 : 0;
+    const uint32_t scale_q16 = (cfg->eis_scale_q16 == 0U) ? 65536U : cfg->eis_scale_q16;
+    const uint32_t f_vpx_q16 = (cfg->f_vpx_q16 == 0U) ? (4096U << 16) : cfg->f_vpx_q16;
+    const uint32_t inv_f_q24 = (cfg->inv_f_vpx_q24 == 0U)
+                                   ? (uint32_t)((1ULL << 40) / (uint64_t)f_vpx_q16)
+                                   : cfg->inv_f_vpx_q24;
+    const int scanline_is_x = (cfg->roll_deg == 90U || cfg->roll_deg == 270U) ? 1 : 0;
+
+    uint32_t idx = 0U;
+    for (uint32_t gy = 0U; gy < grid_h; gy++) {
+        const int32_t vy_out = ((int32_t)gy - cy) * step;
+
+        for (uint32_t gx = 0U; gx < grid_w; gx++) {
+            const int32_t vx_out = ((int32_t)gx - cx) * step;
+
+            /* Select per-scanline rolling-shutter pose (along gx for 90/270 deg portrait, gy for landscape). */
+            const QcomCamIcaRowPose *pose = &id_pose;
+            if (row_poses && num_poses > 0U) {
+                uint32_t p_idx;
+                if (scanline_is_x) {
+                    p_idx = (grid_w > 1U) ? ((gx * (num_poses - 1U)) / (grid_w - 1U)) : 0U;
+                    if (cfg->roll_deg == 90U) p_idx = (num_poses - 1U) - p_idx;
+                } else {
+                    p_idx = (grid_h > 1U) ? ((gy * (num_poses - 1U)) / (grid_h - 1U)) : 0U;
+                }
+                if (p_idx >= num_poses) p_idx = num_poses - 1U;
+                pose = &row_poses[p_idx];
+            }
+
+            /* Step 1: EIS crop margin scale + Front H-mirror + 90/180/270 sensor mounting roll */
+            int32_t ux = (scale_q16 == 65536U)
+                             ? vx_out
+                             : ipe_rshift_round((int64_t)vx_out * (int64_t)scale_q16, 16U);
+            int32_t uy = (scale_q16 == 65536U)
+                             ? vy_out
+                             : ipe_rshift_round((int64_t)vy_out * (int64_t)scale_q16, 16U);
+            if (cfg->h_mirror) ux = -ux;
+
+            int32_t sx, sy;
+            if (cfg->roll_deg == 90U) {
+                sx = (uy * 4) / 3;
+                sy = -(ux * 3) / 4;
+            } else if (cfg->roll_deg == 270U) {
+                sx = -(uy * 4) / 3;
+                sy = (ux * 3) / 4;
+            } else if (cfg->roll_deg == 180U) {
+                sx = -ux;
+                sy = -uy;
+            } else {
+                sx = ux;
+                sy = uy;
+            }
+
+            int32_t vx_q4, vy_q4;
+            if (!has_ldc && pose_is_identity(pose)) {
+                /* Exact integer identity / rotation / mirror + OIS subtraction (0 LSB drift). */
+                vx_q4 = (sx * 16) - pose->ois_du_vpx_q4;
+                vy_q4 = (sy * 16) - pose->ois_dv_vpx_q4;
+            } else {
+                const int32_t *R = pose->r_q15;
+
+                /* Step 2: Back-project to normalized ray (xn, yn, 1) in Q16 */
+                const int32_t xn_q16 = ipe_rshift_round((int64_t)sx * (int64_t)inv_f_q24, 8U);
+                const int32_t yn_q16 = ipe_rshift_round((int64_t)sy * (int64_t)inv_f_q24, 8U);
+
+                /* Step 3: 3D Rolling-Shutter Homography: p' = R_corr * (xn, yn, 1)^T */
+                const int64_t rx = ((int64_t)R[0] * xn_q16 + (int64_t)R[1] * yn_q16 + ((int64_t)R[2] * 65536LL)) >> 15;
+                const int64_t ry = ((int64_t)R[3] * xn_q16 + (int64_t)R[4] * yn_q16 + ((int64_t)R[5] * 65536LL)) >> 15;
+                int64_t       rz = ((int64_t)R[6] * xn_q16 + (int64_t)R[7] * yn_q16 + ((int64_t)R[8] * 65536LL)) >> 15;
+                if (rz < 16384LL) rz = 16384LL;
+
+                const int32_t px_q16 = (int32_t)((rx * 65536LL) / rz);
+                const int32_t py_q16 = (int32_t)((ry * 65536LL) / rz);
+
+                /* Step 4: Brown-Conrady Optical LDC (radial k1, k2 + tangential p1, p2) */
+                int32_t dx_q16 = px_q16;
+                int32_t dy_q16 = py_q16;
+                if (has_ldc) {
+                    const int64_t x2_q16  = ((int64_t)px_q16 * px_q16) >> 16;
+                    const int64_t y2_q16  = ((int64_t)py_q16 * py_q16) >> 16;
+                    const int64_t r2_q16  = x2_q16 + y2_q16;
+                    const int64_t r4_q16  = (r2_q16 * r2_q16) >> 16;
+                    const int64_t rad_q20 = (1LL << 20)
+                                          + (((int64_t)cfg->ldc_k1_q20 * r2_q16) >> 16)
+                                          + (((int64_t)cfg->ldc_k2_q20 * r4_q16) >> 16);
+                    const int64_t xy2_q16 = ((int64_t)px_q16 * py_q16) >> 15;
+                    dx_q16 = (int32_t)((((int64_t)px_q16 * rad_q20) >> 20)
+                                     + (((int64_t)cfg->ldc_p1_q20 * xy2_q16
+                                       + (int64_t)cfg->ldc_p2_q20 * (r2_q16 + 2LL * x2_q16)) >> 20));
+                    dy_q16 = (int32_t)((((int64_t)py_q16 * rad_q20) >> 20)
+                                     + (((int64_t)cfg->ldc_p2_q20 * xy2_q16
+                                       + (int64_t)cfg->ldc_p1_q20 * (r2_q16 + 2LL * y2_q16)) >> 20));
+                }
+
+                /* Step 5: Re-project to virtual S13.4 px & subtract OIS Hall shift (zero double-comp!) */
+                vx_q4 = ipe_rshift_round((int64_t)dx_q16 * (int64_t)f_vpx_q16, 28U) - pose->ois_du_vpx_q4;
+                vy_q4 = ipe_rshift_round((int64_t)dy_q16 * (int64_t)f_vpx_q16, 28U) - pose->ois_dv_vpx_q4;
+            }
+
+            /* Clamp to signed 18-bit range [-131072, +131071] */
+            vx_q4 = ipe_clamp_i32(vx_q4, -131072, 131071);
+            vy_q4 = ipe_clamp_i32(vy_q4, -131072, 131071);
+
+            /* Step 6: Pack into dual-bank interleaved DMI Sel 2 (even) & Sel 3 (odd) */
+            const uint64_t packed = qcom_cam_ica411_pack_vertex(vx_q4, vy_q4);
+            if ((idx & 1U) == 0U) {
+                dmi_even[idx >> 1] = packed;
+            } else {
+                dmi_odd[idx >> 1] = packed;
+            }
+            idx++;
+        }
+    }
+
+    /* Zero-pad tail up to hardware DMI bank length (1,712 words for 67x51) if caller provided space. */
+    if (cfg->grid_geometry == QCOM_CAM_ICA_GRID_GEOM_67X51) {
+        for (uint32_t i = req_even; i < max_even && i < QCOM_CAM_ICA_DMI_BANK_WORDS_64; i++) {
+            dmi_even[i] = 0ULL;
+        }
+        for (uint32_t i = req_odd; i < max_odd && i < QCOM_CAM_ICA_DMI_BANK_WORDS_64; i++) {
+            dmi_odd[i] = 0ULL;
+        }
+    }
+
+    if (out_even_cnt) *out_even_cnt = req_even;
+    if (out_odd_cnt)  *out_odd_cnt  = req_odd;
+    return 0;
+}
+
+int qcom_cam_ipe_emit_ica_cdm(QcomCamCdmBuf *buf, int is_ica2,
+                              const QcomCamIcaWarpCfg *cfg, uint32_t input_fmt_hw,
+                              uint32_t dmi_even_iova, uint32_t dmi_odd_iova,
+                              uint32_t persp_iova, uint8_t lut_bank)
+{
+    if (!buf || !cfg || cfg->in_w == 0U || cfg->in_h == 0U || cfg->out_w == 0U || cfg->out_h == 0U) {
+        return -1;
+    }
+
+    const uint32_t base    = is_ica2 ? QCOM_CAM_IPE_ICA2_BASE : QCOM_CAM_IPE_ICA1_BASE;
+    const uint32_t dmi_off = is_ica2 ? QCOM_CAM_IPE_ICA2_DMI_CFG : QCOM_CAM_IPE_ICA1_DMI_CFG;
+    const uint32_t bank0   = is_ica2 ? QCOM_CAM_IPE_ICA2_LUT_BANK0 : QCOM_CAM_IPE_ICA1_LUT_BANK0;
+
+    /* 1. Upload ICA411 dual-bank DMI LUTs (Sel 2 = even vertices, Sel 3 = odd vertices, optional Sel 1 persp). */
+    const uint32_t grid_bytes = (cfg->grid_geometry == QCOM_CAM_ICA_GRID_GEOM_67X51)
+                                    ? QCOM_CAM_ICA_DMI_BANK_BYTES
+                                    : (QCOM_CAM_ICA_GRID_35X27_EVEN_PTS * 8U);
+    if (dmi_even_iova != 0U) {
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_64, dmi_even_iova,
+                                  grid_bytes, QCOM_CAM_ICA_DMI_SEL_GRID_EVEN, dmi_off) != 0) {
+            return -2;
+        }
+    }
+    if (dmi_odd_iova != 0U) {
+        const uint32_t odd_bytes = (cfg->grid_geometry == QCOM_CAM_ICA_GRID_GEOM_67X51)
+                                       ? QCOM_CAM_ICA_DMI_BANK_BYTES
+                                       : (QCOM_CAM_ICA_GRID_35X27_ODD_PTS * 8U);
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_64, dmi_odd_iova,
+                                  odd_bytes, QCOM_CAM_ICA_DMI_SEL_GRID_ODD, dmi_off) != 0) {
+            return -2;
+        }
+    }
+    if (persp_iova != 0U) {
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, persp_iova,
+                                  QCOM_CAM_ICA_DMI_PERSP_BYTES, QCOM_CAM_ICA_DMI_SEL_PERSP, dmi_off) != 0) {
+            return -2;
+        }
+    }
+
+    /* 2. Switch ping-pong LUT bank & program core ICA411 registers. */
+    const uint32_t bank_regs[2] = { (uint32_t)(lut_bank & 1U), (uint32_t)(lut_bank & 1U) };
+    if (qcom_cam_cdm_emit_reg_cont(buf, bank0, bank_regs, 2U) != 0) return -2;
+
+    const uint32_t o2v_sx = qcom_cam_ica411_pack_fp18_6((int32_t)(((uint64_t)QCOM_CAM_ICA_VIRT_W << 16) / cfg->out_w));
+    const uint32_t o2v_sy = qcom_cam_ica411_pack_fp18_6((int32_t)(((uint64_t)QCOM_CAM_ICA_VIRT_H << 16) / cfg->out_h));
+    const uint32_t v2i_sx = qcom_cam_ica411_pack_fp18_6((int32_t)(((uint64_t)cfg->in_w << 16) / QCOM_CAM_ICA_VIRT_W));
+    const uint32_t v2i_sy = qcom_cam_ica411_pack_fp18_6((int32_t)(((uint64_t)cfg->in_h << 16) / QCOM_CAM_ICA_VIRT_H));
+    const uint32_t xform_bits = (dmi_even_iova != 0U ? 1U : 0U) | (persp_iova != 0U ? 2U : 0U);
+    const uint32_t hw_geom = (cfg->grid_geometry == QCOM_CAM_ICA_GRID_GEOM_67X51)
+                                 ? QCOM_CAM_ICA_GRID_GEOM_67X51
+                                 : QCOM_CAM_ICA_GRID_GEOM_35X27;
+
+    const QcomCamCdmRegPair regs[] = {
+        { base + QCOM_CAM_ICA_OFF_MODULE_CFG,        1U },
+        { base + QCOM_CAM_ICA_OFF_MODE,              0U }, /* Normal warp mode */
+        { base + QCOM_CAM_ICA_OFF_INPUT_FMT,         input_fmt_hw },
+        { base + QCOM_CAM_ICA_OFF_OUTPUT_FMT,        0U },
+        { base + QCOM_CAM_ICA_OFF_IN_W_M1,           (uint32_t)(cfg->in_w - 1U) },
+        { base + QCOM_CAM_ICA_OFF_IN_H_M1,           (uint32_t)(cfg->in_h - 1U) },
+        { base + QCOM_CAM_ICA_OFF_OUT_STRIP_W_M1,    (uint32_t)(cfg->out_w - 1U) },
+        { base + QCOM_CAM_ICA_OFF_OUT_STRIP_H_M1,    (uint32_t)(cfg->out_h - 1U) },
+        { base + QCOM_CAM_ICA_OFF_Y_INTERP_TYPE,     0U }, /* 4x4 bicubic LUT */
+        { base + QCOM_CAM_ICA_OFF_VALID_W_M1,        (uint32_t)(cfg->in_w - 1U) },
+        { base + QCOM_CAM_ICA_OFF_VALID_H_M1,        (uint32_t)(cfg->in_h - 1U) },
+        { base + QCOM_CAM_ICA_OFF_HALF_OUT_W,        (uint32_t)(cfg->out_w >> 1) },
+        { base + QCOM_CAM_ICA_OFF_HALF_OUT_H,        (uint32_t)(cfg->out_h >> 1) },
+        { base + QCOM_CAM_ICA_OFF_O2V_SCALE_X,       o2v_sx },
+        { base + QCOM_CAM_ICA_OFF_O2V_SCALE_Y,       o2v_sy },
+        { base + QCOM_CAM_ICA_OFF_O2V_OFF_X,         0U },
+        { base + QCOM_CAM_ICA_OFF_O2V_OFF_Y,         0U },
+        { base + QCOM_CAM_ICA_OFF_CTC_TRANSFORM,     xform_bits },
+        { base + QCOM_CAM_ICA_OFF_V2I_INV_SCALE_X,   v2i_sx },
+        { base + QCOM_CAM_ICA_OFF_V2I_INV_SCALE_Y,   v2i_sy },
+        { base + QCOM_CAM_ICA_OFF_V2I_OFF_X,         (uint32_t)(cfg->in_w >> 1) },
+        { base + QCOM_CAM_ICA_OFF_V2I_OFF_Y,         (uint32_t)(cfg->in_h >> 1) },
+        { base + QCOM_CAM_ICA_OFF_COORD_PRECISION,   QCOM_CAM_ICA_COORD_PREC_S13_4 },
+        { base + QCOM_CAM_ICA_OFF_GRID_GEOMETRY,     hw_geom },
+        { base + QCOM_CAM_ICA_OFF_INVALID_TREATMENT, 0U }, /* Edge clamp */
+    };
+    if (qcom_cam_cdm_emit_reg_random(buf, regs, (uint32_t)(sizeof(regs) / sizeof(regs[0]))) != 0) {
+        return -2;
+    }
+
+    /* 3. Load 16-phase 4-tap bicubic interpolation kernel LUT (0x4160 / 0x4560). */
+    return qcom_cam_cdm_emit_reg_cont(buf, base + QCOM_CAM_ICA_OFF_INTERP_LUT, kIcaBicubicLut32, 32U);
+}
+
+/* ============================================================================
+ * 2. IPE 680 IQ Compiler (ANR14, TF22, LTM20, ASF35 w/ 0.45x Override, CC14, Gamma15, CST12)
+ * ============================================================================ */
+
+uint16_t qcom_cam_ipe_asf_comp_pct(QcomCamSensorId sensor_id)
+{
+    const uint32_t idx = ((uint32_t)sensor_id < QCOM_CAM_SENSOR_COUNT) ? (uint32_t)sensor_id : 0U;
+    return kFuxiAsfCompPct[idx];
+}
+
+void qcom_cam_ipe_compile_cc14(const int16_t ccm_rgb_q10[9], uint32_t *out_q_factor, uint32_t out_regs[5])
+{
+    /* Hardware CC 1.4.1 consumes row-major GBR (NOT RGB!) with dynamic Q_FACTOR in {0..3}
+     * (scale = 1 << (Q_FACTOR + 7), 12-bit signed [-2048..+2047], bps_ipe_sfe_spec.md §5.5).
+     * CRITICAL: OV32C Front exceeds 1.999 in m_RR -> automatically selects Q_FACTOR=2 (Q9)! */
+    const int16_t gbr_q10[9] = {
+        ccm_rgb_q10[4], ccm_rgb_q10[5], ccm_rgb_q10[3], /* G row: m_GG, m_GB, m_GR */
+        ccm_rgb_q10[7], ccm_rgb_q10[8], ccm_rgb_q10[6], /* B row: m_BG, m_BB, m_BR */
+        ccm_rgb_q10[1], ccm_rgb_q10[2], ccm_rgb_q10[0], /* R row: m_RG, m_RB, m_RR */
+    };
+
+    int32_t max_abs = 0;
+    for (uint32_t i = 0U; i < 9U; i++) {
+        const int32_t a = (gbr_q10[i] < 0) ? -(int32_t)gbr_q10[i] : (int32_t)gbr_q10[i];
+        if (a > max_abs) max_abs = a;
+    }
+
+    uint32_t qf = 3U; /* Q10 (scale=1024) default */
+    if (max_abs > 2047) {
+        if ((max_abs + 1) / 2 <= 2047) qf = 2U;      /* Q9 (scale=512) */
+        else if ((max_abs + 2) / 4 <= 2047) qf = 1U; /* Q8 (scale=256) */
+        else qf = 0U;                                 /* Q7 (scale=128) */
+    }
+    const uint32_t shift = 3U - qf;
+
+    int32_t c[9];
+    for (uint32_t i = 0U; i < 9U; i++) {
+        const int32_t v = ipe_rshift_round((int64_t)gbr_q10[i], shift);
+        c[i] = ipe_clamp_i32(v, -2048, 2047);
+    }
+
+    out_regs[0] = ((uint32_t)c[0] & 0xFFFU) | (((uint32_t)c[1] & 0xFFFU) << 16);
+    out_regs[1] = ((uint32_t)c[2] & 0xFFFU) | (((uint32_t)c[3] & 0xFFFU) << 16);
+    out_regs[2] = ((uint32_t)c[4] & 0xFFFU) | (((uint32_t)c[5] & 0xFFFU) << 16);
+    out_regs[3] = ((uint32_t)c[6] & 0xFFFU) | (((uint32_t)c[7] & 0xFFFU) << 16);
+    out_regs[4] = ((uint32_t)c[8] & 0xFFFU) | ((qf & 0x3U) << 16);
+    if (out_q_factor) *out_q_factor = qf;
+}
+
+void qcom_cam_ipe_pack_gamma15(const uint16_t knots_257[257], uint32_t bit_depth, uint32_t out_256[256])
+{
+    if (!knots_257 || !out_256) return;
+    const uint32_t b_out  = (bit_depth >= 12U) ? 12U : 10U;
+    const uint32_t v_mask = (1U << b_out) - 1U;
+    const int32_t  d_max  = (int32_t)((1U << (b_out - 1U)) - 1U);
+    const int32_t  d_min  = -d_max - 1;
+
+    for (uint32_t i = 0U; i < 256U; i++) {
+        const uint32_t y0 = (uint32_t)knots_257[i] & v_mask;
+        const uint32_t y1 = (uint32_t)knots_257[i + 1U] & v_mask;
+        const int32_t  d  = ipe_clamp_i32((int32_t)y1 - (int32_t)y0, d_min, d_max);
+        out_256[i] = y0 | (((uint32_t)d & v_mask) << b_out);
+    }
+}
+
+void qcom_cam_ipe_compile_iq(const QcomCamIpeIqParams *in, QcomCamIpeCompiledIq *out)
+{
+    if (!in || !out) return;
+    ipe_memzero(out, sizeof(*out));
+
+    const uint32_t sid = ((uint32_t)in->sensor_id < QCOM_CAM_SENSOR_COUNT) ? (uint32_t)in->sensor_id : 0U;
+    const SensorNrProfile *nr = &kFuxiNrProfiles[sid];
+    const uint32_t gain_q8 = (in->analog_gain_q8 < 256U) ? 256U : in->analog_gain_q8;
+
+    /* 1. ANR14 spatial denoise: scales smoothly with analog gain (gain_q8 / 256). */
+    const uint32_t g_mult_q4 = ipe_clamp_u32(gain_q8 >> 4, 16U, 256U); /* 1.0x..16.0x in Q4 */
+    out->anr_y_thr = (uint16_t)ipe_clamp_u32((nr->anr_y_thr_base * g_mult_q4 + 8U) >> 4, 4U, 255U);
+    out->anr_c_thr = (uint16_t)ipe_clamp_u32((nr->anr_c_thr_base * g_mult_q4 + 8U) >> 4, 8U, 255U);
+    out->anr_y_bil = (uint16_t)ipe_clamp_u32((nr->anr_y_bil_base * g_mult_q4 + 8U) >> 4, 4U, 128U);
+    out->anr_c_bil = (uint16_t)ipe_clamp_u32((nr->anr_c_bil_base * g_mult_q4 + 8U) >> 4, 4U, 128U);
+    out->anr_pyr_edge[0] = out->anr_y_thr;
+    out->anr_pyr_edge[1] = (uint16_t)((out->anr_y_thr * 3U) >> 2);
+    out->anr_pyr_edge[2] = (uint16_t)(out->anr_y_thr >> 1);
+    out->anr_pyr_edge[3] = (uint16_t)(out->anr_y_thr >> 2);
+
+    /* 2. TF22 temporal noise reduction (bps_ipe_sfe_spec.md §5.8). */
+    out->tf_lightweight = (gain_q8 < 512U) ? 1U : 0U; /* Lightweight at 1x, full TNR >= 2x */
+    out->tf_invalid_ref = in->tf_invalid_ref ? 1U : 0U;
+    const uint32_t t_q8 = ipe_clamp_u32((gain_q8 > 256U) ? ((gain_q8 - 256U) >> 4) : 0U, 0U, 256U);
+    out->tf_blend_y_max = (uint16_t)(nr->tf_blend_y_max_lo +
+                                     (((uint32_t)(nr->tf_blend_y_max_hi - nr->tf_blend_y_max_lo) * t_q8) >> 8));
+    out->tf_blend_y_min = (uint16_t)(nr->tf_blend_y_min_lo +
+                                     (((uint32_t)(nr->tf_blend_y_min_hi - nr->tf_blend_y_min_lo) * t_q8) >> 8));
+
+    /* 3. LTM20 local tone mapping (cleanly disabled at Night lux_idx > 460 per bps_ipe_sfe_spec.md §5.8). */
+    if (!in->ltm_enable || in->lux_idx > 460U) {
+        out->ltm_master_q8     = 0U;
+        out->ltm_dark_boost_q8 = 0U;
+        out->ltm_bright_sup_q8 = 0U;
+        out->ltm_shift_scale_q8 = 256U;
+    } else {
+        /* Measure dynamic contrast from IFE 780 LTM_STATS (16x12 WM[26]) if provided. */
+        uint32_t dark_cnt = 0U, bright_cnt = 0U;
+        if (in->ltm_stats_16x12) {
+            for (uint32_t i = 0U; i < 192U; i++) {
+                if (in->ltm_stats_16x12[i] < 192U) dark_cnt++;
+                else if (in->ltm_stats_16x12[i] > 768U) bright_cnt++;
+            }
+        }
+        const uint32_t lux_atten = (in->lux_idx <= 360U) ? 256U : (((460U - in->lux_idx) * 256U) / 100U);
+        out->ltm_master_q8      = (uint16_t)ipe_clamp_u32((200U * lux_atten) >> 8, 0U, 256U);
+        out->ltm_dark_boost_q8  = (uint16_t)ipe_clamp_u32(64U + dark_cnt, 0U, 256U);
+        out->ltm_bright_sup_q8  = (uint16_t)ipe_clamp_u32(48U + bright_cnt, 0U, 256U);
+        out->ltm_shift_scale_q8 = 256U;
+    }
+    for (uint32_t i = 0U; i < 64U; i++) {
+        /* 64-entry local adaptation curve (linear base + shadow lift / highlight rolloff). */
+        const uint32_t base_y = (i * 1023U) / 63U;
+        const uint32_t lift   = (i < 24U && out->ltm_master_q8 > 0U)
+                                    ? (((24U - i) * out->ltm_dark_boost_q8 * out->ltm_master_q8) >> 14)
+                                    : 0U;
+        const uint32_t drop   = (i > 48U && out->ltm_master_q8 > 0U)
+                                    ? (((i - 48U) * out->ltm_bright_sup_q8 * out->ltm_master_q8) >> 15)
+                                    : 0U;
+        const int32_t  adj    = ipe_clamp_i32((int32_t)base_y + (int32_t)lift - (int32_t)drop, 0, 1023);
+        out->ltm_la_curve[i]  = (uint32_t)adj;
+    }
+
+    /* 4. ASF35 sharpening with mandatory Xiaomi 13 0.45x Wide/Ultra SharpnessCompensateRatio! */
+    const uint16_t comp_pct = qcom_cam_ipe_asf_comp_pct(in->sensor_id);
+    out->asf_comp_pct = comp_pct;
+    const uint32_t raw_l1_q8  = (in->asf_raw_l1_gain_q8 == 0U) ? 128U : (uint32_t)in->asf_raw_l1_gain_q8;
+    const uint32_t raw_l1_q10 = raw_l1_q8 << 2; /* Convert Q8 -> HW Q10 (camera.qcom.so 0x100b7e0) */
+    const uint32_t eff_l1_q10 = (raw_l1_q10 * (uint32_t)comp_pct + 50U) / 100U;
+    out->asf_eff_l1_gain_q10  = (uint16_t)ipe_clamp_u32(in->asf_enable ? eff_l1_q10 : 0U, 0U, 1023U);
+    out->asf_ratio_q4         = (uint16_t)ipe_clamp_u32(((uint32_t)comp_pct * 16U + 50U) / 100U, 0U, 16U);
+
+    /* 5. CC14 3x3 CCM (GBR permutation + dynamic Q_FACTOR). */
+    qcom_cam_ipe_compile_cc14(in->ccm_rgb_q10, &out->cc14_q_factor, out->cc14_regs);
+}
+
+int qcom_cam_ipe_emit_pps_bypass_cdm(QcomCamCdmBuf *buf, uint32_t keep_mask)
+{
+    if (!buf) return -1;
+    QcomCamCdmRegPair pairs[29];
+    uint32_t cnt = 0U;
+    for (uint32_t i = 0U; i < 29U; i++) {
+        if ((keep_mask & (1U << i)) == 0U) {
+            pairs[cnt].offset = kIpe680PpsDisableOffsets[i];
+            pairs[cnt].value  = 0U;
+            cnt++;
+        }
+    }
+    if (cnt == 0U) return 0;
+    return qcom_cam_cdm_emit_reg_random(buf, pairs, cnt);
+}
+
+int qcom_cam_ipe_emit_iq_cdm(QcomCamCdmBuf *buf, const QcomCamIpeIqParams *params,
+                             const QcomCamIpeCompiledIq *iq, uint8_t lut_bank,
+                             uint32_t ltm_la_iova, uint32_t gamma_r_iova,
+                             uint32_t gamma_g_iova, uint32_t gamma_b_iova)
+{
+    if (!buf || !params || !iq) return -1;
+
+    /* 1. ANR14 (0x004860) */
+    const uint32_t anr_cfg = params->anr_enable ? 1U : 0U;
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_ANR14_BASE, &anr_cfg, 1U) != 0) return -2;
+    if (params->anr_enable) {
+        const uint32_t anr_regs[4] = {
+            ((uint32_t)iq->anr_c_thr << 16) | (uint32_t)iq->anr_y_thr,
+            ((uint32_t)iq->anr_c_bil << 16) | (uint32_t)iq->anr_y_bil,
+            ((uint32_t)iq->anr_pyr_edge[1] << 16) | (uint32_t)iq->anr_pyr_edge[0],
+            ((uint32_t)iq->anr_pyr_edge[3] << 16) | (uint32_t)iq->anr_pyr_edge[2],
+        };
+        if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_ANR14_BASE + 0x10U, anr_regs, 4U) != 0) return -2;
+    }
+
+    /* 2. TF22 (0x005860) */
+    const uint32_t tf_cfg = params->tf_enable
+                                ? (1U | (iq->tf_invalid_ref ? (1U << 1) : 0U) | (iq->tf_lightweight ? (1U << 2) : 0U))
+                                : 0U;
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_TF22_BASE, &tf_cfg, 1U) != 0) return -2;
+    if (params->tf_enable) {
+        const uint32_t tf_regs[2] = {
+            ((uint32_t)iq->tf_blend_y_max << 16) | (uint32_t)iq->tf_blend_y_min,
+            (uint32_t)(lut_bank & 1U),
+        };
+        if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_TF22_BASE + 0x08U, tf_regs, 2U) != 0) return -2;
+    }
+
+    /* 3. CC14 3x3 CCM (0x015760) */
+    const uint32_t cc_en = 1U;
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_CC14_BASE, &cc_en, 1U) != 0) return -2;
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_CC14_BASE + 0x08U, iq->cc14_regs, 5U) != 0) return -2;
+
+    /* 4. LTM20 (0x015560, DMI 0x015508) */
+    const uint32_t ltm_en = (params->ltm_enable && iq->ltm_master_q8 > 0U) ? 1U : 0U;
+    if (ltm_en && ltm_la_iova != 0U) {
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, ltm_la_iova,
+                                  256U, 1U, QCOM_CAM_IPE_LTM20_DMI) != 0) {
+            return -2;
+        }
+    }
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_LTM20_BASE, &ltm_en, 1U) != 0) return -2;
+    if (ltm_en) {
+        const uint32_t ltm_regs[4] = {
+            (uint32_t)iq->ltm_master_q8,
+            (uint32_t)iq->ltm_dark_boost_q8,
+            (uint32_t)iq->ltm_bright_sup_q8,
+            (uint32_t)iq->ltm_shift_scale_q8,
+        };
+        if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_LTM20_BASE + 0x08U, ltm_regs, 4U) != 0) return -2;
+    }
+
+    /* 5. Gamma15 GLUT (0x014E60, DMI 0x014E08 Sel 1=R, 2=G, 3=B, 0x400 B each) */
+    if (gamma_r_iova != 0U && gamma_g_iova != 0U && gamma_b_iova != 0U) {
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, gamma_r_iova, 0x400U, 1U, QCOM_CAM_IPE_GAMMA15_DMI) != 0) return -2;
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, gamma_g_iova, 0x400U, 2U, QCOM_CAM_IPE_GAMMA15_DMI) != 0) return -2;
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, gamma_b_iova, 0x400U, 3U, QCOM_CAM_IPE_GAMMA15_DMI) != 0) return -2;
+        const uint32_t gam_en = 1U;
+        if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_GAMMA15_BASE, &gam_en, 1U) != 0) return -2;
+    }
+
+    /* 6. CST12 (0x011060) — verified Q10 BT.601/709/2020 420f/420v tables */
+    const uint32_t cst_idx = ((uint32_t)params->color_std < 5U) ? (uint32_t)params->color_std : 2U;
+    const uint32_t cst_en  = 1U;
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_CST12_0_BASE, &cst_en, 1U) != 0) return -2;
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_CST12_0_BASE + 0x08U, kCst12Presets[cst_idx].words, 18U) != 0) return -2;
+
+    /* 7. ASF35 (0x011C60) — carries Xiaomi 13 0.45x Wide/Ultra compensated Q10 gain! */
+    const uint32_t asf_en = (params->asf_enable && iq->asf_eff_l1_gain_q10 > 0U) ? 1U : 0U;
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_ASF35_BASE, &asf_en, 1U) != 0) return -2;
+    if (asf_en) {
+        const uint32_t asf_regs[3] = {
+            ((uint32_t)iq->asf_ratio_q4 << 16) | (uint32_t)(iq->asf_eff_l1_gain_q10 & 0x3FFU),
+            (uint32_t)params->asf_coring_thr,
+            (((uint32_t)params->asf_clamp_neg & 0xFFFFU) << 16) | ((uint32_t)params->asf_clamp_pos & 0xFFFFU),
+        };
+        if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_ASF35_BASE + 0x08U, asf_regs, 3U) != 0) return -2;
+    }
+
+    return 0;
+}
+
+/* ============================================================================
+ * 3. TF22 4-Slot TNR Reference Ring & Simultaneous Multi-Output IPE Builders
+ * ============================================================================ */
+
+void qcom_cam_ipe_tnr_ring_init(QcomCamIpeTnrRing *ring, const QcomCamIcpFrameBuffers slots[QCOM_CAM_IPE_TNR_RING_SLOTS])
+{
+    if (!ring) return;
+    ipe_memzero(ring, sizeof(*ring));
+    if (slots) {
+        for (uint32_t i = 0U; i < QCOM_CAM_IPE_TNR_RING_SLOTS; i++) {
+            ring->slots[i] = slots[i];
+        }
+    }
+}
+
+void qcom_cam_ipe_tnr_ring_bind(const QcomCamIpeTnrRing *ring, QcomCamIpeFrameSet *fs, int *out_invalid_ref)
+{
+    if (!ring || !fs) return;
+    const uint32_t wr_slot = ring->write_idx & (QCOM_CAM_IPE_TNR_RING_SLOTS - 1U);
+    const uint32_t rd_slot = (wr_slot + QCOM_CAM_IPE_TNR_RING_SLOTS - 1U) & (QCOM_CAM_IPE_TNR_RING_SLOTS - 1U);
+
+    fs->buffers[QCOM_CAM_IPE_OUT_FULL_REF] = ring->slots[wr_slot];
+    if (ring->valid_count == 0U) {
+        /* Frame 0: no prior TNR ref yet; point slot 4 safely to slot 10 and flag invalidMctfpImage=1! */
+        fs->buffers[QCOM_CAM_IPE_IN_FULL_REF] = ring->slots[wr_slot];
+        if (out_invalid_ref) *out_invalid_ref = 1;
+    } else {
+        fs->buffers[QCOM_CAM_IPE_IN_FULL_REF] = ring->slots[rd_slot];
+        if (out_invalid_ref) *out_invalid_ref = 0;
+    }
+}
+
+void qcom_cam_ipe_tnr_ring_advance(QcomCamIpeTnrRing *ring)
+{
+    if (!ring) return;
+    ring->write_idx = (ring->write_idx + 1U) & (QCOM_CAM_IPE_TNR_RING_SLOTS - 1U);
+    ring->valid_count++;
+}
+
+static void fill_image_desc_out(QcomCamIcpImageDescriptor *d, const QcomCamIpeOutPortCfg *p)
+{
+    ipe_memzero(d, sizeof(*d));
+    if (!p || !p->enabled) return;
+    d->info.format                     = p->format;
+    d->info.dimensions.widthPixels     = p->width;
+    d->info.dimensions.heightLines     = p->height;
+    d->info.pixelPackingAlignment      = (p->format == QCOM_CAM_ICP_FMT_LINEAR_P010) ? 1U : 0U;
+    d->info.ubwcVersion                = QCOM_CAM_ICP_UBWC_V4;
+    d->info.isHDRContent               = (p->format == QCOM_CAM_ICP_FMT_LINEAR_P010 ||
+                                          p->format == QCOM_CAM_ICP_FMT_UBWC_P010) ? 1U : 0U;
+    d->bufferLayout[0].bufferStride    = p->y_stride;
+    d->bufferLayout[0].bufferHeight    = p->y_scanline;
+    d->bufferLayout[1].bufferStride    = p->uv_stride;
+    d->bufferLayout[1].bufferHeight    = p->uv_scanline;
+    /* Linear NV12/P010 metadataBufferLayout[0..1] stays 0! */
+}
+
+static void fill_image_desc_ubwc_in(QcomCamIcpImageDescriptor *d, const QcomCamIpeUbwcInCfg *in)
+{
+    ipe_memzero(d, sizeof(*d));
+    d->info.format                         = in->format ? in->format : QCOM_CAM_ICP_FMT_UBWC_TP_10;
+    d->info.dimensions.widthPixels         = in->width;
+    d->info.dimensions.heightLines         = in->height;
+    d->info.ubwcVersion                    = QCOM_CAM_ICP_UBWC_V4;
+    d->bufferLayout[0].bufferStride        = in->y_stride;
+    d->bufferLayout[0].bufferHeight        = in->y_scanline;
+    d->bufferLayout[1].bufferStride        = in->uv_stride;
+    d->bufferLayout[1].bufferHeight        = in->uv_scanline;
+    d->metadataBufferLayout[0].bufferStride = in->y_meta_stride;
+    d->metadataBufferLayout[0].bufferHeight = in->y_meta_scanline;
+    d->metadataBufferLayout[1].bufferStride = in->uv_meta_stride;
+    d->metadataBufferLayout[1].bufferHeight = in->uv_meta_scanline;
+}
+
+int qcom_cam_ipe_build_config_io(const QcomCamIpeMultiOutCfg *cfg, QcomCamIpeConfigIo *out_cfg)
+{
+    if (!cfg || !out_cfg || cfg->input_full.width == 0U || cfg->input_full.height == 0U) {
+        return -1;
+    }
+    ipe_memzero(out_cfg, sizeof(*out_cfg));
+    QcomCamIpeConfigIoData *io = &out_cfg->cmdData;
+
+    /* Slot 0: Primary UBWC 4.0 TP10 input */
+    fill_image_desc_ubwc_in(&io->images[QCOM_CAM_IPE_IN_FULL], &cfg->input_full);
+    /* Slots 4 & 10: TF22 TNR Ref input/output (same UBWC 4.0 TP10 geometry) */
+    fill_image_desc_ubwc_in(&io->images[QCOM_CAM_IPE_IN_FULL_REF], &cfg->input_full);
+    fill_image_desc_ubwc_in(&io->images[QCOM_CAM_IPE_OUT_FULL_REF], &cfg->input_full);
+
+    /* Simultaneous zero-copy outputs: Display (slot 8) + Video (slot 9) + App (slot 51) */
+    fill_image_desc_out(&io->images[QCOM_CAM_IPE_OUT_DISPLAY], &cfg->disp_out);
+    fill_image_desc_out(&io->images[QCOM_CAM_IPE_OUT_VIDEO],   &cfg->video_out);
+    fill_image_desc_out(&io->images[QCOM_CAM_IPE_OUT_APP],     &cfg->app_out);
+
+    /* Optional LTM DC stats output (slot 60) */
+    if (cfg->ltm_stats_bytes > 0U) {
+        io->images[QCOM_CAM_IPE_OUT_LTM_STATS].info.format                 = QCOM_CAM_ICP_FMT_LTM_DC_STATS;
+        io->images[QCOM_CAM_IPE_OUT_LTM_STATS].bufferLayout[0].bufferStride = cfg->ltm_stats_bytes;
+        io->images[QCOM_CAM_IPE_OUT_LTM_STATS].bufferLayout[0].bufferHeight = 1U;
+    }
+
+    /* Slot 16: Per-handle scratch buffer */
+    if (cfg->scratch_bytes > 0U) {
+        io->images[QCOM_CAM_IPE_IO_SCRATCH].info.format                 = QCOM_CAM_ICP_FMT_LINEAR_PLAIN_8;
+        io->images[QCOM_CAM_IPE_IO_SCRATCH].bufferLayout[0].bufferStride = cfg->scratch_bytes;
+        io->images[QCOM_CAM_IPE_IO_SCRATCH].bufferLayout[0].bufferHeight = 1U;
+    }
+
+    io->stabilizationMargins.widthPixels = cfg->eis_margin_x;
+    io->stabilizationMargins.heightLines = cfg->eis_margin_y;
+    io->secureMode                       = 0U;
+    io->icaMaxUpscalingQ16               = 0x00010000U; /* 1.0x Q16.16 */
+    io->maxBatchSize                     = (cfg->max_batch_size >= 1U && cfg->max_batch_size <= 16U)
+                                               ? cfg->max_batch_size : 1U;
+    io->topologyType                     = (uint32_t)cfg->topology;
+    return 0;
+}
+
+int qcom_cam_ipe_build_iq_blob(const QcomCamIpeIqParams *params, const QcomCamIpeMultiOutCfg *mo,
+                               QcomCamIpeIqSettingsBlob *out_blob)
+{
+    if (!params || !mo || !out_blob) return -1;
+    ipe_memzero(out_blob, sizeof(*out_blob));
+
+    /* Write key DWARF-verified IpeIQSettings offsets directly into 32-bit word array!
+     * (All offsets verified in CAMERA_ICP.elf DIE 0xbcf46.) */
+    uint32_t *w = out_blob->words;
+
+    /* ICA1 (+0x0000): isGridEnable (+0xB0), gridTransformGeometry (+0xC0), forceWarpOn (+0xC4), icaRotationEn (+0xC8) */
+    w[0x00B0U / 4U] = params->ica_enable ? 1U : 0U;
+    w[0x00C0U / 4U] = (uint32_t)(params->ica_grid_geom & 1U);
+    w[0x00C4U / 4U] = params->ica_enable ? 1U : 0U;
+    w[0x00C8U / 4U] = params->ica_rotation_en ? 1U : 0U;
+
+    /* ICA2 (+0x024C): TNR ref alignment mirrors ICA1 warp flags */
+    w[(0x024CU + 0x00B0U) / 4U] = (params->tf_enable && params->ica_enable) ? 1U : 0U;
+    w[(0x024CU + 0x00C0U) / 4U] = (uint32_t)(params->ica_grid_geom & 1U);
+    w[(0x024CU + 0x00C4U) / 4U] = params->tf_enable ? 1U : 0U;
+
+    /* ANR14 (+0x0498): pass 0 moduleCfg.EN */
+    w[0x0498U / 4U] = params->anr_enable ? 1U : 0U;
+
+    /* TF22 (+0x0578, stride 0x19C): pass 0 moduleCfg.EN (+0x00) & invalidMctfpImage (+0x04) */
+    w[0x0578U / 4U] = params->tf_enable ? 1U : 0U;
+    w[0x057CU / 4U] = params->tf_invalid_ref ? 1U : 0U;
+
+    /* ASF35_680 (+0x0D00): EN (+0x00), LAYER_1_EN (+0x0C) */
+    w[0x0D00U / 4U] = params->asf_enable ? 1U : 0U;
+    w[0x0D0CU / 4U] = params->asf_enable ? 1U : 0U;
+
+    /* Video clamp (+0x0E18, 16B: lumaMin, lumaMax, chromaMin, chromaMax) */
+    w[0x0E18U / 4U] = mo->video_out.full_range ? 0U   : 16U;
+    w[0x0E1CU / 4U] = mo->video_out.full_range ? 255U : 235U;
+    w[0x0E20U / 4U] = mo->video_out.full_range ? 0U   : 16U;
+    w[0x0E24U / 4U] = mo->video_out.full_range ? 255U : 240U;
+
+    /* Display clamp (+0x0E28, 16B: 420f full range [0,255] or 420v) */
+    w[0x0E28U / 4U] = mo->disp_out.full_range ? 0U   : 16U;
+    w[0x0E2CU / 4U] = mo->disp_out.full_range ? 255U : 235U;
+    w[0x0E30U / 4U] = mo->disp_out.full_range ? 0U   : 16U;
+    w[0x0E34U / 4U] = mo->disp_out.full_range ? 255U : 240U;
+
+    /* App clamp (+0x14FC, 16B) */
+    w[0x14FCU / 4U] = mo->app_out.full_range ? 0U   : 16U;
+    w[0x1500U / 4U] = mo->app_out.full_range ? 255U : 235U;
+    w[0x1504U / 4U] = mo->app_out.full_range ? 0U   : 16U;
+    w[0x1508U / 4U] = mo->app_out.full_range ? 255U : 240U;
+
+    /* LTM20 v2 (+0x1464): moduleCfg.EN (+0x00), ltmImgProcessEn (+0x18) */
+    const uint32_t ltm_on = (params->ltm_enable && params->lux_idx <= 460U) ? 1U : 0U;
+    w[0x1464U / 4U] = ltm_on;
+    w[0x147CU / 4U] = ltm_on;
+
+    return 0;
+}
+
+int qcom_cam_ipe_build_frame_process(const QcomCamIpeMultiOutCfg *mo,
+                                     const QcomCamIpeTnrRing *tnr_ring,
+                                     uint32_t req_id, uint64_t timestamp_ns,
+                                     QcomCamIpeFrameOpMode op_mode,
+                                     uint32_t target_ns,
+                                     uint32_t striping_iova, uint32_t iq_iova,
+                                     uint32_t cdm_scratch_iova, uint32_t cdm_scratch_bytes,
+                                     uint32_t cdm_prog_base_iova, uint32_t cdm_ica1_iova,
+                                     uint32_t cdm_ica2_iova,
+                                     const QcomCamIcaWarpCfg *ica1_cfg,
+                                     QcomCamIpeFrameProcess *out_fp)
+{
+    if (!mo || !out_fp) return -1;
+    ipe_memzero(out_fp, sizeof(*out_fp));
+    QcomCamIpeFrameProcessData *d = &out_fp->cmdData;
+
+    d->stripingLibOutAddr       = striping_iova;
+    d->iqSettingsAddr           = iq_iova;
+    d->cdmBufferAddress         = cdm_scratch_iova;
+    d->cdmBufferSize            = cdm_scratch_bytes;
+    d->maxNumOfCoresToUse       = 1U; /* Single IPE 680 core on SM8550 */
+    d->targetCompletionTimeInNs = target_ns;
+    d->cdmProgramArrayBase      = cdm_prog_base_iova;
+    d->requestId                = req_id;
+    qcom_cam_icp_u64_split(timestamp_ns, &d->timestampLo, &d->timestampHi);
+    d->frameOpMode              = (uint32_t)op_mode;
+    d->numFrameSetsInBatch      = 1U;
+
+    QcomCamIpeFrameSet *fs = &d->frameSets[0];
+    /* Input Full UBWC 4.0 TP10 */
+    fs->buffers[QCOM_CAM_IPE_IN_FULL].bufferPtr[0]         = mo->input_full.y_data_iova;
+    fs->buffers[QCOM_CAM_IPE_IN_FULL].bufferPtr[1]         = mo->input_full.uv_data_iova;
+    fs->buffers[QCOM_CAM_IPE_IN_FULL].metadataBufferPtr[0] = mo->input_full.y_meta_iova;
+    fs->buffers[QCOM_CAM_IPE_IN_FULL].metadataBufferPtr[1] = mo->input_full.uv_meta_iova;
+
+    /* Parallel zero-copy Linear NV12 IOSurface outputs */
+    if (mo->disp_out.enabled) {
+        fs->buffers[QCOM_CAM_IPE_OUT_DISPLAY].bufferPtr[0] = mo->disp_out.y_iova;
+        fs->buffers[QCOM_CAM_IPE_OUT_DISPLAY].bufferPtr[1] = mo->disp_out.uv_iova;
+    }
+    if (mo->video_out.enabled) {
+        fs->buffers[QCOM_CAM_IPE_OUT_VIDEO].bufferPtr[0] = mo->video_out.y_iova;
+        fs->buffers[QCOM_CAM_IPE_OUT_VIDEO].bufferPtr[1] = mo->video_out.uv_iova;
+    }
+    if (mo->app_out.enabled) {
+        fs->buffers[QCOM_CAM_IPE_OUT_APP].bufferPtr[0] = mo->app_out.y_iova;
+        fs->buffers[QCOM_CAM_IPE_OUT_APP].bufferPtr[1] = mo->app_out.uv_iova;
+    }
+
+    /* Scratch & LTM stats */
+    fs->buffers[QCOM_CAM_IPE_IO_SCRATCH].bufferPtr[0]   = mo->scratch_iova;
+    fs->buffers[QCOM_CAM_IPE_OUT_LTM_STATS].bufferPtr[0] = mo->ltm_stats_iova;
+
+    /* TNR reference ping-pong ring */
+    if (tnr_ring) {
+        qcom_cam_ipe_tnr_ring_bind(tnr_ring, fs, NULL);
+    }
+
+    /* ICA1 & ICA2 per-frame CDM + geometry */
+    fs->cdmProgramArrayIca1Addr = cdm_ica1_iova;
+    fs->cdmProgramArrayIca2Addr = cdm_ica2_iova;
+    if (ica1_cfg && ica1_cfg->in_w > 0U && ica1_cfg->in_h > 0U &&
+        ica1_cfg->out_w > 0U && ica1_cfg->out_h > 0U) {
+        QcomCamIcaPassParameters *p = &fs->icaGeoParameters.ica1[0];
+        p->INPUT_FRAME_WIDTH_MINUS_1       = (uint32_t)(ica1_cfg->in_w - 1U);
+        p->INPUT_FRAME_HEIGHT_MINUS_1      = (uint32_t)(ica1_cfg->in_h - 1U);
+        p->OUTPUT_STRIP_HEIGHT_MINUS_1     = (uint32_t)(ica1_cfg->out_h - 1U);
+        p->CONTROLLER_VALID_WIDTH_MINUS_1  = (uint32_t)(ica1_cfg->in_w - 1U);
+        p->CONTROLLER_VALID_HEIGHT_MINUS_1 = (uint32_t)(ica1_cfg->in_h - 1U);
+        p->CTC_HALF_OUTPUT_FRAME_WIDTH     = (uint32_t)(ica1_cfg->out_w >> 1);
+        p->CTC_HALF_OUTPUT_FRAME_HEIGHT    = (uint32_t)(ica1_cfg->out_h >> 1);
+        p->CTC_O2V_SCALE_FACTOR_X          = qcom_cam_ica411_pack_fp18_6((int32_t)(((uint64_t)QCOM_CAM_ICA_VIRT_W << 16) / ica1_cfg->out_w));
+        p->CTC_O2V_SCALE_FACTOR_Y          = qcom_cam_ica411_pack_fp18_6((int32_t)(((uint64_t)QCOM_CAM_ICA_VIRT_H << 16) / ica1_cfg->out_h));
+        p->CTC_V2I_INV_SCALE_FACTOR_X      = qcom_cam_ica411_pack_fp18_6((int32_t)(((uint64_t)ica1_cfg->in_w << 16) / QCOM_CAM_ICA_VIRT_W));
+        p->CTC_V2I_INV_SCALE_FACTOR_Y      = qcom_cam_ica411_pack_fp18_6((int32_t)(((uint64_t)ica1_cfg->in_h << 16) / QCOM_CAM_ICA_VIRT_H));
+        p->CTC_V2I_OFFSET_X                = (uint32_t)(ica1_cfg->in_w >> 1);
+        p->CTC_V2I_OFFSET_Y                = (uint32_t)(ica1_cfg->in_h >> 1);
+        p->CTC_INPUT_COORD_PRECISION       = QCOM_CAM_ICA_COORD_PREC_S13_4;
+        p->outputWidthPixels               = ica1_cfg->out_w;
+        p->outputHeightPixels              = ica1_cfg->out_h;
+        p->forceWarpOn                     = 1U;
+    }
+
+    return 0;
+}
+
+/* ============================================================================
+ * 4. BPS 680 Offline Bayer Processor (50MP/32MP/12MP/10MP Stills & 4th Cam)
+ * ============================================================================ */
+
+void qcom_cam_bps_calc_bls12(uint16_t bl_10b, uint32_t *out_off18, uint32_t *out_scale_q11)
+{
+    /* Disassembled Titan 780 BLS 1.2 (bps_ipe_sfe_spec.md §5.1): B = 18-bit (M = 262144). */
+    const uint32_t off18 = ipe_clamp_u32((uint32_t)bl_10b << 8, 0U, 262143U);
+    uint32_t scale_q11 = 2048U;
+    if (262144U > off18) {
+        const uint64_t num = 262144ULL * 2048ULL;
+        const uint64_t den = (uint64_t)(262144U - off18);
+        scale_q11 = (uint32_t)ipe_clamp_u32((uint32_t)(num / den), 0U, 131071U);
+    }
+    if (out_off18)     *out_off18     = off18;
+    if (out_scale_q11) *out_scale_q11 = scale_q11;
+}
+
+uint32_t qcom_cam_bps_pack_wb21_gain(uint32_t gain_q10)
+{
+    /* BPSWB211Titan780 (libisphwsetting.so @ 0x241d0): clamp [0, 32767] << 17 */
+    return (ipe_clamp_u32(gain_q10, 0U, 32767U) & 0x7FFFU) << 17;
+}
+
+int qcom_cam_bps_emit_cdm(QcomCamCdmBuf *buf, const QcomCamBpsJobCfg *cfg,
+                          uint32_t lsc_sel1_iova, uint32_t lsc_sel2_iova,
+                          uint32_t gamma_iova, uint8_t lut_bank)
+{
+    if (!buf || !cfg) return -1;
+
+    /* 1. LSC 4.2 17x13 (0x3660, DMI 0x3608 Sel 1 & Sel 2, 0x374 B = 884 B each) */
+    if (lsc_sel1_iova != 0U && lsc_sel2_iova != 0U) {
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, lsc_sel1_iova, 0x374U, 1U, QCOM_CAM_BPS_LSC42_DMI) != 0) return -2;
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, lsc_sel2_iova, 0x374U, 2U, QCOM_CAM_BPS_LSC42_DMI) != 0) return -2;
+        const uint32_t lsc_en = 1U;
+        if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_BPS_LSC42_BASE, &lsc_en, 1U) != 0) return -2;
+    }
+
+    /* 2. BLS 1.2 (0x3E60): exact 18-bit offset + Q11 reciprocal scale (OV32C BL=2 -> 0x200 / 0x804) */
+    uint32_t bls_off18 = 0U, bls_scale = 2048U;
+    const uint16_t avg_bl = (uint16_t)(((uint32_t)cfg->bls_10b[0] + cfg->bls_10b[1] +
+                                        cfg->bls_10b[2] + cfg->bls_10b[3] + 2U) >> 2);
+    qcom_cam_bps_calc_bls12(avg_bl, &bls_off18, &bls_scale);
+    const uint32_t bls_en = 1U;
+    const uint32_t bls_regs[2] = { bls_off18, bls_scale };
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_BPS_BLS12_BASE, &bls_en, 1U) != 0) return -2;
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_BPS_BLS12_BASE + 0x08U, bls_regs, 2U) != 0) return -2;
+
+    /* 3. WB 2.1 (0x3860): G, B, R order at 0x3868/0x386C/0x3870 (Q10 << 17) */
+    const uint32_t wb_en = 1U;
+    const uint32_t wb_regs[3] = {
+        qcom_cam_bps_pack_wb21_gain(cfg->wb_gain_q10[0] ? cfg->wb_gain_q10[0] : 1024U),
+        qcom_cam_bps_pack_wb21_gain(cfg->wb_gain_q10[1] ? cfg->wb_gain_q10[1] : 1024U),
+        qcom_cam_bps_pack_wb21_gain(cfg->wb_gain_q10[2] ? cfg->wb_gain_q10[2] : 1024U),
+    };
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_BPS_WB21_BASE, &wb_en, 1U) != 0) return -2;
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_BPS_WB21_BASE + 0x08U, wb_regs, 3U) != 0) return -2;
+
+    /* 4. Demosaic 3.6 (0x4960): directional blend weight a=0.1 -> +102 Q10 */
+    const uint32_t dm_en = 1U;
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_BPS_DEMOSAIC36_BASE, &dm_en, 1U) != 0) return -2;
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_BPS_DEMOSAIC36_BASE + 0x08U, kBpsDmCfg, 2U) != 0) return -2;
+
+    /* 5. CC 1.4 (0x4B60): GBR order + dynamic Q_FACTOR */
+    uint32_t cc_qf = 3U;
+    uint32_t cc_regs[5];
+    qcom_cam_ipe_compile_cc14(cfg->ccm_rgb_q10, &cc_qf, cc_regs);
+    const uint32_t cc_en = 1U;
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_BPS_CC14_BASE, &cc_en, 1U) != 0) return -2;
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_BPS_CC14_BASE + 0x08U, cc_regs, 5U) != 0) return -2;
+
+    /* 6. Gamma15 GLUT (0x5260, DMI 0x5208) */
+    if (gamma_iova != 0U) {
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, gamma_iova, 0x400U, 1U, QCOM_CAM_BPS_GLUT_DMI) != 0) return -2;
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, gamma_iova, 0x400U, 2U, QCOM_CAM_BPS_GLUT_DMI) != 0) return -2;
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, gamma_iova, 0x400U, 3U, QCOM_CAM_BPS_GLUT_DMI) != 0) return -2;
+        const uint32_t bank = (uint32_t)(lut_bank & 1U);
+        const uint32_t gam_en = 1U;
+        if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_BPS_GLUT_BASE - 8U, &bank, 1U) != 0) return -2;
+        if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_BPS_GLUT_BASE, &gam_en, 1U) != 0) return -2;
+    }
+
+    /* 7. CST 1.2 (0x5460) */
+    const uint32_t cst_idx = ((uint32_t)cfg->color_std < 5U) ? (uint32_t)cfg->color_std : 2U;
+    const uint32_t cst_en  = 1U;
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_BPS_CST12_BASE, &cst_en, 1U) != 0) return -2;
+    return qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_BPS_CST12_BASE + 0x08U, kCst12Presets[cst_idx].words, 18U);
+}
+
+int qcom_cam_bps_build_config_io(const QcomCamBpsJobCfg *cfg, QcomCamBpsConfigIo *out_cfg)
+{
+    if (!cfg || !out_cfg || cfg->raw_width == 0U || cfg->raw_height == 0U) return -1;
+    ipe_memzero(out_cfg, sizeof(*out_cfg));
+    QcomCamBpsConfigIoData *io = &out_cfg->cmdData;
+
+    /* Slot 0: RAW Bayer input */
+    QcomCamIcpImageDescriptor *in = &io->images[QCOM_CAM_BPS_IN_RAW];
+    in->info.format                 = cfg->raw_format ? cfg->raw_format : QCOM_CAM_ICP_FMT_MIPI_10;
+    in->info.dimensions.widthPixels = cfg->raw_width;
+    in->info.dimensions.heightLines = cfg->raw_height;
+    in->info.bayerOrder             = cfg->bayer_order & 3U;
+    in->bufferLayout[0].bufferStride = cfg->raw_stride;
+    in->bufferLayout[0].bufferHeight = cfg->raw_height;
+
+    /* Slot 1: Full YUV output */
+    QcomCamIcpImageDescriptor *full = &io->images[QCOM_CAM_BPS_OUT_FULL];
+    full->info.format                 = cfg->out_format ? cfg->out_format : QCOM_CAM_ICP_FMT_UBWC_TP_10;
+    full->info.dimensions.widthPixels = cfg->raw_width;
+    full->info.dimensions.heightLines = cfg->raw_height;
+    full->info.ubwcVersion            = QCOM_CAM_ICP_UBWC_V4;
+    full->bufferLayout[0].bufferStride = cfg->out_y_stride;
+    full->bufferLayout[0].bufferHeight = cfg->out_y_scanline;
+    full->bufferLayout[1].bufferStride = cfg->out_uv_stride;
+    full->bufferLayout[1].bufferHeight = cfg->out_uv_scanline;
+
+    /* Optional DS4 / DS16 / DS64 pyramid outputs (slots 2..4) */
+    const uint32_t ds_iovas[3] = { cfg->out_ds4_iova, cfg->out_ds16_iova, cfg->out_ds64_iova };
+    for (uint32_t p = 0U; p < 3U; p++) {
+        if (ds_iovas[p] != 0U) {
+            QcomCamIcpImageDescriptor *ds = &io->images[QCOM_CAM_BPS_OUT_DS4 + p];
+            const uint32_t dw = (cfg->raw_width / kBpsDsDiv[p] > 2U) ? (cfg->raw_width / kBpsDsDiv[p]) : 2U;
+            const uint32_t dh = (cfg->raw_height / kBpsDsDiv[p] > 2U) ? (cfg->raw_height / kBpsDsDiv[p]) : 2U;
+            ds->info.format                 = QCOM_CAM_ICP_FMT_LINEAR_NV12;
+            ds->info.dimensions.widthPixels = dw;
+            ds->info.dimensions.heightLines = dh;
+            ds->bufferLayout[0].bufferStride = (dw + 63U) & ~63U;
+            ds->bufferLayout[0].bufferHeight = dh;
+            ds->bufferLayout[1].bufferStride = (dw + 63U) & ~63U;
+            ds->bufferLayout[1].bufferHeight = (dh + 1U) >> 1;
+        }
+    }
+
+    /* Optional BG & BHIST stats (slots 5 & 6) */
+    if (cfg->stats_bg_iova != 0U) {
+        io->images[QCOM_CAM_BPS_OUT_STATS_BG].info.format = QCOM_CAM_ICP_FMT_STATS_BG;
+    }
+    if (cfg->stats_bhist_iova != 0U) {
+        io->images[QCOM_CAM_BPS_OUT_STATS_BHIST].info.format = QCOM_CAM_ICP_FMT_STATS_BHIST;
+    }
+
+    /* Slot 11: Scratch buffer */
+    if (cfg->scratch_bytes > 0U) {
+        io->images[QCOM_CAM_BPS_IO_SCRATCH].info.format                 = QCOM_CAM_ICP_FMT_LINEAR_PLAIN_8;
+        io->images[QCOM_CAM_BPS_IO_SCRATCH].bufferLayout[0].bufferStride = cfg->scratch_bytes;
+        io->images[QCOM_CAM_BPS_IO_SCRATCH].bufferLayout[0].bufferHeight = 1U;
+    }
+
+    io->secureMode    = 0U;
+    io->cadlNumPasses = 0U;
+    return 0;
+}
+
+int qcom_cam_bps_build_frame_process(const QcomCamBpsJobCfg *cfg,
+                                     uint32_t req_id, uint64_t timestamp_ns,
+                                     uint32_t target_ns,
+                                     uint32_t striping_iova, uint32_t iq_iova,
+                                     uint32_t cdm_scratch_iova, uint32_t cdm_scratch_bytes,
+                                     uint32_t cdm_prog_iova,
+                                     QcomCamBpsFrameProcess *out_fp)
+{
+    if (!cfg || !out_fp) return -1;
+    ipe_memzero(out_fp, sizeof(*out_fp));
+    QcomCamBpsFrameProcessData *d = &out_fp->cmdData;
+
+    d->maxNumOfCoresToUse       = 1U;
+    d->targetCompletionTimeInNs = cfg->is_realtime ? target_ns : 0U;
+    d->cdmBufferAddress         = cdm_scratch_iova;
+    d->cdmBufferSize            = cdm_scratch_bytes;
+    d->iqSettingsAddr           = iq_iova;
+    d->stripingLibOutAddr       = striping_iova;
+    d->cdmProgramArrayAddr      = cdm_prog_iova;
+    d->requestId                = req_id;
+    qcom_cam_icp_u64_split(timestamp_ns, &d->timestampLo, &d->timestampHi);
+    d->numFrameSetsInBatch      = 1U;
+
+    QcomCamBpsFrameSet *fs = &d->frameSets[0];
+    fs->frameBuffers[QCOM_CAM_BPS_IN_RAW].bufferPtr[0]             = cfg->raw_iova;
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_FULL].bufferPtr[0]           = cfg->out_y_iova;
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_FULL].bufferPtr[1]           = cfg->out_uv_iova;
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_FULL].metadataBufferPtr[0]   = cfg->out_y_meta_iova;
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_FULL].metadataBufferPtr[1]   = cfg->out_uv_meta_iova;
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_DS4].bufferPtr[0]            = cfg->out_ds4_iova;
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_DS16].bufferPtr[0]           = cfg->out_ds16_iova;
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_DS64].bufferPtr[0]           = cfg->out_ds64_iova;
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_STATS_BG].bufferPtr[0]       = cfg->stats_bg_iova;
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_STATS_BHIST].bufferPtr[0]    = cfg->stats_bhist_iova;
+    fs->frameBuffers[QCOM_CAM_BPS_IO_SCRATCH].bufferPtr[0]         = cfg->scratch_iova;
+    return 0;
+}
+
+/* ============================================================================
+ * 5. SFE 780 Inline 2-Exp / 3-Exp sHDR & XCFA RT-CDM 2.1 Builder
+ * ============================================================================ */
+
+int qcom_cam_sfe_emit_shdr_cdm(QcomCamCdmBuf *buf, const QcomCamSfeShdrCfg *cfg)
+{
+    if (!buf || !cfg || cfg->sfe_idx >= 2U || cfg->width == 0U || cfg->height == 0U) {
+        return -1;
+    }
+
+    /* SFE0 (0x09E000) / SFE1 (0x0A6000) share paired IFE RT-CDM 2.1 via CHANGE_BASE (0x08)! */
+    const uint32_t sfe_base = (cfg->sfe_idx == 0U) ? QCOM_CAM_CDM_BASE_SFE0 : QCOM_CAM_CDM_BASE_SFE1;
+    if (qcom_cam_cdm_emit_change_base(buf, sfe_base) != 0) return -2;
+
+    const uint32_t bank = (uint32_t)(cfg->lut_bank & 1U);
+    const uint32_t num_exp = (cfg->mode == QCOM_CAM_SFE_MODE_SHDR_3EXP) ? 3U :
+                             (cfg->mode == QCOM_CAM_SFE_MODE_SHDR_2EXP) ? 2U : 1U;
+
+    /* 1. SFEXCFADEMUX301 (0x3058): per-exposure black level subtraction & demux */
+    const uint32_t demux_regs[4] = {
+        1U | ((num_exp & 3U) << 4),
+        ((uint32_t)cfg->bls_10b[1] << 16) | (uint32_t)cfg->bls_10b[0],
+        ((uint32_t)cfg->bls_10b[3] << 16) | (uint32_t)cfg->bls_10b[2],
+        bank,
+    };
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_SFE_XCFADEMUX_BASE, demux_regs, 4U) != 0) return -2;
+
+    /* 2. SFEXCFAChannelGain151 (0x4860): exposure ratio gain normalization */
+    const uint32_t ratio_ls = cfg->exp_ratio_ls_q8 ? cfg->exp_ratio_ls_q8 : 256U;
+    const uint32_t ratio_lm = cfg->exp_ratio_lm_q8 ? cfg->exp_ratio_lm_q8 : 256U;
+    const uint32_t cg_regs[3] = { 1U, ratio_ls, ratio_lm };
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_SFE_XCFACHAINGAIN_BASE, cg_regs, 3U) != 0) return -2;
+
+    /* 3. SFEHDR511 (0x5860) OR SFEXCFARemosaicBin201 (muxed @ 0x5800) */
+    if (cfg->mode == QCOM_CAM_SFE_MODE_SHDR_2EXP || cfg->mode == QCOM_CAM_SFE_MODE_SHDR_3EXP) {
+        for (uint32_t sel = 0U; sel < 4U; sel++) {
+            if (cfg->hdr_lut_iova[sel] != 0U) {
+                if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, cfg->hdr_lut_iova[sel],
+                                          0x100U, (uint8_t)(sel + 1U), QCOM_CAM_SFE_HDR511_DMI) != 0) {
+                    return -2;
+                }
+            }
+        }
+        const uint32_t hdr_bank_regs[2] = { bank, bank };
+        if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_SFE_HDR511_BASE - 8U, hdr_bank_regs, 2U) != 0) return -2;
+        const uint32_t hdr_mod_cfg = 1U | ((num_exp & 3U) << 4);
+        const uint32_t hdr_params[4] = {
+            hdr_mod_cfg,
+            ((uint32_t)(cfg->height - 1U) << 16) | (uint32_t)(cfg->width - 1U),
+            ratio_ls,
+            (num_exp == 3U) ? ratio_lm : 256U,
+        };
+        if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_SFE_HDR511_BASE, hdr_params, 4U) != 0) return -2;
+    } else if (cfg->mode == QCOM_CAM_SFE_MODE_XCFA_REMOSAIC) {
+        const uint32_t remosaic_cfg[2] = { 1U | (1U << 8), ((uint32_t)(cfg->height - 1U) << 16) | (uint32_t)(cfg->width - 1U) };
+        if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_SFE_HDR511_BASE, remosaic_cfg, 2U) != 0) return -2;
+    } else {
+        const uint32_t bypass = 0U;
+        if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_SFE_HDR511_BASE, &bypass, 1U) != 0) return -2;
+    }
+
+    /* 4. Optional offline fetch RM0..RM2 (0x0450 / 0x04F0 / 0x0590) for staggered HDR */
+    for (uint32_t e = 0U; e < num_exp; e++) {
+        if (cfg->rm_iova[e] != 0U) {
+            const uint32_t rm_regs[4] = {
+                1U,
+                cfg->rm_iova[e],
+                ((uint32_t)cfg->height << 16) | (uint32_t)cfg->width,
+                cfg->rm_stride[e],
+            };
+            if (qcom_cam_cdm_emit_reg_cont(buf, kSfeRmBases[e], rm_regs, 4U) != 0) return -2;
+        }
+    }
+
+    /* 5. SFECROP0 (0x5C60) active frame crop */
+    const uint32_t crop_regs[3] = {
+        1U,
+        (uint32_t)(cfg->width - 1U) << 16,
+        (uint32_t)(cfg->height - 1U) << 16,
+    };
+    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_SFE_CROP0_BASE, crop_regs, 3U) != 0) return -2;
+
+    /* 6. Optional per-exposure SFE Bayer RS16 row-sum stats (0x6660 Long, 0x6460 Med, 0x6260 Short) */
+    if (cfg->enable_rs_stats) {
+        const uint32_t h_num = 8U;
+        const uint32_t rgn_h = (cfg->height > 2048U) ? 8U : 4U;
+        const uint32_t v_num = ipe_clamp_u32(cfg->height / rgn_h, 1U, 1024U);
+        const uint32_t rgn_w = (cfg->width / h_num > 0U) ? (cfg->width / h_num) : 1U;
+        for (uint32_t e = 0U; e < num_exp; e++) {
+            const uint32_t rs_cfg = 1U | (10U << 8); /* EN=1, CHANNEL_SEL=0 (Y), SHIFT_BITS=10 */
+            const uint32_t rs_rgn[3] = {
+                0U,
+                ((v_num - 1U) << 16) | (h_num - 1U),
+                ((rgn_h - 1U) << 16) | (rgn_w - 1U),
+            };
+            if (qcom_cam_cdm_emit_reg_cont(buf, kSfeRsBases[e], &rs_cfg, 1U) != 0) return -2;
+            if (qcom_cam_cdm_emit_reg_cont(buf, kSfeRsBases[e] + 0x08U, rs_rgn, 3U) != 0) return -2;
+        }
+    }
+
+    return 0;
+}
+
+/* ============================================================================
+ * 6. Unified IPE 680 / BPS 680 Pure-C Multi-Stripe Generator (libipebpsstriping.so)
+ * ============================================================================ */
+
+static uint32_t compute_stripes_generic(uint32_t width, uint32_t line_buf_px,
+                                        uint32_t overlap_px, uint32_t align_px,
+                                        QcomCamStripeSpan *out_spans, uint32_t max_spans)
+{
+    if (width == 0U || line_buf_px <= 2U * overlap_px) return 0U;
+    if (align_px < 2U) align_px = 2U;
+
+    /* Single-stripe fast path when entire frame width fits inside HW line buffer. */
+    if (width <= line_buf_px) {
+        if (out_spans && max_spans >= 1U) {
+            out_spans[0].in_first      = 0U;
+            out_spans[0].in_last       = (uint16_t)(width - 1U);
+            out_spans[0].out_first     = 0U;
+            out_spans[0].out_last      = (uint16_t)(width - 1U);
+            out_spans[0].left_overlap  = 0U;
+            out_spans[0].right_overlap = 0U;
+            out_spans[0].is_first      = 1U;
+            out_spans[0].is_last       = 1U;
+            out_spans[0].pad[0]        = 0U;
+            out_spans[0].pad[1]        = 0U;
+        }
+        return 1U;
+    }
+
+    const uint32_t max_net = line_buf_px - 2U * overlap_px; /* 240 px IPE / 384 px BPS */
+    /* Minimum stripes covering width with balanced even-aligned net widths <= max_net. */
+    uint32_t n = (width + max_net - 1U) / max_net;
+    if (n < 2U) n = 2U;
+    /* Ensure aligned stripe step still respects max_net for all stripes including last! */
+    for (;;) {
+        const uint32_t raw_step = (width + n - 1U) / n;
+        const uint32_t aligned  = ((raw_step + align_px - 1U) / align_px) * align_px;
+        if (aligned <= max_net) break;
+        n++;
+    }
+
+    if (!out_spans) return n;
+    if (n > max_spans) return 0U;
+
+    uint32_t cur_x = 0U;
+    for (uint32_t i = 0U; i < n; i++) {
+        const uint32_t rem_stripes = n - i;
+        const uint32_t rem_px      = width - cur_x;
+        uint32_t out_w;
+        if (rem_stripes == 1U) {
+            out_w = rem_px;
+        } else {
+            uint32_t target = (rem_px + rem_stripes - 1U) / rem_stripes;
+            target = ((target + align_px - 1U) / align_px) * align_px;
+            if (target > max_net) target = (max_net / align_px) * align_px;
+            if (target >= rem_px) target = rem_px - align_px;
+            out_w = target;
+        }
+
+        const uint32_t out_first = cur_x;
+        const uint32_t out_last  = cur_x + out_w - 1U;
+        const uint32_t ov_l      = (i == 0U) ? 0U : overlap_px;
+        const uint32_t ov_r      = (i + 1U == n) ? 0U : overlap_px;
+        const uint32_t in_first  = (out_first > ov_l) ? (out_first - ov_l) : 0U;
+        const uint32_t in_last   = (out_last + ov_r < width) ? (out_last + ov_r) : (width - 1U);
+
+        out_spans[i].in_first      = (uint16_t)in_first;
+        out_spans[i].in_last       = (uint16_t)in_last;
+        out_spans[i].out_first     = (uint16_t)out_first;
+        out_spans[i].out_last      = (uint16_t)out_last;
+        out_spans[i].left_overlap  = (uint16_t)(out_first - in_first);
+        out_spans[i].right_overlap = (uint16_t)(in_last - out_last);
+        out_spans[i].is_first      = (uint8_t)(i == 0U ? 1U : 0U);
+        out_spans[i].is_last       = (uint8_t)(i + 1U == n ? 1U : 0U);
+        out_spans[i].pad[0]        = 0U;
+        out_spans[i].pad[1]        = 0U;
+        cur_x += out_w;
+    }
+
+    return n;
+}
+
+uint32_t qcom_cam_ipe_compute_stripes(uint32_t width, uint32_t overlap_px,
+                                      int align16, QcomCamStripeSpan *out_spans, uint32_t max_spans)
+{
+    const uint32_t ov = (overlap_px == 0U) ? QCOM_CAM_IPE680_OVERLAP_FULL_PX : overlap_px;
+    return compute_stripes_generic(width, QCOM_CAM_IPE680_LINE_BUF_PX, ov,
+                                   align16 ? 16U : 2U, out_spans, max_spans);
+}
+
+uint32_t qcom_cam_bps_compute_stripes(uint32_t width, uint32_t overlap_px,
+                                      int align16, QcomCamStripeSpan *out_spans, uint32_t max_spans)
+{
+    const uint32_t ov = (overlap_px == 0U) ? QCOM_CAM_BPS680_OVERLAP_PX : overlap_px;
+    return compute_stripes_generic(width, QCOM_CAM_BPS680_LINE_BUF_PX, ov,
+                                   align16 ? 16U : 2U, out_spans, max_spans);
+}
+
+static void fill_mnds_1d(QcomCamStripingMnds1d *m, uint32_t in_len, uint32_t out_len,
+                         uint32_t stripe_in_first, uint32_t stripe_out_first,
+                         uint32_t stripe_out_len, uint16_t overlap)
+{
+    ipe_memzero(m, sizeof(*m));
+    if (in_len == 0U || out_len == 0U || stripe_out_len == 0U) return;
+    /* Q21 phase step (Titan 780 MNDS v21 standard fixed-point polyphase accumulator). */
+    const uint64_t step_q21 = ((uint64_t)in_len << 21) / (uint64_t)out_len;
+    const uint64_t global_pos_q21 = (uint64_t)stripe_out_first * step_q21;
+    const int64_t  rel_phase_q21  = (int64_t)global_pos_q21 - (int64_t)((uint64_t)stripe_in_first << 21);
+
+    m->cropParams.enable   = 1;
+    m->cropParams.firstOut = (int16_t)stripe_out_first;
+    m->cropParams.lastOut  = (int16_t)(stripe_out_first + stripe_out_len - 1U);
+    m->phase_init                 = (int32_t)(rel_phase_q21 & 0x1FFFFFLL);
+    m->phase_step                 = (uint32_t)step_q21;
+    m->en                         = (in_len != out_len) ? 1U : 0U;
+    m->input_l                    = (uint16_t)in_len;
+    m->output_l                   = (uint16_t)stripe_out_len;
+    m->pixel_offset               = (uint16_t)stripe_in_first;
+    m->interp_reso                = 3U;
+    m->overlap                    = overlap;
+}
+
+int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
+                                     uint8_t *out_buf, uint32_t cap_bytes,
+                                     uint32_t *out_total_bytes, uint32_t *out_full_stripes)
+{
+    if (!cfg || !out_buf || cfg->in_width == 0U || cfg->in_height == 0U) return -1;
+
+    const uint32_t passes = (cfg->num_passes == 4U) ? 4U : 1U;
+    const uint32_t ov_px  = cfg->lightweight_ipe ? QCOM_CAM_IPE680_OVERLAP_LIGHT_PX
+                                                 : QCOM_CAM_IPE680_OVERLAP_FULL_PX;
+    /* When ICA performs 90/270 deg portrait rotation, output horizontal dimension is rotated W_out! */
+    const uint32_t full_w = cfg->ica_rotation_en
+                                ? (cfg->out_width ? cfg->out_width : cfg->in_height)
+                                : (cfg->out_width ? cfg->out_width : cfg->in_width);
+    const uint32_t full_h = cfg->ica_rotation_en
+                                ? (cfg->out_height ? cfg->out_height : cfg->in_width)
+                                : (cfg->out_height ? cfg->out_height : cfg->in_height);
+
+    uint32_t pass_stripes[4] = { 0U, 0U, 0U, 0U };
+    uint32_t total_stripes   = 0U;
+    for (uint32_t p = 0U; p < passes; p++) {
+        const uint32_t pw = (full_w / kIpePassDivs[p] > 2U) ? (full_w / kIpePassDivs[p]) : 2U;
+        const uint32_t ns = qcom_cam_ipe_compute_stripes(pw, (p == 0U) ? ov_px : 16U,
+                                                         cfg->ubwc_output ? 1 : 0, NULL, 0U);
+        if (ns == 0U || ns > QCOM_CAM_IPE680_MAX_STRIPES) return -2;
+        pass_stripes[p] = ns;
+        total_stripes  += ns;
+    }
+
+    const uint32_t hdr_bytes   = (uint32_t)sizeof(QcomCamIpeStripingOutMultiFrame);
+    const uint32_t total_bytes = hdr_bytes + total_stripes * (uint32_t)sizeof(QcomCamIpeStripingOutStripe);
+    if (out_total_bytes)  *out_total_bytes  = total_bytes;
+    if (out_full_stripes) *out_full_stripes = pass_stripes[0];
+    if (cap_bytes < total_bytes) return -3;
+
+    ipe_memzero(out_buf, total_bytes);
+    QcomCamIpeStripingOutMultiFrame *mf = (QcomCamIpeStripingOutMultiFrame *)out_buf;
+    mf->recalculate    = 0U;
+    mf->numStripesUsed = (uint16_t)total_stripes;
+    mf->numStripesMax  = (uint16_t)total_stripes;
+    mf->totalSize      = total_bytes;
+    mf->frame.numPassesUsed = passes;
+    mf->stripingOutSize     = total_bytes;
+
+    uint32_t stripe_cursor = hdr_bytes;
+    QcomCamStripeSpan spans[QCOM_CAM_IPE680_MAX_STRIPES];
+
+    for (uint32_t p = 0U; p < passes; p++) {
+        const uint32_t pw = (full_w / kIpePassDivs[p] > 2U) ? (full_w / kIpePassDivs[p]) : 2U;
+        const uint32_t ph = (full_h / kIpePassDivs[p] > 2U) ? (full_h / kIpePassDivs[p]) : 2U;
+        const uint32_t ns = qcom_cam_ipe_compute_stripes(pw, (p == 0U) ? ov_px : 16U,
+                                                         cfg->ubwc_output ? 1 : 0,
+                                                         spans, QCOM_CAM_IPE680_MAX_STRIPES);
+        QcomCamIpeStripingOutPass *pp = &mf->frame.passes[p];
+        pp->numStripes         = (uint16_t)ns;
+        pp->right_stripe_count = (int16_t)((ns > 1U) ? (ns - 1U) : 0U);
+        pp->stripesArrayOffset = stripe_cursor;
+        pp->formatsArrayOffset = 2U; /* offsetof(formats) inside MultiFrame */
+        pp->LTMDCEnable        = (p == 0U) ? 1 : 0;
+        pp->LTMIPEnable        = (p == 0U) ? 1 : 0;
+
+        for (uint32_t port = 0U; port < 42U; port++) {
+            pp->lineRange[0][port] = 0U;
+            pp->lineRange[1][port] = (uint16_t)(ph - 1U);
+        }
+        /* Vertical MNDS pass config for Display [0], Video [2], App [4] on Full pass */
+        if (p == 0U) {
+            const uint32_t disp_h = cfg->disp_height ? cfg->disp_height : ph;
+            const uint32_t vid_h  = ph;
+            const uint32_t app_h  = cfg->app_height ? cfg->app_height : ph;
+            fill_mnds_1d(&pp->mndsPass[0], ph, disp_h, 0U, 0U, disp_h, 0U);
+            fill_mnds_1d(&pp->mndsPass[2], ph, vid_h,  0U, 0U, vid_h,  0U);
+            fill_mnds_1d(&pp->mndsPass[4], ph, app_h,  0U, 0U, app_h,  0U);
+        }
+
+        QcomCamIpeStripingOutStripe *s_arr = (QcomCamIpeStripingOutStripe *)(out_buf + stripe_cursor);
+        for (uint32_t s = 0U; s < ns; s++) {
+            QcomCamIpeStripingOutStripe *st = &s_arr[s];
+            const QcomCamStripeSpan *sp = &spans[s];
+
+            for (uint32_t port = 0U; port < 42U; port++) {
+                /* Input ports receive halo-expanded span; output ports receive exact disjoint span. */
+                const int is_out = (port >= 8U && port <= 13U) || (port == 24U);
+                st->pixelRange[0][port] = is_out ? sp->out_first : sp->in_first;
+                st->pixelRange[1][port] = is_out ? sp->out_last  : sp->in_last;
+            }
+            st->stripe[0][0]        = sp->is_first;
+            st->stripe[0][1]        = sp->is_last;
+            st->stripe[1][0]        = sp->is_first;
+            st->stripe[1][1]        = sp->is_last;
+            st->tfWorkWindowInStart = sp->in_first;
+            st->ltm_rgb_in_width    = (uint32_t)(sp->in_last - sp->in_first + 1U);
+
+            /* Post-filter crop removes left/right overlap halos so output stripes tile seamlessly! */
+            st->cropStripe[0].enable   = 1;
+            st->cropStripe[0].firstOut = (int16_t)sp->left_overlap;
+            st->cropStripe[0].lastOut  = (int16_t)(sp->left_overlap + (sp->out_last - sp->out_first));
+
+            /* Horizontal MNDS stripe phase continuity for Display, Video & App ports */
+            if (p == 0U) {
+                const uint32_t disp_w = cfg->disp_width ? cfg->disp_width : pw;
+                const uint32_t app_w  = cfg->app_width  ? cfg->app_width  : pw;
+                const uint32_t out_s_w = (uint32_t)(sp->out_last - sp->out_first + 1U);
+                const uint32_t disp_s0 = (sp->out_first * disp_w) / pw;
+                const uint32_t disp_s1 = (((uint32_t)sp->out_last + 1U) * disp_w) / pw;
+                const uint32_t app_s0  = (sp->out_first * app_w) / pw;
+                const uint32_t app_s1  = (((uint32_t)sp->out_last + 1U) * app_w) / pw;
+
+                fill_mnds_1d(&st->mndsStripe[0], pw, disp_w, sp->in_first, disp_s0,
+                             (disp_s1 > disp_s0) ? (disp_s1 - disp_s0) : 1U, sp->left_overlap);
+                fill_mnds_1d(&st->mndsStripe[2], pw, pw, sp->in_first, sp->out_first,
+                             out_s_w, sp->left_overlap);
+                fill_mnds_1d(&st->mndsStripe[4], pw, app_w, sp->in_first, app_s0,
+                             (app_s1 > app_s0) ? (app_s1 - app_s0) : 1U, sp->left_overlap);
+            }
+        }
+        stripe_cursor += ns * (uint32_t)sizeof(QcomCamIpeStripingOutStripe);
+    }
+
+    return 0;
+}
+
+int qcom_cam_bps_build_striping_blob(const QcomCamStripingCfg *cfg,
+                                     uint8_t *out_buf, uint32_t cap_bytes,
+                                     uint32_t *out_total_bytes, uint32_t *out_full_stripes)
+{
+    if (!cfg || !out_buf || cfg->in_width == 0U || cfg->in_height == 0U) return -1;
+
+    const uint32_t ns = qcom_cam_bps_compute_stripes(cfg->in_width, QCOM_CAM_BPS680_OVERLAP_PX,
+                                                     cfg->ubwc_output ? 1 : 0, NULL, 0U);
+    if (ns == 0U || ns > QCOM_CAM_BPS680_MAX_STRIPES) return -2;
+
+    const uint32_t hdr_bytes   = (uint32_t)sizeof(QcomCamBpsStripingOutMultiFrame);
+    const uint32_t total_bytes = hdr_bytes + ns * (uint32_t)sizeof(QcomCamBpsStripingOutStripe);
+    if (out_total_bytes)  *out_total_bytes  = total_bytes;
+    if (out_full_stripes) *out_full_stripes = ns;
+    if (cap_bytes < total_bytes) return -3;
+
+    ipe_memzero(out_buf, total_bytes);
+    QcomCamBpsStripingOutMultiFrame *mf = (QcomCamBpsStripingOutMultiFrame *)out_buf;
+    mf->numStripesUsed      = (uint16_t)ns;
+    mf->numStripesMax       = (uint16_t)ns;
+    mf->frame.numPassesUsed = 1U;
+    mf->recalculate         = 0U;
+
+    QcomCamBpsStripingOutPass *pp = &mf->frame.passes[0];
+    pp->numStripes         = (uint16_t)ns;
+    pp->stripesArrayOffset = hdr_bytes;
+    for (uint32_t port = 0U; port < 7U; port++) {
+        pp->lineRange[0][port] = 0U;
+        pp->lineRange[1][port] = (uint16_t)(cfg->in_height - 1U);
+    }
+
+    QcomCamStripeSpan spans[QCOM_CAM_BPS680_MAX_STRIPES];
+    (void)qcom_cam_bps_compute_stripes(cfg->in_width, QCOM_CAM_BPS680_OVERLAP_PX,
+                                       cfg->ubwc_output ? 1 : 0, spans, QCOM_CAM_BPS680_MAX_STRIPES);
+
+    QcomCamBpsStripingOutStripe *s_arr = (QcomCamBpsStripingOutStripe *)(out_buf + hdr_bytes);
+    for (uint32_t s = 0U; s < ns; s++) {
+        QcomCamBpsStripingOutStripe *st = &s_arr[s];
+        const QcomCamStripeSpan *sp = &spans[s];
+
+        /* Port 0 = RAW input (with 32px Demosaic/ABF halo); Ports 1..6 = disjoint outputs */
+        st->pixelRange[0][0] = sp->in_first;
+        st->pixelRange[1][0] = sp->in_last;
+        for (uint32_t port = 1U; port < 7U; port++) {
+            st->pixelRange[0][port] = sp->out_first;
+            st->pixelRange[1][port] = sp->out_last;
+        }
+        st->stripe[0] = sp->is_first;
+        st->stripe[1] = sp->is_last;
+
+        st->cropStripe[0].enable   = 1;
+        st->cropStripe[0].firstOut = (int16_t)sp->left_overlap;
+        st->cropStripe[0].lastOut  = (int16_t)(sp->left_overlap + (sp->out_last - sp->out_first));
+
+        const uint32_t out_s_w = (uint32_t)(sp->out_last - sp->out_first + 1U);
+        fill_mnds_1d(&st->mndsStripe[0], cfg->in_width, cfg->in_width,
+                     sp->in_first, sp->out_first, out_s_w, sp->left_overlap);
+    }
+
+    return 0;
+}
