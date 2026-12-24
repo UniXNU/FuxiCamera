@@ -16,6 +16,8 @@ CORE_SRCS=(
   "$ROOT/src/QcomCamHw.c"
   "$ROOT/src/QcomCamSmmu.c"
   "$ROOT/src/QcomCamCdm.c"
+  "$ROOT/src/QcomCamIcpHfi.c"
+  "$ROOT/src/QcomCamIpeBps.c"
   "$ROOT/src/QcomCamCci.c"
   "$ROOT/src/QcomCamCsiphy.c"
   "$ROOT/src/QcomCamCsid.c"
@@ -29,7 +31,7 @@ CORE_SRCS=(
 )
 
 echo "[1/2] Compiling and running host unit tests (ASan + UBSan + -Werror)..."
-for t in cam_cci_host cam_csiphy_host cam_csid_vfe_host cam_smmu_cdm_host cam_isp_host cam_focus_host cam_fuxi_host h16_camin_abi_host; do
+for t in cam_cci_host cam_csiphy_host cam_csid_vfe_host cam_smmu_cdm_host cam_icp_ipe_host cam_isp_host cam_focus_host cam_fuxi_host h16_camin_abi_host; do
   "$CC" $CFLAGS "${CORE_SRCS[@]}" "$ROOT/tests/$t.c" -o "$BUILD/$t"
   "$BUILD/$t"
 done
@@ -70,6 +72,8 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamHw.c" -o "$BUILD/k_hw.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamSmmu.c" -o "$BUILD/k_smmu.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamCdm.c" -o "$BUILD/k_cdm.o"
+  xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamIcpHfi.c" -o "$BUILD/k_icp_hfi.o"
+  xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamIpeBps.c" -o "$BUILD/k_ipe_bps.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamCci.c" -o "$BUILD/k_cci.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamCsid.c" -o "$BUILD/k_csid.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamVfe.c" -o "$BUILD/k_vfe.o"
@@ -80,7 +84,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
 
   echo "--- Section sizes (must keep large tables in __DATA,__firmware, 0 B in __TEXT,__const, <=4 KiB __DATA_CONST on iOS KERNEL) ---"
   TOTAL_DC=0
-  for obj in k_sensor.o k_csiphy.o k_isp.o k_focus.o k_hw.o k_smmu.o k_cci.o k_vfe.o k_h16abi.o k_darwin.o; do
+  for obj in k_sensor.o k_csiphy.o k_isp.o k_focus.o k_hw.o k_smmu.o k_icp_hfi.o k_ipe_bps.o k_cci.o k_vfe.o k_h16abi.o k_darwin.o; do
     xcrun size -m "$BUILD/$obj"
     TEXT_CONST=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__TEXT, __const\):/{print $4; exit}')
     FW_DATA=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__DATA, __firmware\):/{print $4; exit}')
@@ -105,7 +109,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
       exit 1
     fi
   done
-  echo "Total (__DATA_CONST, __const) across all 15 iOS KERNEL objects: ${TOTAL_DC} B"
+  echo "Total (__DATA_CONST, __const) across all 17 iOS KERNEL objects: ${TOTAL_DC} B"
   if [[ "$TOTAL_DC" -gt 4096 ]]; then
     echo "ERROR: total (__DATA_CONST, __const) = ${TOTAL_DC} B exceeds 4096 B budget (risks __LASTDATA_CONST overlap in V57AP fileset)" >&2
     exit 1
