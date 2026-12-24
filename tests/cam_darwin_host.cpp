@@ -4,18 +4,24 @@
  * on-demand 3-slot RAW + PD DMA pools (<= 192 MiB), and Hybrid PDAF APIs.
  */
 #include <assert.h>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <thread>
 
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
+#include <kern/thread.h>
 #include <kern/sched_prim.h>
 
 #include "QcomCameraDarwin.h"
+#include "QcomCamIspWorkers.h"
 
 struct IOLock {
     int depth;
@@ -258,12 +264,19 @@ IODeviceMemory *IODeviceMemory::withRange(uint64_t address, size_t length)
     return new FakeDevMem(address, length);
 }
 
+static uint8_t *gWideRawSlots[3] = { nullptr, nullptr, nullptr };
+static int gWideRawSlotCnt = 0;
+
 class FakeBufDesc : public IOBufferMemoryDescriptor {
 public:
     FakeBufDesc(size_t bytes, uint64_t pa) : bytes_(bytes), pa_(pa) {
         int rc = posix_memalign(&buf_, 16384u, bytes_);
         assert(rc == 0 && buf_ != nullptr);
         memset(buf_, 0, bytes_);
+        const size_t wideAligned = (IMX800_RAW_BYTES + 16383u) & ~static_cast<size_t>(16383u);
+        if (bytes_ == wideAligned && gWideRawSlotCnt < 3) {
+            gWideRawSlots[gWideRawSlotCnt++] = static_cast<uint8_t *>(buf_);
+        }
         gDmaAllocs++;
     }
     ~FakeBufDesc() override {
@@ -307,11 +320,134 @@ void IOLockFree(IOLock *lk) { gLockFrees++; delete lk; }
 void IOLockLock(IOLock *lk) { assert(lk->depth == 0); lk->depth++; }
 void IOLockUnlock(IOLock *lk) { assert(lk->depth == 1); lk->depth--; }
 static int gWaitCalls = 0;
-void thread_wakeup(event_t) { gWakeups++; }
-wait_result_t assert_wait_timeout(event_t, wait_interrupt_t, uint32_t, uint32_t) { gWaitCalls++; return 0; }
-kern_return_t thread_wakeup_thread(event_t, thread_t) { return 0; }
-wait_result_t thread_block(thread_continue_t) { return 0; }
-thread_t current_thread(void) { return reinterpret_cast<thread_t>(1); }
+struct HostThreadSlot {
+    bool        inUse = false;
+    bool        isTimeoutWait = false;
+    bool        woken = false;
+    bool        terminated = false;
+    event_t     waitEv = nullptr;
+    char        name[32]{};
+    std::thread th;
+};
+static std::mutex gWaitMtx;
+static std::condition_variable gWaitCv;
+static HostThreadSlot gMainSlot{ true, false, false, false, nullptr, "main", {} };
+static HostThreadSlot gWorkerSlots[16];
+static int gWorkerCount = 0;
+static std::atomic<int> gWorkersTerminated{0};
+static thread_local HostThreadSlot *tlCurSlot = &gMainSlot;
+
+thread_t current_thread(void) { return reinterpret_cast<thread_t>(tlCurSlot); }
+
+void thread_set_thread_name(thread_t thread, const char *name)
+{
+    auto *slot = reinterpret_cast<HostThreadSlot *>(thread);
+    if (!slot || !name) return;
+    std::lock_guard<std::mutex> lk(gWaitMtx);
+    snprintf(slot->name, sizeof(slot->name), "%s", name);
+}
+
+kern_return_t kernel_thread_start(thread_continue_t cont, void *parameter, thread_t *new_thread)
+{
+    std::lock_guard<std::mutex> lk(gWaitMtx);
+    if (gWorkerCount >= 16) return -1;
+    HostThreadSlot *slot = &gWorkerSlots[gWorkerCount++];
+    slot->inUse = true;
+    slot->isTimeoutWait = false;
+    slot->woken = false;
+    slot->terminated = false;
+    slot->waitEv = nullptr;
+    slot->name[0] = '\0';
+    slot->th = std::thread([slot, cont, parameter]() {
+        tlCurSlot = slot;
+        cont(parameter, 0);
+    });
+    if (new_thread) *new_thread = reinterpret_cast<thread_t>(slot);
+    return KERN_SUCCESS;
+}
+
+kern_return_t thread_terminate(thread_t thread)
+{
+    auto *slot = reinterpret_cast<HostThreadSlot *>(thread);
+    if (slot) {
+        std::lock_guard<std::mutex> lk(gWaitMtx);
+        slot->terminated = true;
+    }
+    gWorkersTerminated.fetch_add(1, std::memory_order_acq_rel);
+    return KERN_SUCCESS;
+}
+
+void thread_deallocate(thread_t) {}
+
+void thread_wakeup(event_t ev)
+{
+    std::lock_guard<std::mutex> lk(gWaitMtx);
+    gWakeups++;
+    if (gMainSlot.waitEv == ev && ev != nullptr) {
+        gMainSlot.woken = true;
+    }
+    for (int i = 0; i < gWorkerCount; i++) {
+        if (gWorkerSlots[i].waitEv == ev && ev != nullptr) {
+            gWorkerSlots[i].woken = true;
+        }
+    }
+    gWaitCv.notify_all();
+}
+
+wait_result_t assert_wait(event_t ev, wait_interrupt_t)
+{
+    std::lock_guard<std::mutex> lk(gWaitMtx);
+    tlCurSlot->waitEv = ev;
+    tlCurSlot->woken = false;
+    tlCurSlot->isTimeoutWait = false;
+    return 0;
+}
+
+wait_result_t assert_wait_timeout(event_t ev, wait_interrupt_t, uint32_t, uint32_t)
+{
+    std::lock_guard<std::mutex> lk(gWaitMtx);
+    gWaitCalls++;
+    tlCurSlot->waitEv = ev;
+    tlCurSlot->woken = false;
+    tlCurSlot->isTimeoutWait = true;
+    return 0;
+}
+
+kern_return_t thread_wakeup_thread(event_t ev, thread_t thread)
+{
+    auto *slot = reinterpret_cast<HostThreadSlot *>(thread);
+    std::lock_guard<std::mutex> lk(gWaitMtx);
+    if (slot && slot->waitEv == ev) {
+        slot->woken = true;
+        gWaitCv.notify_all();
+    }
+    return KERN_SUCCESS;
+}
+
+wait_result_t thread_block(thread_continue_t)
+{
+    std::unique_lock<std::mutex> lk(gWaitMtx);
+    if (tlCurSlot->isTimeoutWait) {
+        /* Host test timeout waits return immediately after recording gWaitCalls */
+        tlCurSlot->waitEv = nullptr;
+        tlCurSlot->woken = false;
+        tlCurSlot->isTimeoutWait = false;
+        return 0;
+    }
+    gWaitCv.wait(lk, []() { return tlCurSlot->woken; });
+    tlCurSlot->waitEv = nullptr;
+    tlCurSlot->woken = false;
+    return 0;
+}
+
+static void joinAllHostWorkers()
+{
+    for (int i = 0; i < gWorkerCount; i++) {
+        if (gWorkerSlots[i].th.joinable()) {
+            gWorkerSlots[i].th.join();
+        }
+    }
+}
 
 extern "C" bool sm8550_apps_smmu_lock(void) { gSmmuLockCnt++; return true; }
 extern "C" void sm8550_apps_smmu_unlock(void) { gSmmuUnlockCnt++; }
@@ -487,6 +623,115 @@ int main()
     assert(gStrobeCalls == 1u && gStrobeLastTotalMa == 800u && gStrobeLastMs == 200u);
     assert(gStrobeLastWarm >= 200u && gStrobeLastWarm <= 800u && gStrobeEndCalls == 1u);
 
+    /* 4b. Verify persistent 4-worker Gold-core kernel ISP pool ("fuxi-cam-isp0..3")
+     *     executes >=128-row frames in parallel with 100% bit-exactness vs 1-band sync! */
+    assert(gWorkerCount == static_cast<int>(QCOM_CAM_ISP_WORKERS));
+    for (int wi = 0; wi < gWorkerCount; wi++) {
+        char expected[16];
+        snprintf(expected, sizeof(expected), "fuxi-cam-isp%d", wi);
+        /* Wait briefly if worker hasn't finished thread_set_thread_name yet */
+        for (int sp = 0; sp < 1000; sp++) {
+            std::lock_guard<std::mutex> lk(gWaitMtx);
+            if (strcmp(gWorkerSlots[wi].name, expected) == 0) break;
+            std::this_thread::yield();
+        }
+        std::lock_guard<std::mutex> lk(gWaitMtx);
+        assert(strcmp(gWorkerSlots[wi].name, expected) == 0);
+    }
+
+    /* Exercise ALL 9 new 3A / ISP control & V57AP META telemetry APIs */
+    assert(qcom_camera_set_isp_quality(0u, QCOM_CAM_ISP_QUALITY_HQ_5X5) == 0);
+    assert(qcom_camera_set_orientation_compensate(0u, 1, 1) == 0);
+    assert(qcom_camera_set_ae_bias(0u, 256) == 0); /* +1.0 EV */
+    QcomCamAeRoi aeRoi = { 16384u, 16384u, 32768u, 32768u, 1000u };
+    assert(qcom_camera_set_ae_roi(0u, &aeRoi) == 0);
+    assert(qcom_camera_set_manual_ae(0u, 10000000ull, 512u) == 0);
+    assert(qcom_camera_set_ae_lock(0u, 1) == 0);
+    assert(qcom_camera_set_manual_awb(0u, 6400u, 4096u, 5600u) == 0);
+    assert(qcom_camera_set_awb_lock(0u, 1) == 0);
+
+    QcomCamera3ATelemetry t3a{};
+    assert(qcom_camera_get_3a_telemetry(0u, &t3a) == 0);
+    assert(t3a.shutter_ns > 0ull && t3a.again_q8 >= 500u && t3a.again_q8 <= 524u);
+    assert(t3a.sensor_dgain_q8 == 256u && t3a.isp_dgain_q8 == 256u);
+    assert(t3a.ae_locked == 1u && t3a.ae_bias_q8 == 256 && t3a.ae_manual == 1u);
+    assert(t3a.awb_locked == 1u && t3a.awb_manual == 1u);
+    assert(t3a.wb_gains_q12[0] == 6400u && t3a.wb_gains_q12[1] == 4096u && t3a.wb_gains_q12[2] == 5600u);
+    assert(t3a.rg_gain_q14 == (6400u << 2) && t3a.bg_gain_q14 == (5600u << 2));
+    assert(t3a.isp_quality == static_cast<uint8_t>(QCOM_CAM_ISP_QUALITY_HQ_5X5));
+    assert(t3a.orientation_comp == 1u);
+    for (int r = 0; r < 3; r++) {
+        const int rsum = static_cast<int>(t3a.ccm_q12[r * 3]) +
+                         static_cast<int>(t3a.ccm_q12[r * 3 + 1]) +
+                         static_cast<int>(t3a.ccm_q12[r * 3 + 2]);
+        assert(rsum == 4096);
+    }
+    QcomCamera3ATelemetry dummyT3a{};
+    assert(qcom_camera_get_3a_telemetry(QCOM_CAM_ACTIVE_STREAMS, &dummyT3a) == -1);
+
+    /* Run 4-worker parallel 256x192 NV12 grab (dst_h=192 >= kMinParallelRows=128) & verify
+     * 100% bit-exact output against 1-band sync reference on exact same RAW10 frame! */
+    assert(qcom_camera_set_orientation_compensate(0u, 0, 0) == 0);
+    assert(qcom_camera_set_isp_quality(0u, QCOM_CAM_ISP_QUALITY_FAST_2X2) == 0);
+    const uint32_t parW = 256u, parH = 192u;
+    const size_t parNv12Sz = qcom_cam_nv12_bytes(parW, parH);
+    uint8_t *parNv12 = static_cast<uint8_t *>(calloc(1u, parNv12Sz));
+    uint8_t *refNv12 = static_cast<uint8_t *>(calloc(1u, parNv12Sz));
+    uint8_t *rawCopy = static_cast<uint8_t *>(calloc(1u, IMX800_RAW_BYTES));
+    assert(parNv12 && refNv12 && rawCopy);
+
+    /* Paint non-zero patterned RAW10 scene across all 3 Wide DMA slots so all 4 parallel
+     * worker threads compute real non-trivial pixels across every band! */
+    for (int sl = 0; sl < gWideRawSlotCnt; sl++) {
+        uint8_t *rawBuf = gWideRawSlots[sl];
+        if (!rawBuf) continue;
+        for (uint32_t y = 0u; y < IMX800_RAW_HEIGHT; y++) {
+            uint8_t *row = rawBuf + static_cast<size_t>(y) * IMX800_RAW_STRIDE;
+            const uint8_t pat = static_cast<uint8_t>(48u + ((y >> 3) & 0x7Fu));
+            memset(row, pat, IMX800_RAW_STRIDE);
+        }
+    }
+
+    /* Trigger fresh CSID0 frame so grab runs parallel 4-worker pool */
+    *regWord(SM8550_CAM_PA_CSID0, CSID780_BUF_DONE_IRQ_STATUS) = CSID780_FULL_BUF_DONE_RDI(0u);
+    gIrqHandlers[intidWide](gIrqCtx[intidWide]);
+    uint32_t parSeq = 0u;
+    assert(qcom_camera_grab_nv12_strided(0u, parNv12, parW, parNv12 + (size_t)parW * parH, parW,
+                                         parW, parH, &parSeq, 50u) == 1);
+    assert(parSeq == 2u);
+    assert(parNv12[0] > 30u && parNv12[(parH - 1u) * parW + (parW - 1u)] > 30u);
+    assert(qcom_camera_copy_raw10(0u, rawCopy, IMX800_RAW_STRIDE, IMX800_RAW_HEIGHT, IMX800_RAW_BYTES) == 0);
+
+    QcomCamIspConfig refCfg{};
+    qcom_cam_isp_default_config(&refCfg, QCOM_CAM_REAR_MAIN);
+    refCfg.quality = QCOM_CAM_ISP_QUALITY_FAST_2X2;
+    refCfg.analog_gain_q8 = t3a.again_q8;
+    refCfg.digital_gain_q8 = t3a.isp_dgain_q8;
+    refCfg.lux_idx = t3a.lux_idx;
+    QcomCamAwbState refAwb{};
+    qcom_cam_awb_init(&refAwb, QCOM_CAM_REAR_MAIN);
+    qcom_cam_awb_set_manual_gains(&refAwb, 6400u, 4096u, 5600u);
+    qcom_cam_awb_set_lock(&refAwb, 1);
+    refCfg.wb_auto = 0u;
+    refCfg.awb_state = &refAwb;
+    QcomCamIspJob refJob{};
+    assert(qcom_cam_isp_job_prepare(&refJob, rawCopy, IMX800_RAW_WIDTH, IMX800_RAW_HEIGHT, IMX800_RAW_STRIDE,
+                                    &refCfg, QCOM_CAM_ISP_FMT_NV12_STRIDED,
+                                    refNv12, parW, refNv12 + (size_t)parW * parH, parW,
+                                    parW, parH, 1u, nullptr, nullptr, nullptr) == 0);
+    qcom_cam_isp_job_run_sync(&refJob);
+    assert(memcmp(parNv12, refNv12, parNv12Sz) == 0);
+
+    /* Restore auto 3A controls cleanly */
+    assert(qcom_camera_set_ae_lock(0u, 0) == 0);
+    assert(qcom_camera_set_awb_lock(0u, 0) == 0);
+    assert(qcom_camera_set_ae_auto(0u, 1) == 0);
+    assert(qcom_camera_set_wb_auto(0u, 1) == 0);
+    assert(qcom_camera_set_isp_quality(0u, QCOM_CAM_ISP_QUALITY_AUTO) == 0);
+    free(parNv12);
+    free(refNv12);
+    free(rawCopy);
+
     /* Stop all 4 streams individually -> verify on-demand DMA pools drop to 0 bytes! */
     assert(qcom_camera_set_mode(0u, QCOM_CAM_MODE_STILL_4_3_30) == -3); /* rejected while streaming */
     qcom_camera_stop_stream(0u);
@@ -528,6 +773,8 @@ int main()
 
     qcom_camera_idle();
     qcom_camera_shutdown();
+    joinAllHostWorkers();
+    assert(gWorkersTerminated.load() == static_cast<int>(QCOM_CAM_ISP_WORKERS));
     assert(native_camera_stats[0] == 0);
     assert(qcom_camera_total_dma_bytes() == 0u);
     assert(gLockAllocs == 7 && gLockFrees == 7); /* 4 streamLock + 1 hwLock + 2 cciLock */

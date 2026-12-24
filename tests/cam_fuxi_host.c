@@ -604,10 +604,205 @@ static void test_4cam_concurrency_refcounts_and_safety(void)
     free(cmd_db);
 }
 
+static void test_unified_single_master_ae_and_3a_pipeline(void)
+{
+    /* 1. Verify unified single-master N+2 AE eliminates dual-AE oscillation on pipeline */
+    FakeFuxiHw hw;
+    memset(&hw, 0, sizeof(hw));
+    const QcomCamOps ops = {
+        &hw, fake_rd, fake_wr, fake_ud, fake_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+    };
+    QcomCamPipeline *pipe = (QcomCamPipeline *)calloc(1U, sizeof(*pipe));
+    assert(pipe != NULL);
+    qcom_cam_pipeline_init(pipe, &ops);
+
+    /* Dual-AE elimination: enabling AE auto MUST keep isp_cfg.ae_auto == 0! */
+    assert(qcom_cam_pipeline_set_ae_auto(pipe, 0U, 1) == 0);
+    assert(pipe->streams[0].ae.auto_enabled == 1U);
+    assert(pipe->streams[0].isp_cfg.ae_auto == 0U);
+
+    /* 2. Closed-loop 25-frame N+2 latency simulation: monotonic convergence, ZERO oscillation! */
+    QcomCamAeState ae;
+    qcom_cam_ae_init(&ae, QCOM_CAM_REAR_MAIN, QCOM_CAM_MODE_VIDEO_16_9_30, QCOM_CAM_ANTIBAND_50HZ);
+
+    /* Simulated 2-frame CMOS group-hold pipeline delay */
+    uint32_t hw_lines[32];
+    uint32_t hw_gain[32];
+    for (uint32_t i = 0U; i < 4U; i++) {
+        hw_lines[i] = ae.cur_lines;
+        hw_gain[i]  = ae.cur_gain_q8;
+    }
+
+    /* Scene flux chosen so initial exposure (2245 * 1024) yields dark frame (~14/255), target ~37/255 */
+    const uint64_t scene_flux = 1635ULL; /* raw_luma8 = clamp(0..255, flux * lines * gain_q8 / 2^28) */
+    int settled_at = -1;
+    int prev_dir = 0;
+    int sign_reversals_after_settle = 0;
+    uint32_t prev_lines = ae.cur_lines;
+    uint32_t prev_gain  = ae.cur_gain_q8;
+
+    for (uint32_t f = 0U; f < 24U; f++) {
+        const uint64_t exp_prod = (uint64_t)hw_lines[f] * (uint64_t)hw_gain[f];
+        uint32_t raw_y8 = (uint32_t)((scene_flux * exp_prod) >> 28);
+        if (raw_y8 > 255U) raw_y8 = 255U;
+        if (raw_y8 < 1U)   raw_y8 = 1U;
+
+        uint8_t grid[256];
+        memset(grid, (int)raw_y8, sizeof(grid));
+
+        QcomCamAeDecision dec;
+        (void)qcom_cam_ae_step_unified(&ae, grid, raw_y8, raw_y8, 0U, f, &dec);
+
+        /* Program N+2 sensor state */
+        hw_lines[f + 2U] = dec.shutter_lines;
+        hw_gain[f + 2U]  = dec.analog_gain_q8;
+
+        /* 50 Hz anti-banding exact integer multiple whenever >= band_step_50hz */
+        if (dec.shutter_lines >= ae.band_step_50hz) {
+            assert((dec.shutter_lines % ae.band_step_50hz) == 0U);
+        }
+
+        if (dec.settled && settled_at < 0) settled_at = (int)f;
+        if (settled_at >= 0) {
+            int dir = 0;
+            if (dec.shutter_lines > prev_lines || dec.analog_gain_q8 > prev_gain) dir = 1;
+            else if (dec.shutter_lines < prev_lines || dec.analog_gain_q8 < prev_gain) dir = -1;
+            if (dir != 0 && prev_dir != 0 && dir != prev_dir) sign_reversals_after_settle++;
+            if (dir != 0) prev_dir = dir;
+        }
+        prev_lines = dec.shutter_lines;
+        prev_gain  = dec.analog_gain_q8;
+    }
+    assert(settled_at >= 0 && settled_at < 16);
+    assert(sign_reversals_after_settle == 0);
+    assert(ae.settled == 1U);
+    assert(ae.measured_luma8 >= ae.target_luma8 - 3U && ae.measured_luma8 <= ae.target_luma8 + 3U);
+
+    /* Sudden 8x bright jump -> converges down cleanly with ZERO overshoot / oscillation */
+    const uint64_t bright_flux = scene_flux * 8ULL;
+    int bright_settled = -1;
+    int bright_reversals = 0;
+    prev_dir = 0;
+    for (uint32_t f = 24U; f < 46U; f++) {
+        const uint32_t slot = f & 31U;
+        const uint64_t exp_prod = (uint64_t)hw_lines[slot] * (uint64_t)hw_gain[slot];
+        uint32_t raw_y8 = (uint32_t)((bright_flux * exp_prod) >> 28);
+        if (raw_y8 > 255U) raw_y8 = 255U;
+        if (raw_y8 < 1U)   raw_y8 = 1U;
+        uint8_t grid[256];
+        memset(grid, (int)raw_y8, sizeof(grid));
+        QcomCamAeDecision dec;
+        (void)qcom_cam_ae_step_unified(&ae, grid, raw_y8, raw_y8, 0U, f, &dec);
+        hw_lines[(f + 2U) & 31U] = dec.shutter_lines;
+        hw_gain[(f + 2U) & 31U]  = dec.analog_gain_q8;
+        if (dec.shutter_lines >= ae.band_step_50hz) {
+            assert((dec.shutter_lines % ae.band_step_50hz) == 0U);
+        }
+        if (dec.settled && bright_settled < 0) bright_settled = (int)(f - 24U);
+        if (bright_settled >= 0) {
+            int dir = 0;
+            if (dec.shutter_lines > prev_lines || dec.analog_gain_q8 > prev_gain) dir = 1;
+            else if (dec.shutter_lines < prev_lines || dec.analog_gain_q8 < prev_gain) dir = -1;
+            if (dir != 0 && prev_dir != 0 && dir != prev_dir) bright_reversals++;
+            if (dir != 0) prev_dir = dir;
+        }
+        prev_lines = dec.shutter_lines;
+        prev_gain  = dec.analog_gain_q8;
+    }
+    assert(bright_settled >= 0 && bright_settled < 20);
+    assert(bright_reversals == 0);
+    assert(ae.settled == 1U);
+
+    /* 3. Verify 60 Hz anti-banding exact step quantization */
+    qcom_cam_ae_init(&ae, QCOM_CAM_REAR_MAIN, QCOM_CAM_MODE_VIDEO_16_9_30, QCOM_CAM_ANTIBAND_60HZ);
+    uint8_t dark_grid[256];
+    memset(dark_grid, 10, sizeof(dark_grid));
+    for (uint32_t f = 0U; f < 6U; f++) {
+        QcomCamAeDecision dec;
+        (void)qcom_cam_ae_step_unified(&ae, dark_grid, 10U, 10U, 0U, f, &dec);
+        if (dec.shutter_lines >= ae.band_step_60hz) {
+            assert((dec.shutter_lines % ae.band_step_60hz) == 0U);
+        }
+    }
+
+    /* 4. SatPrevSA highlight protection & DarkPrevSA shadow floor */
+    qcom_cam_ae_init(&ae, QCOM_CAM_REAR_MAIN, QCOM_CAM_MODE_VIDEO_16_9_30, QCOM_CAM_ANTIBAND_50HZ);
+    uint8_t mid_grid[256];
+    memset(mid_grid, 55, sizeof(mid_grid));
+    QcomCamAeDecision d_norm, d_sat, d_dark;
+    (void)qcom_cam_ae_step_unified(&ae, mid_grid, 45U, 80U, 0U, 0U, &d_norm);
+    qcom_cam_ae_init(&ae, QCOM_CAM_REAR_MAIN, QCOM_CAM_MODE_VIDEO_16_9_30, QCOM_CAM_ANTIBAND_50HZ);
+    (void)qcom_cam_ae_step_unified(&ae, mid_grid, 45U, 250U, 120U, 0U, &d_sat);
+    qcom_cam_ae_init(&ae, QCOM_CAM_REAR_MAIN, QCOM_CAM_MODE_VIDEO_16_9_30, QCOM_CAM_ANTIBAND_50HZ);
+    (void)qcom_cam_ae_step_unified(&ae, mid_grid, 6U, 250U, 120U, 0U, &d_dark);
+    assert(d_sat.target_luma8 < d_norm.target_luma8);  /* SatPrevSA pulls target down on clipped highlights */
+    assert(d_dark.target_luma8 > d_sat.target_luma8);  /* DarkPrevSA prevents crushing dark shadows */
+
+    /* 5. EV bias (+1.0 EV / -1.0 EV), AE Lock, Manual AE, and Custom AE Metering ROI */
+    qcom_cam_ae_init(&ae, QCOM_CAM_REAR_MAIN, QCOM_CAM_MODE_VIDEO_16_9_30, QCOM_CAM_ANTIBAND_50HZ);
+    QcomCamAeDecision d_ev0, d_evp, d_evm;
+    (void)qcom_cam_ae_step_unified(&ae, mid_grid, 45U, 80U, 0U, 0U, &d_ev0);
+    qcom_cam_ae_set_bias(&ae, 256); /* +1.0 EV */
+    (void)qcom_cam_ae_step_unified(&ae, mid_grid, 45U, 80U, 0U, 1U, &d_evp);
+    qcom_cam_ae_set_bias(&ae, -256); /* -1.0 EV */
+    (void)qcom_cam_ae_step_unified(&ae, mid_grid, 45U, 80U, 0U, 2U, &d_evm);
+    assert(d_evp.target_luma8 > d_ev0.target_luma8 + 20U);
+    assert(d_evm.target_luma8 + 10U < d_ev0.target_luma8);
+
+    /* AE Lock freezes exposure even on 4x brightness spike */
+    qcom_cam_ae_set_bias(&ae, 0);
+    qcom_cam_ae_set_lock(&ae, 1);
+    const uint32_t lock_l = ae.cur_lines, lock_g = ae.cur_gain_q8;
+    uint8_t bright_grid[256];
+    memset(bright_grid, 220, sizeof(bright_grid));
+    QcomCamAeDecision d_lk;
+    assert(qcom_cam_ae_step_unified(&ae, bright_grid, 220U, 220U, 0U, 3U, &d_lk) == 0);
+    assert(d_lk.locked == 1U && d_lk.hw_update == 0U && ae.cur_lines == lock_l && ae.cur_gain_q8 == lock_g);
+
+    /* Manual AE holds exact shutter_ns & again_q8 */
+    qcom_cam_ae_set_lock(&ae, 0);
+    qcom_cam_ae_set_manual(&ae, 10000000ULL, 512U);
+    const uint32_t man_l = ae.cur_lines, man_g = ae.cur_gain_q8;
+    assert(ae.manual_mode == 1U && man_l > 100U && man_g >= 500U && man_g <= 524U);
+    QcomCamAeDecision d_man;
+    assert(qcom_cam_ae_step_unified(&ae, dark_grid, 10U, 10U, 0U, 4U, &d_man) == 0);
+    assert(d_man.manual_mode == 1U && ae.cur_lines == man_l && ae.cur_gain_q8 == man_g);
+
+    /* Custom AE Metering ROI: bright top-left (200) vs dark rest (20) */
+    uint8_t roi_grid[256];
+    for (uint32_t r = 0U; r < 16U; r++) {
+        for (uint32_t c = 0U; c < 16U; c++) {
+            roi_grid[r * 16U + c] = (r < 6U && c < 6U) ? 200U : 20U;
+        }
+    }
+    qcom_cam_ae_init(&ae, QCOM_CAM_REAR_MAIN, QCOM_CAM_MODE_VIDEO_16_9_30, QCOM_CAM_ANTIBAND_50HZ);
+    QcomCamAeDecision d_cw, d_roi;
+    (void)qcom_cam_ae_step_unified(&ae, roi_grid, 20U, 200U, 0U, 0U, &d_cw);
+    QcomCamAeRoi tl_roi = { 0U, 0U, 24576U, 24576U, 1000U };
+    assert(qcom_cam_ae_set_roi(&ae, &tl_roi) == 0);
+    (void)qcom_cam_ae_step_unified(&ae, roi_grid, 20U, 200U, 0U, 1U, &d_roi);
+    assert(d_cw.measured_luma8 < 70U && d_roi.measured_luma8 > 140U);
+
+    /* 6. Pipeline 3A controls & telemetry snapshot */
+    assert(qcom_cam_pipeline_set_ae_bias(pipe, 0U, 128) == 0);
+    assert(qcom_cam_pipeline_set_ae_lock(pipe, 0U, 1) == 0);
+    assert(qcom_cam_pipeline_set_awb_lock(pipe, 0U, 1) == 0);
+    assert(qcom_cam_pipeline_set_isp_quality(pipe, 0U, QCOM_CAM_ISP_QUALITY_HQ_5X5) == 0);
+    assert(qcom_cam_pipeline_set_orientation_compensate(pipe, 0U, 1, 1) == 0);
+    QcomCamera3ATelemetry t3a;
+    assert(qcom_cam_pipeline_get_3a_telemetry(pipe, 0U, &t3a) == 0);
+    assert(t3a.ae_bias_q8 == 128 && t3a.ae_locked == 1U && t3a.awb_locked == 1U);
+    assert(t3a.isp_quality == (uint8_t)QCOM_CAM_ISP_QUALITY_HQ_5X5 && t3a.orientation_comp == 1U);
+    assert(t3a.wb_gains_q12[1] == 4096U && t3a.shutter_ns > 0ULL && t3a.again_q8 >= 256U);
+
+    free(pipe);
+}
+
 int main(void)
 {
     test_descriptors_and_tables();
     test_4cam_concurrency_refcounts_and_safety();
+    test_unified_single_master_ae_and_3a_pipeline();
     printf("PASS cam_fuxi_host\n");
     return 0;
 }

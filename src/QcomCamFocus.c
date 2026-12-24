@@ -1715,10 +1715,59 @@ uint32_t qcom_cam_eeprom_read_pdaf(const QcomCamOps *ops, QcomCamSensorId id, Qc
 }
 
 /* =========================================================================
- * Closed-Loop Pure-Integer Hardware AE + 50Hz/60Hz Anti-Banding Controller
- * Strictly enforces exposure_lines <= frame_length_lines - exposure_margin
- * so live viewfinder & video recording never stall or drop below 30/60 FPS.
+ * Unified Single-Master N+2 Hardware AE + Chromatix Anti-Banding Controller
+ *
+ * Eliminates dual-AE oscillation completely: owns shutter_lines, analog_gain,
+ * sensor_dgain, and frame-synchronized residual isp_dgain via a 4-slot N+2
+ * pipeline delay queue. Strictly enforces exposure_lines <= FLL - margin so
+ * live viewfinder & video recording never stall or drop below 30/60 FPS.
  * ========================================================================= */
+
+static uint32_t ae_log2_q8(uint64_t v)
+{
+    if (v <= 1ULL) return 0U;
+    uint32_t msb = 0U;
+    uint64_t t = v;
+    while (t > 1ULL) {
+        t >>= 1;
+        msb++;
+    }
+    uint32_t frac_q8;
+    if (msb >= 8U) {
+        frac_q8 = (uint32_t)((v >> (msb - 8U)) & 0xFFULL);
+    } else {
+        frac_q8 = (uint32_t)((v << (8U - msb)) & 0xFFULL);
+    }
+    const uint32_t corr = (frac_q8 * (256U - frac_q8)) / 768U;
+    return (msb << 8) + frac_q8 + corr;
+}
+
+static uint32_t ae_lux_idx_to_lux(uint32_t lux_idx)
+{
+    /* Calibrated so lux_idx=60 -> 10,000 lux (outdoor sun), +40 lux_idx = -1 EV */
+    const int32_t diff = (int32_t)lux_idx - 60;
+    const int32_t ev_q8 = -(diff * 256) / 40;
+    const uint32_t mult_q10 = qcom_cam_chromatix_ev_bias_mult_q10(ev_q8);
+    const uint32_t lux = (uint32_t)(((10000ULL * (uint64_t)mult_q10) + 512ULL) >> 10);
+    return (lux > 0U) ? lux : 1U;
+}
+
+static void ae_seed_pending(QcomCamAeState *ae)
+{
+    for (uint32_t i = 0U; i < 4U; i++) {
+        ae->pending[i].frame_seq       = i;
+        ae->pending[i].shutter_lines   = ae->cur_lines;
+        ae->pending[i].shutter_ns      = ae->cur_shutter_ns;
+        ae->pending[i].analog_gain_q8  = ae->cur_gain_q8;
+        ae->pending[i].sensor_dgain_q8 = ae->cur_sensor_dgain_q8;
+        ae->pending[i].isp_dgain_q8    = ae->cur_isp_dgain_q8;
+    }
+    ae->applied_lines           = ae->cur_lines;
+    ae->applied_shutter_ns      = ae->cur_shutter_ns;
+    ae->applied_gain_q8         = ae->cur_gain_q8;
+    ae->applied_sensor_dgain_q8 = ae->cur_sensor_dgain_q8;
+    ae->applied_isp_dgain_q8    = ae->cur_isp_dgain_q8;
+}
 
 void qcom_cam_ae_init(QcomCamAeState *ae, QcomCamSensorId id, QcomCamModeId mode,
                       QcomCamAntibandingMode antiband)
@@ -1727,35 +1776,52 @@ void qcom_cam_ae_init(QcomCamAeState *ae, QcomCamSensorId id, QcomCamModeId mode
     for (size_t i = 0U; i < sizeof(*ae); i++) ((uint8_t *)ae)[i] = 0U;
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
     const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(id, mode);
-    ae->sensor_id     = id;
-    ae->mode_id       = mode;
-    ae->antiband      = antiband;
-    ae->auto_enabled  = 1U;
-    ae->target_luma10 = 256U;
+    ae->sensor_id           = id;
+    ae->mode_id             = mode;
+    ae->antiband            = antiband;
+    ae->metering_mode       = QCOM_CAM_AE_METER_CENTER;
+    ae->auto_enabled        = 1U;
+    ae->target_luma10       = 256U;
+    ae->cur_sensor_dgain_q8 = 256U;
+    ae->cur_isp_dgain_q8    = 256U;
+    ae->lux_idx             = 240U;
+    ae->est_lux             = ae_lux_idx_to_lux(240U);
+    ae->target_luma8        = qcom_cam_chromatix_ae_target_luma8(id, 240U, 0);
     if (!d || !m) {
-        ae->min_lines = 4U;
-        ae->max_lines = 1000U;
-        ae->cur_lines = 500U;
-        ae->cur_gain_q8 = 4U * 256U;
-        ae->max_gain_q8 = 16U * 256U;
+        ae->line_time_ns = 10000U;
+        ae->min_lines    = 4U;
+        ae->max_lines    = 1000U;
+        ae->cur_lines    = 500U;
+        ae->cur_gain_q8  = 4U * 256U;
+        ae->max_gain_q8  = 16U * 256U;
+        ae->cur_shutter_ns = (uint64_t)ae->cur_lines * (uint64_t)ae->line_time_ns;
+        ae_seed_pending(ae);
         return;
     }
+    if (m->pixel_clk_hz > 0ULL && m->line_length_pclk > 0U) {
+        ae->line_time_ns = (uint32_t)(((uint64_t)m->line_length_pclk * 1000000000ULL) / m->pixel_clk_hz);
+    }
+    if (ae->line_time_ns == 0U && m->frame_length_lines > 0U && m->max_fps > 0U) {
+        ae->line_time_ns = (uint32_t)(1000000000ULL / ((uint64_t)m->frame_length_lines * (uint64_t)m->max_fps));
+    }
+    if (ae->line_time_ns == 0U) ae->line_time_ns = 10000U;
+
     ae->min_lines = d->min_exposure_lines ? d->min_exposure_lines : 4U;
     ae->max_lines = (m->frame_length_lines > d->exposure_margin)
                         ? (m->frame_length_lines - d->exposure_margin) : ae->min_lines;
     const uint32_t lps = m->frame_length_lines * m->max_fps;
     ae->band_step_50hz = (lps + 50U) / 100U;
     ae->band_step_60hz = (lps + 60U) / 120U;
-    /* Cap continuous viewfinder analog gain at 16.0x (clean low-noise preview) */
     uint32_t mg = qcom_cam_sensor_max_gain_q8(id);
     if (mg > 16U * 256U) mg = 16U * 256U;
     ae->max_gain_q8 = mg;
-    /* Matches qcom_cam_sensor_start_stream_mode startup state */
     uint32_t start_l = ae->band_step_50hz;
     if (start_l > ae->max_lines) start_l = ae->max_lines;
     if (start_l < ae->min_lines) start_l = ae->min_lines;
-    ae->cur_lines   = start_l;
-    ae->cur_gain_q8 = 4U * 256U;
+    ae->cur_lines      = start_l;
+    ae->cur_gain_q8    = 4U * 256U;
+    ae->cur_shutter_ns = (uint64_t)ae->cur_lines * (uint64_t)ae->line_time_ns;
+    ae_seed_pending(ae);
 }
 
 void qcom_cam_ae_set_antibanding(QcomCamAeState *ae, QcomCamAntibandingMode antiband)
@@ -1769,16 +1835,428 @@ void qcom_cam_ae_set_auto(QcomCamAeState *ae, int auto_enable)
 {
     if (!ae) return;
     ae->auto_enabled = auto_enable ? 1U : 0U;
-    if (auto_enable) ae->settled = 0U;
+    if (auto_enable) {
+        ae->manual_mode = 0U;
+        ae->settled     = 0U;
+    }
+}
+
+void qcom_cam_ae_set_lock(QcomCamAeState *ae, int lock)
+{
+    if (!ae) return;
+    ae->locked = lock ? 1U : 0U;
+}
+
+void qcom_cam_ae_set_bias(QcomCamAeState *ae, int32_t ev_bias_q8)
+{
+    if (!ae) return;
+    if (ev_bias_q8 < -1536) ev_bias_q8 = -1536;
+    if (ev_bias_q8 >  1536) ev_bias_q8 =  1536;
+    ae->ev_bias_q8 = ev_bias_q8;
+    ae->settled    = 0U;
+}
+
+int qcom_cam_ae_set_roi(QcomCamAeState *ae, const QcomCamAeRoi *roi)
+{
+    if (!ae) return -1;
+    if (!roi || roi->w_q16 == 0U || roi->h_q16 == 0U) {
+        ae->roi_active    = 0U;
+        ae->metering_mode = QCOM_CAM_AE_METER_CENTER;
+        ae->settled       = 0U;
+        return 0;
+    }
+    QcomCamAeRoi r = *roi;
+    if (r.w_q16 < 4096U) r.w_q16 = 4096U;
+    if (r.h_q16 < 4096U) r.h_q16 = 4096U;
+    if (r.w_q16 > 65536U) r.w_q16 = 65536U;
+    if (r.h_q16 > 65536U) r.h_q16 = 65536U;
+    if (r.x_q16 > 65536U - r.w_q16) r.x_q16 = 65536U - r.w_q16;
+    if (r.y_q16 > 65536U - r.h_q16) r.y_q16 = 65536U - r.h_q16;
+    if (r.weight == 0U) r.weight = 1000U;
+    ae->roi           = r;
+    ae->roi_active    = 1U;
+    ae->metering_mode = QCOM_CAM_AE_METER_ROI;
+    ae->settled       = 0U;
+    return 0;
+}
+
+void qcom_cam_ae_set_manual(QcomCamAeState *ae, uint64_t shutter_ns, uint32_t again_q8)
+{
+    if (!ae) return;
+    const uint32_t lt = ae->line_time_ns ? ae->line_time_ns : 10000U;
+    uint32_t lines = (shutter_ns > 0ULL) ? (uint32_t)((shutter_ns + (lt >> 1)) / lt) : ae->cur_lines;
+    if (lines < ae->min_lines) lines = ae->min_lines;
+    if (ae->max_lines > 0U && lines > ae->max_lines) lines = ae->max_lines;
+
+    uint32_t g = again_q8 ? again_q8 : 256U;
+    if (g < 256U) g = 256U;
+    if (ae->max_gain_q8 > 0U && g > ae->max_gain_q8) g = ae->max_gain_q8;
+    const uint16_t reg = qcom_cam_sensor_gain_q8_to_reg(ae->sensor_id, g);
+    uint32_t hw_g = qcom_cam_sensor_gain_reg_to_q8(ae->sensor_id, reg);
+    if (hw_g < 256U) hw_g = 256U;
+
+    ae->manual_mode         = 1U;
+    ae->auto_enabled        = 0U;
+    ae->settled             = 1U;
+    ae->cur_lines           = lines;
+    ae->cur_gain_q8         = hw_g;
+    ae->cur_shutter_ns      = (uint64_t)lines * (uint64_t)lt;
+    ae->cur_sensor_dgain_q8 = 256U;
+    ae->cur_isp_dgain_q8    = 256U;
+    ae_seed_pending(ae);
+}
+
+uint32_t qcom_cam_ae_frame_isp_dgain_q8(const QcomCamAeState *ae, uint32_t frame_seq)
+{
+    if (!ae) return 256U;
+    const uint32_t dg = ae->pending[frame_seq & 3U].isp_dgain_q8;
+    return dg ? dg : 256U;
+}
+
+static uint32_t ae_meter_grid16(const QcomCamAeState *ae, const uint8_t grid[256])
+{
+    uint64_t w_sum = 0ULL;
+    uint64_t w_den = 0ULL;
+    for (uint32_t r = 0U; r < 16U; r++) {
+        const uint32_t cy_q16 = r * 4096U + 2048U;
+        for (uint32_t c = 0U; c < 16U; c++) {
+            const uint32_t cx_q16 = c * 4096U + 2048U;
+            uint32_t wt;
+            if (ae->roi_active && ae->metering_mode == QCOM_CAM_AE_METER_ROI) {
+                const int in_roi = (cx_q16 >= ae->roi.x_q16 &&
+                                    cx_q16 <= ae->roi.x_q16 + ae->roi.w_q16 &&
+                                    cy_q16 >= ae->roi.y_q16 &&
+                                    cy_q16 <= ae->roi.y_q16 + ae->roi.h_q16);
+                wt = in_roi ? 1024U : (uint32_t)(qcom_cam_chromatix_ae_center_weight_q8(r, c) >> 3);
+            } else if (ae->metering_mode == QCOM_CAM_AE_METER_SPOT) {
+                wt = (r >= 7U && r <= 8U && c >= 7U && c <= 8U) ? 256U : 0U;
+            } else if (ae->metering_mode == QCOM_CAM_AE_METER_EQUAL) {
+                wt = 256U;
+            } else {
+                wt = qcom_cam_chromatix_ae_center_weight_q8(r, c);
+            }
+            w_sum += (uint64_t)grid[r * 16U + c] * (uint64_t)wt;
+            w_den += (uint64_t)wt;
+        }
+    }
+    return (w_den > 0ULL) ? (uint32_t)((w_sum + (w_den >> 1)) / w_den) : 0U;
+}
+
+int qcom_cam_ae_step_unified(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256],
+                             uint32_t p05_luma8, uint32_t p98_luma8,
+                             uint32_t sat_ratio_q10, uint32_t frame_seq,
+                             QcomCamAeDecision *out_dec)
+{
+    if (!ae || !ae_grid_luma8 || ae->max_lines == 0U) return 0;
+
+    const uint32_t lt = ae->line_time_ns ? ae->line_time_ns : 10000U;
+    ae->frame_seq = frame_seq;
+
+    /* Step 0: Realized exposure on frame N from N+2 pipeline delay ring */
+    const QcomCamAePending *app = &ae->pending[frame_seq & 3U];
+    const uint32_t app_lines = app->shutter_lines ? app->shutter_lines : ae->cur_lines;
+    const uint32_t app_gain  = app->analog_gain_q8 ? app->analog_gain_q8 : ae->cur_gain_q8;
+    const uint32_t app_sdg   = app->sensor_dgain_q8 ? app->sensor_dgain_q8 : 256U;
+    const uint32_t app_idg   = app->isp_dgain_q8 ? app->isp_dgain_q8 : 256U;
+    const uint64_t app_ns    = app->shutter_ns ? app->shutter_ns : ((uint64_t)app_lines * (uint64_t)lt);
+
+    ae->applied_lines           = app_lines;
+    ae->applied_shutter_ns      = app_ns;
+    ae->applied_gain_q8         = app_gain;
+    ae->applied_sensor_dgain_q8 = app_sdg;
+    ae->applied_isp_dgain_q8    = app_idg;
+
+    /* Step 1: 16x16 Center-Weighted / ROI metered linear luma (0..255) */
+    const uint32_t y_raw = ae_meter_grid16(ae, ae_grid_luma8);
+    uint32_t y_w = (uint32_t)(((uint64_t)y_raw * (uint64_t)app_idg + 128ULL) >> 8);
+    if (y_w > 255U) y_w = 255U;
+    ae->measured_luma8 = y_w;
+
+    /* Step 2: Chromatix Lux Index (0..1000) calibrated to FrameSA/LTM20/SFIlluWVV1 scale */
+    const uint64_t exp_us_q8 = ((app_ns / 1000ULL) ? (app_ns / 1000ULL) : 1ULL) * (uint64_t)app_gain;
+    const uint32_t l_exp  = ae_log2_q8(exp_us_q8);
+    const uint32_t l_luma = ae_log2_q8((y_raw >= 1U) ? (uint64_t)y_raw : 1ULL);
+    const int32_t  ldiff  = (int32_t)l_exp - (int32_t)l_luma;
+    int32_t lux_idx = ((ldiff * 40) >> 8) - 430;
+    if (lux_idx < 0)    lux_idx = 0;
+    if (lux_idx > 1000) lux_idx = 1000;
+    ae->lux_idx = (uint32_t)lux_idx;
+    ae->est_lux = ae_lux_idx_to_lux(ae->lux_idx);
+
+    /* Step 3: Lock / Manual / Disabled AE holds hardware & queues current exposure unchanged */
+    if (ae->locked || ae->manual_mode || !ae->auto_enabled) {
+        const uint32_t next_slot = (frame_seq + 2U) & 3U;
+        ae->pending[next_slot].frame_seq       = frame_seq + 2U;
+        ae->pending[next_slot].shutter_lines   = ae->cur_lines;
+        ae->pending[next_slot].shutter_ns      = ae->cur_shutter_ns;
+        ae->pending[next_slot].analog_gain_q8  = ae->cur_gain_q8;
+        ae->pending[next_slot].sensor_dgain_q8 = ae->cur_sensor_dgain_q8;
+        ae->pending[next_slot].isp_dgain_q8    = ae->cur_isp_dgain_q8;
+        if (out_dec) {
+            out_dec->hw_update          = 0U;
+            out_dec->settled            = ae->settled;
+            out_dec->locked             = ae->locked;
+            out_dec->manual_mode        = ae->manual_mode;
+            out_dec->shutter_lines      = ae->cur_lines;
+            out_dec->shutter_ns         = ae->cur_shutter_ns;
+            out_dec->analog_gain_q8     = ae->cur_gain_q8;
+            out_dec->sensor_dgain_q8    = ae->cur_sensor_dgain_q8;
+            out_dec->next_isp_dgain_q8  = ae->cur_isp_dgain_q8;
+            out_dec->frame_isp_dgain_q8 = app_idg;
+            out_dec->lux_idx            = ae->lux_idx;
+            out_dec->est_lux            = ae->est_lux;
+            out_dec->target_luma8       = ae->target_luma8;
+            out_dec->measured_luma8     = y_w;
+        }
+        return 0;
+    }
+
+    /* Step 4: Chromatix FrameSA target + EV bias + SatPrevSA highlight clamp + DarkPrevSA floor */
+    uint32_t p05_eff = (uint32_t)(((uint64_t)p05_luma8 * (uint64_t)app_idg + 128ULL) >> 8);
+    uint32_t p98_eff = (uint32_t)(((uint64_t)p98_luma8 * (uint64_t)app_idg + 128ULL) >> 8);
+    if (p05_eff > 255U) p05_eff = 255U;
+    if (p98_eff > 255U) p98_eff = 255U;
+    const int high_contrast = (p98_eff > p05_eff + 110U) ? 1 : 0;
+    const uint32_t base_tgt = qcom_cam_chromatix_ae_target_luma8(ae->sensor_id, ae->lux_idx, high_contrast);
+    const uint32_t ev_mult  = qcom_cam_chromatix_ev_bias_mult_q10(ae->ev_bias_q8);
+    uint32_t y_tgt = (uint32_t)(((uint64_t)base_tgt * (uint64_t)ev_mult + 512ULL) >> 10);
+    if (y_tgt < 6U)   y_tgt = 6U;
+    if (y_tgt > 220U) y_tgt = 220U;
+
+    const uint32_t sat_upper = qcom_cam_chromatix_ae_sat_upper8(ae->sensor_id, ae->lux_idx, sat_ratio_q10);
+    if (ae->ev_bias_q8 <= 0 && p98_eff > sat_upper && p98_eff > 0U) {
+        uint32_t sat_tgt = (y_tgt * sat_upper) / p98_eff;
+        uint16_t dark_floor_q4 = 104U;
+        uint8_t  dark_ceil = 70U;
+        qcom_cam_chromatix_ae_dark_floor(ae->sensor_id, ae->lux_idx, &dark_floor_q4, &dark_ceil);
+        const uint32_t dark_floor = (uint32_t)dark_floor_q4 >> 4;
+        if (p05_eff > 0U && y_w > 0U && dark_floor > 0U) {
+            const uint32_t proj_dark = (p05_eff * sat_tgt) / y_w;
+            if (proj_dark < dark_floor) {
+                const uint32_t min_sat_tgt = (dark_floor * y_w + p05_eff - 1U) / p05_eff;
+                if (min_sat_tgt > sat_tgt) sat_tgt = min_sat_tgt;
+            }
+        }
+        if (sat_tgt < 6U) sat_tgt = 6U;
+        if (sat_tgt < y_tgt) y_tgt = sat_tgt;
+        (void)dark_ceil;
+    }
+    ae->target_luma8  = y_tgt;
+    ae->target_luma10 = y_tgt * 4U;
+
+    uint16_t rate_up_q8 = 205U, rate_down_q8 = 84U, step_min_q8 = 38U, step_max_q8 = 154U, settle_tol8 = 2U;
+    qcom_cam_chromatix_ae_conv_params(ae->sensor_id, &rate_up_q8, &rate_down_q8,
+                                      &step_min_q8, &step_max_q8, &settle_tol8);
+    (void)step_min_q8;
+
+    /* Step 5: Settle deadband + N+2 in-flight-compensated damped total exposure update */
+    const uint64_t e_applied = ((uint64_t)app_lines * (uint64_t)app_gain * (uint64_t)app_idg + 128ULL) >> 8;
+    const uint64_t e_cmd     = ((uint64_t)ae->cur_lines * (uint64_t)ae->cur_gain_q8 * (uint64_t)ae->cur_isp_dgain_q8 + 128ULL) >> 8;
+    const uint64_t e_app_nz  = e_applied ? e_applied : 1ULL;
+    const uint64_t e_cmd_nz  = e_cmd ? e_cmd : 1ULL;
+    const uint32_t luma_err  = (y_w >= y_tgt) ? (y_w - y_tgt) : (y_tgt - y_w);
+    const uint64_t inflight_diff = (e_cmd_nz >= e_app_nz) ? (e_cmd_nz - e_app_nz) : (e_app_nz - e_cmd_nz);
+
+    const uint32_t next_slot = (frame_seq + 2U) & 3U;
+    if (luma_err <= settle_tol8 && inflight_diff * 50ULL <= e_app_nz) {
+        ae->settled = 1U;
+        ae->pending[next_slot].frame_seq       = frame_seq + 2U;
+        ae->pending[next_slot].shutter_lines   = ae->cur_lines;
+        ae->pending[next_slot].shutter_ns      = ae->cur_shutter_ns;
+        ae->pending[next_slot].analog_gain_q8  = ae->cur_gain_q8;
+        ae->pending[next_slot].sensor_dgain_q8 = ae->cur_sensor_dgain_q8;
+        ae->pending[next_slot].isp_dgain_q8    = ae->cur_isp_dgain_q8;
+        if (out_dec) {
+            out_dec->hw_update          = 0U;
+            out_dec->settled            = 1U;
+            out_dec->locked             = 0U;
+            out_dec->manual_mode        = 0U;
+            out_dec->shutter_lines      = ae->cur_lines;
+            out_dec->shutter_ns         = ae->cur_shutter_ns;
+            out_dec->analog_gain_q8     = ae->cur_gain_q8;
+            out_dec->sensor_dgain_q8    = ae->cur_sensor_dgain_q8;
+            out_dec->next_isp_dgain_q8  = ae->cur_isp_dgain_q8;
+            out_dec->frame_isp_dgain_q8 = app_idg;
+            out_dec->lux_idx            = ae->lux_idx;
+            out_dec->est_lux            = ae->est_lux;
+            out_dec->target_luma8       = y_tgt;
+            out_dec->measured_luma8     = y_w;
+        }
+        return 0;
+    }
+    ae->settled = 0U;
+
+    const uint32_t meas = (y_w >= 2U) ? y_w : 2U;
+    const uint64_t e_desired = (e_app_nz * (uint64_t)y_tgt + (uint64_t)(meas >> 1)) / (uint64_t)meas;
+
+    /* Divide out already in-flight exposure change so N+1 / N+2 frames never double-step */
+    uint64_t r_rem_q10 = (e_desired << 10) / e_cmd_nz;
+    if (r_rem_q10 < 256ULL)  r_rem_q10 = 256ULL;
+    if (r_rem_q10 > 4096ULL) r_rem_q10 = 4096ULL;
+
+    if (r_rem_q10 >= 1004ULL && r_rem_q10 <= 1044ULL) {
+        /* Already commanded target is in-flight; wait cleanly for N+2 frame */
+        ae->pending[next_slot].frame_seq       = frame_seq + 2U;
+        ae->pending[next_slot].shutter_lines   = ae->cur_lines;
+        ae->pending[next_slot].shutter_ns      = ae->cur_shutter_ns;
+        ae->pending[next_slot].analog_gain_q8  = ae->cur_gain_q8;
+        ae->pending[next_slot].sensor_dgain_q8 = ae->cur_sensor_dgain_q8;
+        ae->pending[next_slot].isp_dgain_q8    = ae->cur_isp_dgain_q8;
+        if (out_dec) {
+            out_dec->hw_update          = 0U;
+            out_dec->settled            = 0U;
+            out_dec->locked             = 0U;
+            out_dec->manual_mode        = 0U;
+            out_dec->shutter_lines      = ae->cur_lines;
+            out_dec->shutter_ns         = ae->cur_shutter_ns;
+            out_dec->analog_gain_q8     = ae->cur_gain_q8;
+            out_dec->sensor_dgain_q8    = ae->cur_sensor_dgain_q8;
+            out_dec->next_isp_dgain_q8  = ae->cur_isp_dgain_q8;
+            out_dec->frame_isp_dgain_q8 = app_idg;
+            out_dec->lux_idx            = ae->lux_idx;
+            out_dec->est_lux            = ae->est_lux;
+            out_dec->target_luma8       = y_tgt;
+            out_dec->measured_luma8     = y_w;
+        }
+        return 0;
+    }
+
+    const int32_t delta_q10 = (int32_t)r_rem_q10 - 1024;
+    const uint32_t alpha_q8 = (delta_q10 > 0) ? (uint32_t)rate_up_q8 : (uint32_t)rate_down_q8;
+    int32_t step_delta = (delta_q10 * (int32_t)alpha_q8) >> 8;
+    const int32_t max_up   = (int32_t)((uint32_t)step_max_q8 * 4U); /* 0.60 -> +616 (~1.60x) */
+    const int32_t max_down = (int32_t)((uint32_t)step_max_q8 * 2U); /* 0.60 -> -308 (~0.70x) */
+    if (step_delta >  max_up)   step_delta =  max_up;
+    if (step_delta < -max_down) step_delta = -max_down;
+    int32_t step_q10 = 1024 + step_delta;
+    if (step_q10 < 384)  step_q10 = 384;
+    if (step_q10 > 2048) step_q10 = 2048;
+
+    const uint64_t e_min     = (uint64_t)ae->min_lines * 256ULL;
+    const uint64_t e_max_hw  = (uint64_t)ae->max_lines * (uint64_t)ae->max_gain_q8;
+    const uint64_t e_max_tot = e_max_hw * 4ULL; /* Up to 4x clean ISP residual digital gain */
+    uint64_t e_next = (e_cmd_nz * (uint64_t)step_q10 + 512ULL) >> 10;
+    if (e_next < e_min)     e_next = e_min;
+    if (e_next > e_max_tot) e_next = e_max_tot;
+
+    /* Step 6: Walk official Chromatix DefaultExpTable knees to split shutter vs analog gain */
+    const uint64_t e_hw_tgt = (e_next <= e_max_hw) ? e_next : e_max_hw;
+    const uint32_t n_knees  = qcom_cam_chromatix_ae_exp_knee_count(ae->sensor_id);
+    uint32_t new_lines = ae->min_lines;
+    uint32_t new_gain  = 256U;
+    uint32_t prev_kl = ae->min_lines;
+    uint32_t prev_kg = 256U;
+    int split_done = 0;
+
+    for (uint32_t k = 0U; k < n_knees; k++) {
+        uint32_t kg = 256U, kexp_ns = 10000000U;
+        qcom_cam_chromatix_ae_exp_knee(ae->sensor_id, k, &kg, &kexp_ns);
+        uint32_t kl = (kexp_ns + (lt >> 1)) / lt;
+        if (kl < ae->min_lines) kl = ae->min_lines;
+        if (kl > ae->max_lines) kl = ae->max_lines;
+        if (kg < 256U)          kg = 256U;
+        if (kg > ae->max_gain_q8) kg = ae->max_gain_q8;
+
+        const uint64_t k_prod = (uint64_t)kl * (uint64_t)kg;
+        if (e_hw_tgt <= k_prod) {
+            /* Ramp lines first up to kl at prev_kg, then ramp gain at kl */
+            const uint64_t line_cap_prod = (uint64_t)kl * (uint64_t)prev_kg;
+            if (e_hw_tgt <= line_cap_prod) {
+                new_gain  = prev_kg;
+                new_lines = (uint32_t)((e_hw_tgt + (prev_kg >> 1)) / prev_kg);
+                if (new_lines < prev_kl) new_lines = prev_kl;
+                if (new_lines > kl)      new_lines = kl;
+            } else {
+                new_lines = kl;
+                new_gain  = (uint32_t)((e_hw_tgt + (kl >> 1)) / kl);
+                if (new_gain < prev_kg) new_gain = prev_kg;
+                if (new_gain > kg)      new_gain = kg;
+            }
+            split_done = 1;
+            break;
+        }
+        prev_kl = kl;
+        prev_kg = kg;
+    }
+    if (!split_done) {
+        new_lines = ae->max_lines;
+        new_gain  = ae->max_gain_q8;
+    }
+
+    /* Official 50/60 Hz anti-banding quantization: snap lines >= T_half to N * T_half */
+    uint32_t step = 0U;
+    if (ae->antiband == QCOM_CAM_ANTIBAND_50HZ)      step = ae->band_step_50hz;
+    else if (ae->antiband == QCOM_CAM_ANTIBAND_60HZ) step = ae->band_step_60hz;
+
+    if (step > 0U && new_lines >= step && ae->max_lines >= step) {
+        uint32_t kb = new_lines / step;
+        const uint32_t max_kb = ae->max_lines / step;
+        if (kb < 1U) kb = 1U;
+        if (kb > max_kb) kb = max_kb;
+        new_lines = kb * step;
+        new_gain  = (uint32_t)((e_hw_tgt + (new_lines >> 1)) / new_lines);
+    }
+
+    if (new_lines < ae->min_lines) new_lines = ae->min_lines;
+    if (new_lines > ae->max_lines) new_lines = ae->max_lines;
+    if (new_gain < 256U)           new_gain  = 256U;
+    if (new_gain > ae->max_gain_q8) new_gain = ae->max_gain_q8;
+
+    /* Quantize analog gain to exact sensor register and absorb fractional error into residual ISP dgain */
+    const uint16_t old_reg = qcom_cam_sensor_gain_q8_to_reg(ae->sensor_id, ae->cur_gain_q8);
+    const uint16_t new_reg = qcom_cam_sensor_gain_q8_to_reg(ae->sensor_id, new_gain);
+    uint32_t hw_gain_q8    = qcom_cam_sensor_gain_reg_to_q8(ae->sensor_id, new_reg);
+    if (hw_gain_q8 < 256U) hw_gain_q8 = 256U;
+
+    const uint64_t hw_prod = (uint64_t)new_lines * (uint64_t)hw_gain_q8;
+    uint32_t res_dgain_q8 = (hw_prod > 0ULL)
+                                ? (uint32_t)((e_next * 256ULL + (hw_prod >> 1)) / hw_prod)
+                                : 256U;
+    if (res_dgain_q8 < 230U)  res_dgain_q8 = 230U;
+    if (res_dgain_q8 > 1024U) res_dgain_q8 = 1024U;
+
+    const int hw_changed = (new_lines != ae->cur_lines || new_reg != old_reg) ? 1 : 0;
+    const uint64_t new_shutter_ns = (uint64_t)new_lines * (uint64_t)lt;
+
+    ae->cur_lines           = new_lines;
+    ae->cur_gain_q8         = hw_gain_q8;
+    ae->cur_shutter_ns      = new_shutter_ns;
+    ae->cur_sensor_dgain_q8 = 256U;
+    ae->cur_isp_dgain_q8    = res_dgain_q8;
+
+    /* Record exact N+2 target in pipeline delay queue */
+    ae->pending[next_slot].frame_seq       = frame_seq + 2U;
+    ae->pending[next_slot].shutter_lines   = new_lines;
+    ae->pending[next_slot].shutter_ns      = new_shutter_ns;
+    ae->pending[next_slot].analog_gain_q8  = hw_gain_q8;
+    ae->pending[next_slot].sensor_dgain_q8 = 256U;
+    ae->pending[next_slot].isp_dgain_q8    = res_dgain_q8;
+
+    if (out_dec) {
+        out_dec->hw_update          = (uint8_t)hw_changed;
+        out_dec->settled            = 0U;
+        out_dec->locked             = 0U;
+        out_dec->manual_mode        = 0U;
+        out_dec->shutter_lines      = new_lines;
+        out_dec->shutter_ns         = new_shutter_ns;
+        out_dec->analog_gain_q8     = hw_gain_q8;
+        out_dec->sensor_dgain_q8    = 256U;
+        out_dec->next_isp_dgain_q8  = res_dgain_q8;
+        out_dec->frame_isp_dgain_q8 = app_idg;
+        out_dec->lux_idx            = ae->lux_idx;
+        out_dec->est_lux            = ae->est_lux;
+        out_dec->target_luma8       = y_tgt;
+        out_dec->measured_luma8     = y_w;
+    }
+    return hw_changed;
 }
 
 int qcom_cam_ae_step(QcomCamAeState *ae, uint32_t avg_luma10,
                      uint32_t *out_lines, uint32_t *out_gain_q8)
 {
-    if (!ae || !ae->auto_enabled || ae->max_lines == 0U) return 0;
+    if (!ae || !ae->auto_enabled || ae->locked || ae->manual_mode || ae->max_lines == 0U) return 0;
 
     const uint32_t tgt = ae->target_luma10 ? ae->target_luma10 : 256U;
-    /* +/-12.5% hysteresis deadband prevents I2C churn and luminance hunting */
     const uint32_t lo = (tgt * 7U) / 8U;
     const uint32_t hi = (tgt * 9U) / 8U;
     if (avg_luma10 >= lo && avg_luma10 <= hi) {
@@ -1789,9 +2267,8 @@ int qcom_cam_ae_step(QcomCamAeState *ae, uint32_t avg_luma10,
 
     const uint32_t meas = (avg_luma10 >= 8U) ? avg_luma10 : 8U;
     uint32_t ratio_q8 = (tgt * 256U) / meas;
-    if (ratio_q8 < 64U)   ratio_q8 = 64U;   /* Max 0.25x cut per frame */
-    if (ratio_q8 > 1024U) ratio_q8 = 1024U; /* Max 4.00x boost per frame */
-    /* 50% damped step converges smoothly in 3-5 frames without overshoot */
+    if (ratio_q8 < 64U)   ratio_q8 = 64U;
+    if (ratio_q8 > 1024U) ratio_q8 = 1024U;
     const uint32_t damped_q8 = (256U + ratio_q8) >> 1;
 
     const uint64_t cur_prod = (uint64_t)ae->cur_lines * (uint64_t)ae->cur_gain_q8;
@@ -1805,7 +2282,6 @@ int qcom_cam_ae_step(QcomCamAeState *ae, uint32_t avg_luma10,
     if (ae->antiband == QCOM_CAM_ANTIBAND_50HZ)      step = ae->band_step_50hz;
     else if (ae->antiband == QCOM_CAM_ANTIBAND_60HZ) step = ae->band_step_60hz;
 
-    /* Prefer exposure lines at 1.0x gain first (lowest sensor noise), then ramp analog gain */
     uint32_t new_lines = (uint32_t)((new_prod + 128ULL) >> 8);
     uint32_t new_gain  = 256U;
 
@@ -1833,8 +2309,11 @@ int qcom_cam_ae_step(QcomCamAeState *ae, uint32_t avg_luma10,
         return 0;
     }
 
-    ae->cur_lines   = new_lines;
-    ae->cur_gain_q8 = new_gain;
+    const uint32_t lt = ae->line_time_ns ? ae->line_time_ns : 10000U;
+    ae->cur_lines      = new_lines;
+    ae->cur_gain_q8    = new_gain;
+    ae->cur_shutter_ns = (uint64_t)new_lines * (uint64_t)lt;
+    ae_seed_pending(ae);
     if (out_lines)   *out_lines   = new_lines;
     if (out_gain_q8) *out_gain_q8 = new_gain;
     return 1;

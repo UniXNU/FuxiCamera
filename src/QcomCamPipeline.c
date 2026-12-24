@@ -69,10 +69,19 @@ static void sync_stream_isp_calibration(QcomCamPipeline *p, uint32_t idx)
     QcomCamStreamState *s = &p->streams[idx];
     const QcomCamSensorId sid = s->sensor_id;
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(sid);
+    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(sid, s->mode_id);
     if (!d) return;
 
-    s->isp_cfg.sensor_id = sid;
-    s->isp_cfg.bayer_fmt = d->bayer_fmt;
+    s->isp_cfg.sensor_id      = sid;
+    s->isp_cfg.bayer_fmt      = d->bayer_fmt;
+    s->isp_cfg.ae_auto        = 0U; /* Single-master AE strictly owns exposure & residual dgain */
+    s->isp_cfg.awb_state      = &s->awb;
+    if (m) {
+        s->isp_cfg.remosaic_type  = m->remosaic_type;
+        s->isp_cfg.mount_roll_deg = m->mount_roll_deg;
+        s->isp_cfg.front_mirror   = m->front_mirror;
+        s->isp_cfg.target_fps     = (uint16_t)m->max_fps;
+    }
     const QcomCamEepromCal *cal = &p->eeprom[sid];
     if (cal->awb_valid) {
         s->isp_cfg.eeprom_rg_q10 = cal->awb_rg_q10;
@@ -85,6 +94,18 @@ static void sync_stream_isp_calibration(QcomCamPipeline *p, uint32_t idx)
         s->isp_cfg.golden_bg_q10 = 0U;
     }
     s->isp_cfg.lsc = p->lsc[sid].valid ? &p->lsc[sid] : NULL;
+}
+
+void qcom_cam_pipeline_sync_frame_isp_cfg(QcomCamPipeline *p, uint32_t idx, uint32_t frame_seq)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return;
+    QcomCamStreamState *s = &p->streams[idx];
+    const QcomCamAePending *app = &s->ae.pending[frame_seq & 3U];
+    s->isp_cfg.ae_auto         = 0U;
+    s->isp_cfg.digital_gain_q8 = app->isp_dgain_q8 ? app->isp_dgain_q8 : 256U;
+    s->isp_cfg.analog_gain_q8  = app->analog_gain_q8 ? app->analog_gain_q8 : s->ae.cur_gain_q8;
+    s->isp_cfg.lux_idx         = s->ae.lux_idx;
+    s->isp_cfg.awb_state       = &s->awb;
 }
 
 static const uint8_t *stream_peek_raw_va(const QcomCamStreamState *s)
@@ -115,8 +136,11 @@ void qcom_cam_pipeline_init(QcomCamPipeline *p, const QcomCamOps *ops)
         p->streams[i].sensor_id = sid;
         p->streams[i].mode_id   = QCOM_CAM_MODE_VIDEO_16_9_30;
         qcom_cam_isp_default_config(&p->streams[i].isp_cfg, sid);
+        qcom_cam_awb_init(&p->streams[i].awb, sid);
+        p->streams[i].isp_cfg.awb_state = &p->streams[i].awb;
         qcom_cam_af_init(&p->streams[i].af, sid, &p->eeprom[sid]);
         qcom_cam_ae_init(&p->streams[i].ae, sid, p->streams[i].mode_id, QCOM_CAM_ANTIBAND_50HZ);
+        sync_stream_isp_calibration(p, i);
     }
 }
 
@@ -135,6 +159,7 @@ int qcom_cam_pipeline_select_rear(QcomCamPipeline *p, QcomCamSensorId sensor_id)
     if (!qcom_cam_sensor_mode_desc(sensor_id, p->streams[0].mode_id)) {
         p->streams[0].mode_id = QCOM_CAM_MODE_VIDEO_16_9_30;
     }
+    qcom_cam_awb_init(&p->streams[0].awb, sensor_id);
     sync_stream_isp_calibration(p, 0U);
     qcom_cam_af_init(&p->streams[0].af, sensor_id, &p->eeprom[sensor_id]);
     qcom_cam_ae_init(&p->streams[0].ae, sensor_id, p->streams[0].mode_id, p->streams[0].ae.antiband);
@@ -150,6 +175,7 @@ int qcom_cam_pipeline_set_mode(QcomCamPipeline *p, uint32_t idx, QcomCamModeId m
     if (!qcom_cam_sensor_mode_desc(p->streams[idx].sensor_id, mode)) return -2;
     p->streams[idx].mode_id = mode;
     qcom_cam_ae_init(&p->streams[idx].ae, p->streams[idx].sensor_id, mode, p->streams[idx].ae.antiband);
+    sync_stream_isp_calibration(p, idx);
     return 0;
 }
 
@@ -502,11 +528,27 @@ int qcom_cam_pipeline_start_mode(QcomCamPipeline *p, uint32_t idx, QcomCamModeId
         }
     }
 
-    /* Reset hardware AE state to match startup exposure/gain while preserving user antiband/auto */
-    const uint8_t ae_auto = s->ae.auto_enabled;
+    /* Reset unified AE & AWB state while preserving user antibanding/auto/lock/bias settings */
+    const uint8_t  ae_auto   = s->ae.auto_enabled;
+    const uint8_t  ae_locked = s->ae.locked;
+    const int32_t  ae_bias   = s->ae.ev_bias_q8;
+    const uint8_t  awb_lock  = s->awb.locked;
+    const uint8_t  awb_man   = s->awb.manual_gains;
+    const uint32_t awb_mr    = s->awb.manual_r_q12;
+    const uint32_t awb_mg    = s->awb.manual_g_q12;
+    const uint32_t awb_mb    = s->awb.manual_b_q12;
     qcom_cam_ae_init(&s->ae, s->sensor_id, s->mode_id, s->ae.antiband);
     s->ae.auto_enabled = ae_auto;
+    s->ae.locked       = ae_locked;
+    s->ae.ev_bias_q8   = ae_bias;
+    qcom_cam_awb_init(&s->awb, s->sensor_id);
+    s->awb.locked       = awb_lock;
+    s->awb.manual_gains = awb_man;
+    if (awb_man) {
+        qcom_cam_awb_set_manual_gains(&s->awb, awb_mr, awb_mg, awb_mb);
+    }
     sync_stream_isp_calibration(p, idx);
+    qcom_cam_pipeline_sync_frame_isp_cfg(p, idx, 0U);
     return 0;
 }
 
@@ -849,7 +891,82 @@ int qcom_cam_pipeline_set_ae_auto(QcomCamPipeline *p, uint32_t idx, int auto_ena
     if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
     QcomCamStreamState *s = &p->streams[idx];
     qcom_cam_ae_set_auto(&s->ae, auto_enable);
-    s->isp_cfg.ae_auto = auto_enable ? 1U : 0U;
+    /* Single-master AE: NEVER enable competing software isp_cfg.ae_auto loop! */
+    s->isp_cfg.ae_auto = 0U;
+    return 0;
+}
+
+int qcom_cam_pipeline_set_ae_lock(QcomCamPipeline *p, uint32_t idx, int lock)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    qcom_cam_ae_set_lock(&p->streams[idx].ae, lock);
+    return 0;
+}
+
+int qcom_cam_pipeline_set_ae_bias(QcomCamPipeline *p, uint32_t idx, int32_t bias_ev_q8)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    qcom_cam_ae_set_bias(&p->streams[idx].ae, bias_ev_q8);
+    return 0;
+}
+
+int qcom_cam_pipeline_set_ae_roi(QcomCamPipeline *p, uint32_t idx, const QcomCamAeRoi *roi)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    return qcom_cam_ae_set_roi(&p->streams[idx].ae, roi);
+}
+
+int qcom_cam_pipeline_set_manual_ae(QcomCamPipeline *p, uint32_t idx,
+                                    uint64_t shutter_ns, uint32_t again_q8)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    QcomCamStreamState *s = &p->streams[idx];
+    qcom_cam_ae_set_manual(&s->ae, shutter_ns, again_q8);
+    s->isp_cfg.ae_auto         = 0U;
+    s->isp_cfg.digital_gain_q8 = s->ae.cur_isp_dgain_q8;
+    s->isp_cfg.analog_gain_q8  = s->ae.cur_gain_q8;
+    if (__atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) {
+        (void)qcom_cam_sensor_set_exposure(&p->ops, s->sensor_id, s->ae.cur_lines);
+        (void)qcom_cam_sensor_set_gain(&p->ops, s->sensor_id,
+                                       qcom_cam_sensor_gain_q8_to_reg(s->sensor_id, s->ae.cur_gain_q8));
+    }
+    return 0;
+}
+
+int qcom_cam_pipeline_set_awb_lock(QcomCamPipeline *p, uint32_t idx, int lock)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    qcom_cam_awb_set_lock(&p->streams[idx].awb, lock);
+    return 0;
+}
+
+int qcom_cam_pipeline_set_manual_awb(QcomCamPipeline *p, uint32_t idx,
+                                     uint32_t r_gain_q12, uint32_t g_gain_q12, uint32_t b_gain_q12)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    QcomCamStreamState *s = &p->streams[idx];
+    qcom_cam_awb_set_manual_gains(&s->awb, r_gain_q12, g_gain_q12, b_gain_q12);
+    s->isp_cfg.wb_auto = 0U;
+    return 0;
+}
+
+int qcom_cam_pipeline_set_isp_quality(QcomCamPipeline *p, uint32_t idx, QcomCamIspQuality quality)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    p->streams[idx].isp_cfg.quality = quality;
+    return 0;
+}
+
+int qcom_cam_pipeline_set_orientation_compensate(QcomCamPipeline *p, uint32_t idx,
+                                                 int enable, int allow_front_mirror)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    QcomCamStreamState *s = &p->streams[idx];
+    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
+    s->isp_cfg.orientation_compensate = enable ? 1U : 0U;
+    s->isp_cfg.front_mirror           = (allow_front_mirror && s->sensor_id == QCOM_CAM_FRONT) ? 1U : 0U;
+    s->isp_cfg.transform              = enable ? qcom_cam_isp_mode_transform(m, allow_front_mirror)
+                                               : QCOM_CAM_ISP_XFORM_NONE;
     return 0;
 }
 
@@ -864,7 +981,10 @@ int qcom_cam_pipeline_step_ae(QcomCamPipeline *p, uint32_t idx, uint32_t avg_lum
 {
     if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
     QcomCamStreamState *s = &p->streams[idx];
-    if (!s->ae.auto_enabled || !__atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) return 0;
+    if (!s->ae.auto_enabled || s->ae.locked || s->ae.manual_mode ||
+        !__atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) {
+        return 0;
+    }
 
     uint32_t lines = s->ae.cur_lines;
     uint32_t gain_q8 = s->ae.cur_gain_q8;
@@ -874,6 +994,66 @@ int qcom_cam_pipeline_step_ae(QcomCamPipeline *p, uint32_t idx, uint32_t avg_lum
     (void)qcom_cam_sensor_set_gain(&p->ops, s->sensor_id,
                                    qcom_cam_sensor_gain_q8_to_reg(s->sensor_id, gain_q8));
     return 1;
+}
+
+int qcom_cam_pipeline_step_ae_unified(QcomCamPipeline *p, uint32_t idx,
+                                      const QcomCamCompactStats *stats, uint32_t frame_seq)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || !stats || !stats->valid) return -1;
+    QcomCamStreamState *s = &p->streams[idx];
+    if (!__atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) return 0;
+
+    QcomCamAeDecision dec;
+    const int hw_changed = qcom_cam_ae_step_unified(&s->ae, stats->ae_luma8,
+                                                    stats->p05_luma8, stats->p98_luma8,
+                                                    stats->sat_ratio_q10, frame_seq, &dec);
+    /* Synchronize next frame's ISP config with realized gain & lux_idx */
+    qcom_cam_pipeline_sync_frame_isp_cfg(p, idx, frame_seq + 1U);
+    if (hw_changed) {
+        (void)qcom_cam_sensor_set_exposure(&p->ops, s->sensor_id, dec.shutter_lines);
+        (void)qcom_cam_sensor_set_gain(&p->ops, s->sensor_id,
+                                       qcom_cam_sensor_gain_q8_to_reg(s->sensor_id, dec.analog_gain_q8));
+    }
+    return hw_changed;
+}
+
+int qcom_cam_pipeline_get_3a_telemetry(const QcomCamPipeline *p, uint32_t idx,
+                                       QcomCamera3ATelemetry *out)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || !out) return -1;
+    for (size_t i = 0U; i < sizeof(*out); i++) ((uint8_t *)out)[i] = 0U;
+    const QcomCamStreamState *s = &p->streams[idx];
+
+    out->shutter_ns       = s->ae.applied_shutter_ns ? s->ae.applied_shutter_ns : s->ae.cur_shutter_ns;
+    out->shutter_lines    = s->ae.applied_lines ? s->ae.applied_lines : s->ae.cur_lines;
+    out->again_q8         = s->ae.applied_gain_q8 ? s->ae.applied_gain_q8 : s->ae.cur_gain_q8;
+    out->sensor_dgain_q8  = s->ae.applied_sensor_dgain_q8 ? s->ae.applied_sensor_dgain_q8 : 256U;
+    out->isp_dgain_q8     = s->ae.applied_isp_dgain_q8 ? s->ae.applied_isp_dgain_q8 : 256U;
+    out->lux              = s->ae.est_lux;
+    out->lux_idx          = s->ae.lux_idx;
+    out->ae_bias_q8       = s->ae.ev_bias_q8;
+    out->ae_locked        = s->ae.locked;
+    out->ae_settled       = s->ae.settled;
+    out->ae_manual        = s->ae.manual_mode;
+    out->antibanding_mode = (uint8_t)s->ae.antiband;
+    out->avg_luma10       = s->last_metrics.avg_luma10;
+    out->target_luma8     = s->ae.target_luma8;
+
+    out->cct_kelvin       = s->awb.cct_k ? s->awb.cct_k : s->last_metrics.est_cct_k;
+    out->wb_gains_q12[0]  = s->awb.gain_r_q12 ? s->awb.gain_r_q12 : 4096U;
+    out->wb_gains_q12[1]  = s->awb.gain_g_q12 ? s->awb.gain_g_q12 : 4096U;
+    out->wb_gains_q12[2]  = s->awb.gain_b_q12 ? s->awb.gain_b_q12 : 4096U;
+    const uint32_t gg     = out->wb_gains_q12[1] ? out->wb_gains_q12[1] : 4096U;
+    out->rg_gain_q14      = (uint32_t)(((uint64_t)out->wb_gains_q12[0] << 14) / gg);
+    out->bg_gain_q14      = (uint32_t)(((uint64_t)out->wb_gains_q12[2] << 14) / gg);
+    for (uint32_t k = 0U; k < 9U; k++) {
+        out->ccm_q12[k] = s->awb.ccm_q12[k];
+    }
+    out->awb_locked       = s->awb.locked;
+    out->awb_manual       = (s->awb.manual_gains || !s->isp_cfg.wb_auto) ? 1U : 0U;
+    out->isp_quality      = (uint8_t)s->isp_cfg.quality;
+    out->orientation_comp = s->isp_cfg.orientation_compensate;
+    return 0;
 }
 
 int qcom_cam_pipeline_set_ois_mode(QcomCamPipeline *p, uint32_t idx, QcomCamOisMode mode)
@@ -947,11 +1127,15 @@ int qcom_cam_pipeline_copy_nv12_strided_metrics(QcomCamPipeline *p, uint32_t idx
         !raw || raw_bytes < m->raw_bytes) {
         return -3;
     }
-    QcomCamIspMetrics met;
-    const int rc = qcom_cam_isp_process_raw10_to_nv12_strided(
-        raw, m->raw_width, m->raw_height, m->raw_stride,
-        &s->isp_cfg, y_dst, y_stride, uv_dst, uv_stride, dst_w, dst_h, &met);
+    qcom_cam_pipeline_sync_frame_isp_cfg(p, idx, s->hw_frames);
+    QcomCamIspJob job;
+    const int rc = qcom_cam_isp_job_prepare(&job, raw, m->raw_width, m->raw_height, m->raw_stride,
+                                            &s->isp_cfg, QCOM_CAM_ISP_FMT_NV12_STRIDED,
+                                            y_dst, y_stride, uv_dst, uv_stride, dst_w, dst_h,
+                                            1U, NULL, NULL, &s->last_stats);
     if (rc == 0) {
+        QcomCamIspMetrics met;
+        qcom_cam_isp_job_execute(&job, NULL, NULL, &met);
         s->last_metrics = met;
         if (out_metrics) *out_metrics = met;
     }
@@ -973,11 +1157,15 @@ int qcom_cam_pipeline_copy_bgra_strided_metrics(QcomCamPipeline *p, uint32_t idx
         !raw || raw_bytes < m->raw_bytes) {
         return -3;
     }
-    QcomCamIspMetrics met;
-    const int rc = qcom_cam_isp_process_raw10_to_bgra_strided(
-        raw, m->raw_width, m->raw_height, m->raw_stride,
-        &s->isp_cfg, bgra_dst, bgra_stride, dst_w, dst_h, &met);
+    qcom_cam_pipeline_sync_frame_isp_cfg(p, idx, s->hw_frames);
+    QcomCamIspJob job;
+    const int rc = qcom_cam_isp_job_prepare(&job, raw, m->raw_width, m->raw_height, m->raw_stride,
+                                            &s->isp_cfg, QCOM_CAM_ISP_FMT_BGRA_STRIDED,
+                                            bgra_dst, bgra_stride, NULL, 0U, dst_w, dst_h,
+                                            1U, NULL, NULL, &s->last_stats);
     if (rc == 0) {
+        QcomCamIspMetrics met;
+        qcom_cam_isp_job_execute(&job, NULL, NULL, &met);
         s->last_metrics = met;
         if (out_metrics) *out_metrics = met;
     }
@@ -1033,10 +1221,15 @@ int qcom_cam_pipeline_copy_yuy2_metrics(QcomCamPipeline *p, uint32_t idx,
         !raw || raw_bytes < m->raw_bytes) {
         return -3;
     }
-    QcomCamIspMetrics met;
-    const int rc = qcom_cam_isp_process_raw10_to_yuy2(raw, m->raw_width, m->raw_height, m->raw_stride,
-                                                      &s->isp_cfg, yuy2_dst, dst_w, dst_h, &met);
+    qcom_cam_pipeline_sync_frame_isp_cfg(p, idx, s->hw_frames);
+    QcomCamIspJob job;
+    const int rc = qcom_cam_isp_job_prepare(&job, raw, m->raw_width, m->raw_height, m->raw_stride,
+                                            &s->isp_cfg, QCOM_CAM_ISP_FMT_YUY2,
+                                            yuy2_dst, dst_w * 2U, NULL, 0U, dst_w, dst_h,
+                                            1U, NULL, NULL, &s->last_stats);
     if (rc == 0) {
+        QcomCamIspMetrics met;
+        qcom_cam_isp_job_execute(&job, NULL, NULL, &met);
         s->last_metrics = met;
         if (out_metrics) *out_metrics = met;
     }

@@ -13,6 +13,7 @@
 #include "QcomCamSensor.h"
 #include "QcomCamFocus.h"
 #include "QcomCamIsp.h"
+#include "QcomCamIspWorkers.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -72,11 +73,40 @@ typedef struct QcomCamStreamState {
     uint32_t          probed;
     uint32_t          chip_id;
     uint32_t          probe_err;
-    QcomCamAfState    af;
-    QcomCamAeState    ae;
-    QcomCamIspConfig  isp_cfg;
-    QcomCamIspMetrics last_metrics;
+    QcomCamAfState      af;
+    QcomCamAeState      ae;
+    QcomCamAwbState     awb;
+    QcomCamIspConfig    isp_cfg;
+    QcomCamIspMetrics   last_metrics;
+    QcomCamCompactStats last_stats;
 } QcomCamStreamState;
+
+/* Complete 3A telemetry snapshot (ready for V57AP 79-slot META) */
+typedef struct QcomCamera3ATelemetry {
+    uint64_t shutter_ns;        /* Realized exposure integration time in nanoseconds */
+    uint32_t shutter_lines;     /* Realized exposure lines */
+    uint32_t again_q8;          /* Realized sensor analog gain (Q8: 256 = 1.0x) */
+    uint32_t sensor_dgain_q8;   /* Realized sensor digital gain (Q8: 256 = 1.0x) */
+    uint32_t isp_dgain_q8;      /* Synchronized frame-aligned ISP residual digital gain (Q8) */
+    uint32_t lux;               /* Estimated physical scene illuminance in Lux */
+    uint32_t lux_idx;           /* Chromatix Lux Index (0..1000) */
+    int32_t  ae_bias_q8;        /* Active EV exposure bias in Q7.8 (-1536..+1536) */
+    uint8_t  ae_locked;         /* 1 if AE lock active */
+    uint8_t  ae_settled;        /* 1 if unified AE settled within deadband */
+    uint8_t  ae_manual;         /* 1 if manual AE active */
+    uint8_t  antibanding_mode;  /* QcomCamAntibandingMode (0=off, 1=50Hz, 2=60Hz) */
+    uint32_t avg_luma10;        /* Linear 10-bit green mean (0..1023) */
+    uint32_t target_luma8;      /* Chromatix FrameSA/SatPrevSA target luma (0..255) */
+    uint32_t cct_kelvin;        /* Smoothed multi-zone Chromatix CCT in Kelvin */
+    uint32_t wb_gains_q12[3];   /* Applied [R, G, B] WB gains in Q12 (4096 = 1.0x) */
+    uint32_t rg_gain_q14;       /* Applied R/G gain in Q14 (16384 = 1.0x) */
+    uint32_t bg_gain_q14;       /* Applied B/G gain in Q14 (16384 = 1.0x) */
+    int16_t  ccm_q12[9];        /* Applied 5-CCT 3x3 CCM in Q12 (row-sum == 4096) */
+    uint8_t  awb_locked;        /* 1 if AWB lock active */
+    uint8_t  awb_manual;        /* 1 if manual AWB active */
+    uint8_t  isp_quality;       /* Active QcomCamIspQuality */
+    uint8_t  orientation_comp;  /* 1 if orientation rotation/mirror enabled */
+} QcomCamera3ATelemetry;
 
 typedef struct QcomCamPipeline {
     QcomCamOps          ops;
@@ -150,8 +180,24 @@ int  qcom_cam_pipeline_update_face_roi(QcomCamPipeline *p, uint32_t idx,
 int  qcom_cam_pipeline_trigger_af(QcomCamPipeline *p, uint32_t idx);
 int  qcom_cam_pipeline_step_af(QcomCamPipeline *p, uint32_t idx);
 int  qcom_cam_pipeline_set_ae_auto(QcomCamPipeline *p, uint32_t idx, int auto_enable);
+int  qcom_cam_pipeline_set_ae_lock(QcomCamPipeline *p, uint32_t idx, int lock);
+int  qcom_cam_pipeline_set_ae_bias(QcomCamPipeline *p, uint32_t idx, int32_t bias_ev_q8);
+int  qcom_cam_pipeline_set_ae_roi(QcomCamPipeline *p, uint32_t idx, const QcomCamAeRoi *roi);
+int  qcom_cam_pipeline_set_manual_ae(QcomCamPipeline *p, uint32_t idx,
+                                     uint64_t shutter_ns, uint32_t again_q8);
+int  qcom_cam_pipeline_set_awb_lock(QcomCamPipeline *p, uint32_t idx, int lock);
+int  qcom_cam_pipeline_set_manual_awb(QcomCamPipeline *p, uint32_t idx,
+                                      uint32_t r_gain_q12, uint32_t g_gain_q12, uint32_t b_gain_q12);
+int  qcom_cam_pipeline_set_isp_quality(QcomCamPipeline *p, uint32_t idx, QcomCamIspQuality quality);
+int  qcom_cam_pipeline_set_orientation_compensate(QcomCamPipeline *p, uint32_t idx,
+                                                  int enable, int allow_front_mirror);
 int  qcom_cam_pipeline_set_antibanding(QcomCamPipeline *p, uint32_t idx, QcomCamAntibandingMode mode);
 int  qcom_cam_pipeline_step_ae(QcomCamPipeline *p, uint32_t idx, uint32_t avg_luma10);
+int  qcom_cam_pipeline_step_ae_unified(QcomCamPipeline *p, uint32_t idx,
+                                       const QcomCamCompactStats *stats, uint32_t frame_seq);
+int  qcom_cam_pipeline_get_3a_telemetry(const QcomCamPipeline *p, uint32_t idx,
+                                        QcomCamera3ATelemetry *out);
+void qcom_cam_pipeline_sync_frame_isp_cfg(QcomCamPipeline *p, uint32_t idx, uint32_t frame_seq);
 int  qcom_cam_pipeline_set_ois_mode(QcomCamPipeline *p, uint32_t idx, QcomCamOisMode mode);
 int  qcom_cam_pipeline_set_ois_gyro_role(QcomCamPipeline *p, uint32_t idx, int is_master);
 int  qcom_cam_pipeline_read_ois_hall(QcomCamPipeline *p, uint32_t idx, uint64_t qtime_ns,
