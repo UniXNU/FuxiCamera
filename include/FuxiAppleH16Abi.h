@@ -99,9 +99,37 @@ extern "C" {
 #define FUXI_H16_ZOOM_TELE_SWITCH_Q8     768U /* 3.0x -> switch ch0 backing to physical S5K3K1 stream 3 */
 #define FUXI_H16_ZOOM_TELE_OPTICAL_Q8    819U /* ~3.2x optical tele */
 
-/* Exact IEEE-754 float32 bit patterns for SensorConfig.ISOBase (+0x6c), ZERO float instructions. */
-#define FUXI_H16_ISO_BASE_50_F32_BITS    0x42480000U /* 50.0f */
-#define FUXI_H16_ISO_BASE_100_F32_BITS   0x42C80000U /* 100.0f */
+/* SensorConfig (+0x6c) ISOBase: plain unsigned integer (H16ISP converts via ucvtf s0, s0). */
+#define FUXI_H16_ISO_BASE_DEFAULT        50U
+#define FUXI_H16_ISO_BASE_TELE           100U
+
+/* SensorConfig (+0x08/+0x0a) log2 binning enum (0=1x unbinned, 1=2x binned, 2=4x binned). */
+#define FUXI_H16_BIN_1X                  0U
+#define FUXI_H16_BIN_2X                  1U
+#define FUXI_H16_BIN_4X                  2U
+
+/* SensorConfig (+0x48) VideoRawBitDepth enum (0=8-bit, 1=10-bit, 2=12-bit, 3=14-bit, 15=16-bit). */
+#define FUXI_H16_RAW_BIT_DEPTH_8         0U
+#define FUXI_H16_RAW_BIT_DEPTH_10        1U
+
+/* Exact IEEE-754 float32 bit patterns for SEL 14 (+0x8c..+0x9b) / 0x010d (+0x168..+0x177) optics. */
+#define FUXI_H16_F32_1_0                 0x3F800000U /* 1.0f   (PixelSize um) */
+#define FUXI_H16_F32_1_8                 0x3FE66666U /* 1.8f   (ch0 Wide f/1.8) */
+#define FUXI_H16_F32_2_0                 0x40000000U /* 2.0f   (ch2 Front / ch1 Tele f/2.0) */
+#define FUXI_H16_F32_2_2                 0x400CCCCDU /* 2.2f   (ch4 SuperWide f/2.2) */
+#define FUXI_H16_F32_2_22                0x400E147BU /* 2.22f  (ch4 SuperWide focal length mm) */
+#define FUXI_H16_F32_2_69                0x402C28F6U /* 2.69f  (ch2 Front focal length mm) */
+#define FUXI_H16_F32_6_765               0x40D87AE1U /* 6.765f (ch0 Wide focal length mm) */
+#define FUXI_H16_F32_7_1                 0x40E33333U /* 7.1f   (ch1 Tele focal length mm) */
+
+/* Exact IEEE-754 float32/float64 bit patterns for CISP 0x7005 & 0x7002 (ZERO float instructions). */
+#define FUXI_H16_F64_ONE                 0x3FF0000000000000ULL /* 1.0 */
+#define FUXI_H16_GDC_VERSION_TAG         0x0000C306U           /* 0x7002 +0x10 format tag */
+#define FUXI_H16_GDC_VALID_RAD_REAR_F64  0x40A44A0000000000ULL /* 2597.0 (4224x3024 half-diag) */
+#define FUXI_H16_GDC_VALID_RAD_FRONT_F64 0x40AB0C0000000000ULL /* 3462.0 (4896x4896 half-diag) */
+#define FUXI_H16_GDC_CX_REAR_F32         0x45040000U           /* 2112.0f */
+#define FUXI_H16_GDC_CY_REAR_F32         0x44BD0000U           /* 1512.0f */
+#define FUXI_H16_GDC_CXY_FRONT_F32       0x45190000U           /* 2448.0f */
 
 /* Exact SEL 95 (GetChannelCalibrationNVM) and SEL 102 (GetChannelLSCPolyCoeffs) constants */
 #define FUXI_H16_CAL_NVM_BYTES           8476U       /* 0x211c */
@@ -224,6 +252,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_COLOR_CAL_BIAS_HI         = 0x0805U,
     FUXI_CISP_CMD_COLOR_CAL_BIAS_LO         = 0x0808U,
     FUXI_CISP_CMD_ZOOM_FACTOR_SET           = 0x0810U,
+    FUXI_CISP_CMD_CH_SCALE_0814             = 0x0814U,
 
     /* Output Config & Still Pools (0x0Bxx) */
     FUXI_CISP_CMD_OUTPUT_CONFIG_SET         = 0x0B01U,
@@ -231,13 +260,17 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_STILL_META_POOL_ACTIVATE  = 0x0B0AU,
     FUXI_CISP_CMD_STILL_POOL_ACTIVATE       = 0x0B0BU,
 
-    /* Face / Scalar / Still Trigger / MultiCam (0x0Dxx / 0x20xx / 0x30xx / 0x34xx) */
+    /* Face / Scalar / Still Trigger / MultiCam / Geometry (0x0Dxx / 0x20xx / 0x30xx / 0x34xx / 0x70xx) */
+    FUXI_CISP_CMD_CH_BUFFER_LIMIT_0D02      = 0x0D02U,
     FUXI_CISP_CMD_CH_FACE_EXTRINSICS        = 0x0D0EU,
+    FUXI_CISP_CMD_AMBIENT_VIEWING_LEVEL_GET = 0x200BU,
     FUXI_CISP_CMD_SCALAR_200D               = 0x200DU,
     FUXI_CISP_CMD_STILL_FLASH_TRIGGER       = 0x3003U,
     FUXI_CISP_CMD_IPC_ENDPOINT_SET2         = 0x300CU,
     FUXI_CISP_CMD_MULTICAM_SESSION_CREATE   = 0x3400U,
     FUXI_CISP_CMD_MULTICAM_SESSION_DESTROY  = 0x3401U, /* Exact V57AP SEL 69 opcode! */
+    FUXI_CISP_CMD_GDC_CALIBRATION_GET       = 0x7002U, /* GetGeometricDistortionCalibration (0x1118 B) */
+    FUXI_CISP_CMD_CAMERA_VIEW_MATRIX_GET    = 0x7005U, /* GetCameraViewMatrix (0x70 B) */
 };
 
 /* Buffer pool types reported by CISP_CMD 0x0116 & FrameReceiver */

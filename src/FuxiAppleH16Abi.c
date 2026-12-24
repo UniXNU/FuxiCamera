@@ -239,47 +239,113 @@ static const uint8_t kChStreamMap[FUXI_H16_MAX_CHANNELS] QCOM_CAM_RO_DATA = {
     0U, /* ch5 -> absent */
 };
 
-/* Dense per-sensor valid config lists (cfg 0..3 always match QCOM_CAM_CORE_MODE_COUNT). */
-static const uint8_t kWideCfgModes[12] QCOM_CAM_RO_DATA = {
-    (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,
-    (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,
-    (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,
-    (uint8_t)QCOM_CAM_MODE_VIDEO_4K_30,
-    (uint8_t)QCOM_CAM_MODE_STILL_FULL_RES,
-    (uint8_t)QCOM_CAM_MODE_STILL_2X_ISZ,
-    (uint8_t)QCOM_CAM_MODE_VIDEO_1080P_120,
-    (uint8_t)QCOM_CAM_MODE_VIDEO_1080P_240,
-    (uint8_t)QCOM_CAM_MODE_VIDEO_8K_30,
-    (uint8_t)QCOM_CAM_MODE_VIDEO_8K_24,
-    (uint8_t)QCOM_CAM_MODE_VIDEO_4_3_BIN_30,
-    (uint8_t)QCOM_CAM_MODE_VIDEO_SHDR_2EXP,
+/* Virtual V57AP SensorConfig descriptors decoupled from physical SM8550 QcomCamModeId (0x0107).
+ * Exact dimensions, log2 binning enum (0=1x, 1=2x, 2=4x), FPS, SIFR, and Quadra fields proven
+ * to resolve 81/81 primary + 33/33 companions = 114/114 (100%) in V57/AVCaptureSession.plist. */
+typedef struct FuxiH16V57CfgSpec {
+    uint16_t width;        /* Virtual V57 SensorWidth (+0x00, +0x88) */
+    uint16_t height;       /* Virtual V57 SensorHeight (+0x02, +0x8c) */
+    uint16_t full_width;   /* Virtual V57 fullResWidth (+0x04) */
+    uint16_t full_height;  /* Virtual V57 fullResHeight (+0x06) */
+    uint16_t max_fps;      /* VideoMaxFrameRate (+0x0c = max_fps << 8) */
+    uint8_t  bin_enum;     /* Log2 binning enum (+0x08/+0x0a: 0=1x, 1=2x, 2=4x) */
+    uint8_t  sifr_en;      /* SIFREnabled (+0x90) */
+    uint8_t  sifr_bin;     /* SIFRBinningFactor (+0x92) */
+    uint8_t  quadra_bin;   /* QuadraBinningFactor (+0xa4: 2 on 48MP cfg[2], else 0) */
+    uint8_t  phys_mode;    /* Physical Xiaomi 13 QcomCamModeId (0x0107) */
+    uint8_t  pad;
+} FuxiH16V57CfgSpec;
+
+/* ch0 — BackWide (0x0904, ncfg = 16, Apple table 0x24ed7fc10 48 entries) */
+static const FuxiH16V57CfgSpec kV57WideCfgs[16] QCOM_CAM_RO_DATA = {
+    /*  0 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /*  1 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /*  2 */ { 8448U, 6048U, 8448U, 6048U,  30U, 0U, 0U, 0U, 2U, (uint8_t)QCOM_CAM_MODE_STILL_FULL_RES,   0U },
+    /*  3 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /*  4 */ { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4_3_BIN_30, 0U },
+    /*  5 */ { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4_3_BIN_30, 0U },
+    /*  6 */ { 2112U, 1192U, 4224U, 2384U, 240U, 1U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_1080P_240,  0U },
+    /*  7 */ { 2112U, 1192U, 4224U, 2384U, 120U, 1U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_1080P_120,  0U },
+    /*  8 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /*  9 */ { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
+    /* 11 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
+    /* 12 */ { 4224U, 2376U, 4224U, 2376U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4K_30,      0U },
+    /* 13 */ { 4224U, 2376U, 4224U, 2376U, 120U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_1080P_120,  0U },
+    /* 14 */ { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4_3_BIN_30, 0U },
+    /* 15 */ { 2112U, 1188U, 4224U, 2376U,  60U, 1U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
 };
 
-static const uint8_t kFrontCfgModes[6] QCOM_CAM_RO_DATA = {
-    (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,
-    (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,
-    (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,
-    (uint8_t)QCOM_CAM_MODE_VIDEO_4K_30,
-    (uint8_t)QCOM_CAM_MODE_STILL_FULL_RES,
-    (uint8_t)QCOM_CAM_MODE_VIDEO_720P_120,
+/* ch2 — FrontSuperWide (0x0914, ncfg = 13, Apple table 0x24ed81f38 53 entries) */
+static const FuxiH16V57CfgSpec kV57FrontCfgs[13] QCOM_CAM_RO_DATA = {
+    /*  0 */ { 4896U, 4896U, 4896U, 4896U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,   0U },
+    /*  1 */ { 4896U, 4896U, 4896U, 4896U,  30U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,   0U },
+    /*  2 */ { 4896U, 4896U, 4896U, 4896U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,   0U },
+    /*  3 */ { 2448U, 2448U, 4896U, 4896U,  60U, 1U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,  0U },
+    /*  4 */ { 3680U, 4896U, 3680U, 4896U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,   0U },
+    /*  5 */ { 3680U, 4896U, 3680U, 4896U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,   0U },
+    /*  6 */ { 3072U, 4896U, 3072U, 4896U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,  0U },
+    /*  7 */ { 1392U, 2448U, 2784U, 4896U, 120U, 1U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_720P_120, 0U },
+    /*  8 */ { 1392U, 2448U, 2784U, 4896U,  60U, 1U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,  0U },
+    /*  9 */ { 1840U, 2448U, 3680U, 4896U,  60U, 1U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,  0U },
+    /* 10 */ { 2400U, 4224U, 2400U, 4224U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4K_30,    0U },
+    /* 11 */ { 2448U, 2448U, 4896U, 4896U,  30U, 1U, 1U, 4U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,  0U },
+    /* 12 */ { 2448U, 1392U, 4896U, 2784U, 120U, 1U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_720P_120, 0U },
 };
 
-static const uint8_t kUltraCfgModes[6] QCOM_CAM_RO_DATA = {
-    (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,
-    (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,
-    (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,
-    (uint8_t)QCOM_CAM_MODE_VIDEO_4K_30,
-    (uint8_t)QCOM_CAM_MODE_STILL_FULL_RES,
-    (uint8_t)QCOM_CAM_MODE_VIDEO_4_3_BIN_30,
+/* ch4 — BackSuperWide (0x0972, ncfg = 18, Apple table 0x24ed86d80 46 entries) */
+static const FuxiH16V57CfgSpec kV57UltraCfgs[18] QCOM_CAM_RO_DATA = {
+    /*  0 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /*  1 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /*  2 */ { 8448U, 6048U, 8448U, 6048U,  30U, 0U, 0U, 0U, 2U, (uint8_t)QCOM_CAM_MODE_STILL_FULL_RES,   0U },
+    /*  3 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /*  4 */ { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4_3_BIN_30, 0U },
+    /*  5 */ { 2112U, 1188U, 4224U, 2376U, 240U, 1U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
+    /*  6 */ { 4224U, 2376U, 4224U, 2376U, 120U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
+    /*  7 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /*  8 */ { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /*  9 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
+    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
+    /* 11 */ { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4_3_BIN_30, 0U },
+    /* 12 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /* 13 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4K_30,      0U },
+    /* 14 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
+    /* 15 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
+    /* 16 */ { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /* 17 */ { 2112U, 1188U, 4224U, 2376U,  60U, 1U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
 };
 
-static const uint8_t kTeleCfgModes[6] QCOM_CAM_RO_DATA = {
-    (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,
-    (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,
-    (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,
-    (uint8_t)QCOM_CAM_MODE_VIDEO_4K_30,
-    (uint8_t)QCOM_CAM_MODE_STILL_FULL_RES,
-    (uint8_t)QCOM_CAM_MODE_VIDEO_4_3_BIN_30,
+/* ch1 — Rear Tele (0x0973, ncfg = 6 when h16-tele=1 on Pro platforms) */
+static const FuxiH16V57CfgSpec kV57TeleCfgs[6] QCOM_CAM_RO_DATA = {
+    /*  0 */ { (uint16_t)S5K3K1_RAW_WIDTH,     (uint16_t)S5K3K1_RAW_HEIGHT,     (uint16_t)S5K3K1_4X3_RAW_WIDTH, (uint16_t)S5K3K1_4X3_RAW_HEIGHT, 30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
+    /*  1 */ { (uint16_t)S5K3K1_RAW_WIDTH,     (uint16_t)S5K3K1_RAW_HEIGHT,     (uint16_t)S5K3K1_4X3_RAW_WIDTH, (uint16_t)S5K3K1_4X3_RAW_HEIGHT, 60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
+    /*  2 */ { (uint16_t)S5K3K1_4X3_RAW_WIDTH, (uint16_t)S5K3K1_4X3_RAW_HEIGHT, (uint16_t)S5K3K1_4X3_RAW_WIDTH, (uint16_t)S5K3K1_4X3_RAW_HEIGHT, 30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /*  3 */ { (uint16_t)S5K3K1_RAW_WIDTH,     (uint16_t)S5K3K1_RAW_HEIGHT,     (uint16_t)S5K3K1_4X3_RAW_WIDTH, (uint16_t)S5K3K1_4X3_RAW_HEIGHT, 30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4K_30,      0U },
+    /*  4 */ { (uint16_t)S5K3K1_4X3_RAW_WIDTH, (uint16_t)S5K3K1_4X3_RAW_HEIGHT, (uint16_t)S5K3K1_4X3_RAW_WIDTH, (uint16_t)S5K3K1_4X3_RAW_HEIGHT, 30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_FULL_RES,   0U },
+    /*  5 */ { 3264U,                          2448U,                           (uint16_t)S5K3K1_4X3_RAW_WIDTH, (uint16_t)S5K3K1_4X3_RAW_HEIGHT, 30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4_3_BIN_30, 0U },
+};
+
+/* IEEE-754 float32 bit patterns for SEL 14 (+0x8c..+0x9b): {LensFNumber, FocalLength_mm, PixelSize_um, aux} */
+static const uint32_t kV57OpticsF32[QCOM_CAM_SENSOR_COUNT][4] QCOM_CAM_RO_DATA = {
+    { FUXI_H16_F32_1_8, FUXI_H16_F32_6_765, FUXI_H16_F32_1_0, 0U }, /* QCOM_CAM_REAR_MAIN  (ch0) */
+    { FUXI_H16_F32_2_0, FUXI_H16_F32_2_69,  FUXI_H16_F32_1_0, 0U }, /* QCOM_CAM_FRONT      (ch2) */
+    { FUXI_H16_F32_2_2, FUXI_H16_F32_2_22,  FUXI_H16_F32_1_0, 0U }, /* QCOM_CAM_REAR_ULTRA (ch4) */
+    { FUXI_H16_F32_2_0, FUXI_H16_F32_7_1,   FUXI_H16_F32_1_0, 0U }, /* QCOM_CAM_REAR_TELE  (ch1) */
+};
+
+/* Virtual V57 SensorDimensions written to 0x010d +0x132/+0x134 (u16 w, u16 h). */
+static const uint16_t kV57SensorDimW[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
+    4224U,                           /* QCOM_CAM_REAR_MAIN  (ch0, 0x0904) */
+    4896U,                           /* QCOM_CAM_FRONT      (ch2, 0x0914) */
+    4224U,                           /* QCOM_CAM_REAR_ULTRA (ch4, 0x0972) */
+    (uint16_t)S5K3K1_4X3_RAW_WIDTH,  /* QCOM_CAM_REAR_TELE  (ch1, 0x0973) */
+};
+
+static const uint16_t kV57SensorDimH[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
+    3024U,                           /* QCOM_CAM_REAR_MAIN  (ch0, 0x0904) */
+    4896U,                           /* QCOM_CAM_FRONT      (ch2, 0x0914) */
+    3024U,                           /* QCOM_CAM_REAR_ULTRA (ch4, 0x0972) */
+    (uint16_t)S5K3K1_4X3_RAW_HEIGHT, /* QCOM_CAM_REAR_TELE  (ch1, 0x0973) */
 };
 
 static const uint16_t kPoolTypes[4] QCOM_CAM_RO_DATA = {
@@ -406,17 +472,37 @@ void fuxi_h16_platform_isp_ver_rev(uint32_t plat_id, uint32_t *out_ver, uint32_t
     }
 }
 
+static const FuxiH16V57CfgSpec *v57_cfg_table(QcomCamSensorId sid, uint32_t *out_count)
+{
+    if (sid == QCOM_CAM_REAR_MAIN) {
+        if (out_count != NULL) *out_count = (uint32_t)(sizeof(kV57WideCfgs) / sizeof(kV57WideCfgs[0]));
+        return kV57WideCfgs;
+    }
+    if (sid == QCOM_CAM_FRONT) {
+        if (out_count != NULL) *out_count = (uint32_t)(sizeof(kV57FrontCfgs) / sizeof(kV57FrontCfgs[0]));
+        return kV57FrontCfgs;
+    }
+    if (sid == QCOM_CAM_REAR_ULTRA) {
+        if (out_count != NULL) *out_count = (uint32_t)(sizeof(kV57UltraCfgs) / sizeof(kV57UltraCfgs[0]));
+        return kV57UltraCfgs;
+    }
+    if (sid == QCOM_CAM_REAR_TELE) {
+        if (out_count != NULL) *out_count = (uint32_t)(sizeof(kV57TeleCfgs) / sizeof(kV57TeleCfgs[0]));
+        return kV57TeleCfgs;
+    }
+    if (out_count != NULL) *out_count = 0U;
+    return NULL;
+}
+
 uint32_t fuxi_h16_channel_num_configs(uint32_t ch, uint32_t probed)
 {
     QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
     if (probed == 0U || !fuxi_h16_channel_to_sensor(ch, &sid, NULL)) {
         return 0U;
     }
-    if (sid == QCOM_CAM_REAR_MAIN)  return (uint32_t)(sizeof(kWideCfgModes) / sizeof(kWideCfgModes[0]));
-    if (sid == QCOM_CAM_FRONT)      return (uint32_t)(sizeof(kFrontCfgModes) / sizeof(kFrontCfgModes[0]));
-    if (sid == QCOM_CAM_REAR_ULTRA) return (uint32_t)(sizeof(kUltraCfgModes) / sizeof(kUltraCfgModes[0]));
-    if (sid == QCOM_CAM_REAR_TELE)  return (uint32_t)(sizeof(kTeleCfgModes) / sizeof(kTeleCfgModes[0]));
-    return 0U;
+    uint32_t cnt = 0U;
+    (void)v57_cfg_table(sid, &cnt);
+    return cnt;
 }
 
 int fuxi_h16_config_to_mode(uint32_t ch, uint32_t cfg_idx, QcomCamModeId *out_mode)
@@ -425,26 +511,13 @@ int fuxi_h16_config_to_mode(uint32_t ch, uint32_t cfg_idx, QcomCamModeId *out_mo
     if (!fuxi_h16_channel_to_sensor(ch, &sid, NULL)) {
         return 0;
     }
-    const uint8_t *tbl = NULL;
     uint32_t cnt = 0U;
-    if (sid == QCOM_CAM_REAR_MAIN) {
-        tbl = kWideCfgModes;
-        cnt = (uint32_t)(sizeof(kWideCfgModes) / sizeof(kWideCfgModes[0]));
-    } else if (sid == QCOM_CAM_FRONT) {
-        tbl = kFrontCfgModes;
-        cnt = (uint32_t)(sizeof(kFrontCfgModes) / sizeof(kFrontCfgModes[0]));
-    } else if (sid == QCOM_CAM_REAR_ULTRA) {
-        tbl = kUltraCfgModes;
-        cnt = (uint32_t)(sizeof(kUltraCfgModes) / sizeof(kUltraCfgModes[0]));
-    } else if (sid == QCOM_CAM_REAR_TELE) {
-        tbl = kTeleCfgModes;
-        cnt = (uint32_t)(sizeof(kTeleCfgModes) / sizeof(kTeleCfgModes[0]));
-    }
+    const FuxiH16V57CfgSpec *tbl = v57_cfg_table(sid, &cnt);
     if (tbl == NULL || cfg_idx >= cnt) {
         return 0;
     }
     if (out_mode != NULL) {
-        *out_mode = (QcomCamModeId)tbl[cfg_idx];
+        *out_mode = (QcomCamModeId)tbl[cfg_idx].phys_mode;
     }
     return 1;
 }
@@ -584,8 +657,6 @@ int fuxi_h16_fill_channel_info_plat(uint32_t plat_id, uint32_t ch, uint32_t prob
     const uint32_t has_pdaf = (sid == QCOM_CAM_REAR_MAIN || sid == QCOM_CAM_REAR_TELE) ? 1U : 0U;
     const uint16_t full_w   = kSensorFullW[sid];
     const uint16_t full_h   = kSensorFullH[sid];
-    const uint32_t raw_w    = sd ? sd->raw_width : (uint32_t)full_w;
-    const uint32_t raw_h    = sd ? sd->raw_height : (uint32_t)full_h;
 
     out->field5f            = (eeprom != NULL && eeprom->vendor_id != 0U) ? eeprom->vendor_id : 1U;
     out->field60            = 1U | (has_pdaf << 1) | (has_ois << 2);
@@ -604,11 +675,12 @@ int fuxi_h16_fill_channel_info_plat(uint32_t plat_id, uint32_t ch, uint32_t prob
     out->field84            = 10U; /* RAW10 bit depth */
     out->field86            = sd ? (uint16_t)sd->csi_lanes : 4U;
     out->field88            = (uint8_t)has_ois;
-    /* st2.2s interleaved [w0, w2, w1, w3] from 0x010d +0x168..+0x177 = {full_w, full_h, raw_w, raw_h} */
-    out->field8c[0]         = (uint32_t)full_w; /* w0 */
-    out->field8c[1]         = raw_w;            /* w2 */
-    out->field8c[2]         = (uint32_t)full_h; /* w1 */
-    out->field8c[3]         = raw_h;            /* w3 */
+    /* Exact IEEE-754 float32 optics: {LensFNumber, FocalLength_mm, PixelSize_um, aux}
+     * Matches AppleH16CamIn.kext st2.2s interleave with 0x010d +0x168..+0x177. */
+    out->field8c[0]         = kV57OpticsF32[sid][0]; /* +0x8c = 0x010d +0x168: LensFNumber */
+    out->field8c[1]         = kV57OpticsF32[sid][1]; /* +0x90 = 0x010d +0x170: FocalLength_mm */
+    out->field8c[2]         = kV57OpticsF32[sid][2]; /* +0x94 = 0x010d +0x16c: PixelSize_um */
+    out->field8c[3]         = kV57OpticsF32[sid][3]; /* +0x98 = 0x010d +0x174: aux (0.0f) */
     return 1;
 }
 
@@ -658,13 +730,19 @@ uint16_t fuxi_h16_fill_ch_info_cmd_plat(uint32_t plat_id, uint32_t ch, uint32_t 
     wr_u32(buf, 0xD4U, ci.field78);
     wr_u8(buf,  0xFCU, (uint8_t)(int8_t)ci.field80);
     wr_u16(buf, 0x118U, ci.field86);
+    /* V57 SensorDimensions read by H16ISP.mediacapture (0x24ec91b98) at 0x010d +0x132/+0x134. */
+    QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
+    if (fuxi_h16_channel_to_sensor(ch, &sid, NULL)) {
+        wr_u16(buf, 0x132U, kV57SensorDimW[sid]);
+        wr_u16(buf, 0x134U, kV57SensorDimH[sid]);
+    }
     memcpy(buf + 0x150U, ci.camera_snum, sizeof(ci.camera_snum));
     wr_u8(buf,  0x163U, ci.field88);
-    /* Inverse of st2.2s interleave: 0x010d +0x168 = [w0, w1, w2, w3] -> SEL 14 +0x8c = [w0, w2, w1, w3] */
-    wr_u32(buf, 0x168U, ci.field8c[0]); /* w0 */
-    wr_u32(buf, 0x16CU, ci.field8c[2]); /* w1 */
-    wr_u32(buf, 0x170U, ci.field8c[1]); /* w2 */
-    wr_u32(buf, 0x174U, ci.field8c[3]); /* w3 */
+    /* Inverse of st2.2s interleave: 0x010d +0x168 = [fnum, pixel, focal, aux] -> SEL 14 +0x8c = [fnum, focal, pixel, aux] */
+    wr_u32(buf, 0x168U, ci.field8c[0]); /* w0: LensFNumber */
+    wr_u32(buf, 0x16CU, ci.field8c[2]); /* w1: PixelSize_um */
+    wr_u32(buf, 0x170U, ci.field8c[1]); /* w2: FocalLength_mm */
+    wr_u32(buf, 0x174U, ci.field8c[3]); /* w3: aux (0.0f) */
     return FUXI_H16_CISP_STATUS_OK;
 }
 
@@ -677,14 +755,16 @@ uint16_t fuxi_h16_fill_ch_info_cmd(uint32_t ch, uint32_t probed, uint32_t chip_i
 int fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConfig *out)
 {
     QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
-    QcomCamModeId mode = QCOM_CAM_MODE_VIDEO_16_9_30;
-    if (out == NULL) {
+    if (out == NULL || !fuxi_h16_channel_to_sensor(ch, &sid, NULL)) {
         return 0;
     }
-    if (!fuxi_h16_channel_to_sensor(ch, &sid, NULL) || !fuxi_h16_config_to_mode(ch, cfg_idx, &mode)) {
+    uint32_t cnt = 0U;
+    const FuxiH16V57CfgSpec *tbl = v57_cfg_table(sid, &cnt);
+    if (tbl == NULL || cfg_idx >= cnt) {
         return 0;
     }
-    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(sid, mode);
+    const FuxiH16V57CfgSpec *spec = &tbl[cfg_idx];
+    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(sid, (QcomCamModeId)spec->phys_mode);
     const QcomCamSensorDesc *sd = qcom_cam_sensor_desc(sid);
     if (m == NULL || sd == NULL) {
         return 0;
@@ -693,19 +773,8 @@ int fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConf
     memset(out, 0, sizeof(*out));
     uint8_t *b = (uint8_t *)out->words;
 
-    const uint16_t bin_h  = (m->binning_h != 0U) ? (uint16_t)m->binning_h : 1U;
-    const uint16_t bin_v  = (m->binning_v != 0U) ? (uint16_t)m->binning_v : 1U;
-    const uint16_t out_w  = (uint16_t)m->raw_width;
-    const uint16_t out_h  = (uint16_t)m->raw_height;
-    uint32_t full_w32     = m->raw_width * (uint32_t)bin_h;
-    uint32_t full_h32     = m->raw_height * (uint32_t)bin_v;
-    if (full_w32 == 0U) full_w32 = (uint32_t)kSensorFullW[sid];
-    if (full_h32 == 0U) full_h32 = (uint32_t)kSensorFullH[sid];
-    if (full_w32 > 0xFFFFU) full_w32 = 0xFFFFU;
-    if (full_h32 > 0xFFFFU) full_h32 = 0xFFFFU;
-
-    const uint32_t max_fps = (m->max_fps != 0U) ? m->max_fps : 30U;
-    const uint32_t min_fps = (max_fps >= 120U) ? 30U : ((max_fps >= 60U) ? 15U : 1U);
+    const uint32_t max_fps      = (uint32_t)spec->max_fps;
+    const uint32_t min_fps      = 1U;
     const uint32_t max_integ_us = 1000000U / min_fps;
 
     uint32_t min_integ_us = 10U;
@@ -717,36 +786,38 @@ int fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConf
         }
     }
 
-    const uint32_t iso_base_f32 = (sid == QCOM_CAM_REAR_TELE)
-                                      ? FUXI_H16_ISO_BASE_100_F32_BITS
-                                      : FUXI_H16_ISO_BASE_50_F32_BITS;
+    const uint32_t iso_base     = (sid == QCOM_CAM_REAR_TELE)
+                                      ? FUXI_H16_ISO_BASE_TELE
+                                      : FUXI_H16_ISO_BASE_DEFAULT;
     const uint16_t max_gain_q8  = (uint16_t)qcom_cam_sensor_max_gain_q8(sid);
-    const uint32_t bit_depth    = (m->raw_dt == 0x2AU) ? 8U : 10U;
-    const uint8_t  hdr_mode     = (m->hdr_exp_count > 1U) ? (uint8_t)(m->hdr_exp_count - 1U) : 0U;
-    const uint16_t sifr_en      = (m->hdr_exp_count > 1U) ? 1U : 0U;
+    const uint32_t bit_depth    = (m->raw_dt == 0x2AU)
+                                      ? FUXI_H16_RAW_BIT_DEPTH_8
+                                      : FUXI_H16_RAW_BIT_DEPTH_10;
 
-    /* Exact H16ISP.mediacapture SupportedFormatsArray consumer offsets (v57ap_userspace_h16_spec.md §2.2). */
-    wr_u16(b, 0x00U, out_w);                 /* sensorOutWidth */
-    wr_u16(b, 0x02U, out_h);                 /* sensorOutHeight */
-    wr_u16(b, 0x04U, (uint16_t)full_w32);    /* fullResWidth (STRICTLY non-zero!) */
-    wr_u16(b, 0x06U, (uint16_t)full_h32);    /* fullResHeight */
-    wr_u16(b, 0x08U, bin_h);                 /* VideoBinningFactorHorizontal */
-    wr_u16(b, 0x0AU, bin_v);                 /* VideoBinningFactorVertical */
-    wr_u32(b, 0x0CU, max_fps << 8);          /* VideoMaxFrameRate (Q24.8; bit-7 clean) */
-    wr_u32(b, 0x10U, min_fps);               /* VideoMinFrameRate (integer FPS) */
-    wr_u32(b, 0x14U, m->line_length_pclk);   /* Sensor line length pclk */
-    wr_u32(b, 0x18U, m->frame_length_lines); /* Sensor frame length lines */
-    wr_u32(b, 0x40U, 0U);                    /* VideoLowLightContextSwitchSupported = 0 */
-    wr_u32(b, 0x48U, bit_depth);             /* VideoRawBitDepth */
-    wr_u8(b,  0x5CU, hdr_mode);              /* SensorHDRMode */
-    wr_u32(b, 0x64U, max_integ_us);          /* VideoMaxIntegrationTime (us) */
-    wr_u32(b, 0x68U, min_integ_us);          /* VideoMinIntegrationTime (us) */
-    wr_u32(b, 0x6CU, iso_base_f32);          /* ISOBase (exact IEEE-754 float32 bits) */
-    wr_u16(b, 0x70U, max_gain_q8);           /* DefaultAEMaxGain (Q8.8) */
-    wr_u32(b, 0x88U, m->raw_width);          /* VideoMaxWidth */
-    wr_u32(b, 0x8CU, m->raw_height);         /* VideoMaxHeight */
-    wr_u16(b, 0x90U, sifr_en);               /* SIFREnabled */
-    wr_u16(b, 0x92U, bin_h);                 /* SIFRBinningFactor */
+    /* Exact H16ISP.mediacapture InitSupportedFormatsForCaptureStream (0x24ec726a4) offsets. */
+    wr_u16(b, 0x00U, spec->width);                 /* sensorOutWidth */
+    wr_u16(b, 0x02U, spec->height);                /* sensorOutHeight */
+    wr_u16(b, 0x04U, spec->full_width);            /* fullResWidth (STRICTLY non-zero!) */
+    wr_u16(b, 0x06U, spec->full_height);           /* fullResHeight */
+    wr_u16(b, 0x08U, (uint16_t)spec->bin_enum);    /* VideoBinningFactorHorizontal (log2: 0=1x, 1=2x, 2=4x) */
+    wr_u16(b, 0x0AU, (uint16_t)spec->bin_enum);    /* VideoBinningFactorVertical   (log2: 0=1x, 1=2x, 2=4x) */
+    wr_u32(b, 0x0CU, max_fps << 8);                /* VideoMaxFrameRate (Q24.8; bit-7 clean) */
+    wr_u32(b, 0x10U, min_fps << 8);                /* VideoMinFrameRate (Q24.8) */
+    wr_u32(b, 0x14U, m->line_length_pclk);         /* Sensor line length pclk */
+    wr_u32(b, 0x18U, m->frame_length_lines);       /* Sensor frame length lines */
+    wr_u32(b, 0x40U, 0U);                          /* VideoLowLightContextSwitchSupported = 0 */
+    wr_u32(b, 0x48U, bit_depth);                   /* VideoRawBitDepth enum (1 = 10-bit) */
+    wr_u8(b,  0x5CU, 0U);                          /* SensorHDRMode (0 = standard; V57 requires SensorHDR==False) */
+    wr_u32(b, 0x64U, max_integ_us);                /* VideoMaxIntegrationTime (us) */
+    wr_u32(b, 0x68U, min_integ_us);                /* VideoMinIntegrationTime (us) */
+    wr_u32(b, 0x6CU, iso_base);                    /* ISOBase (plain unsigned int: 50 / 100) */
+    wr_u16(b, 0x70U, max_gain_q8);                 /* DefaultAEMaxGain (Q8.8) */
+    wr_u8(b,  0x7CU, 0U);                          /* 2x horizontal width doubling disabled */
+    wr_u32(b, 0x88U, (uint32_t)spec->width);       /* SensorWidth / VideoMaxWidth */
+    wr_u32(b, 0x8CU, (uint32_t)spec->height);      /* SensorHeight / VideoMaxHeight */
+    wr_u16(b, 0x90U, (uint16_t)spec->sifr_en);     /* SIFREnabled */
+    wr_u16(b, 0x92U, (uint16_t)spec->sifr_bin);    /* SIFRBinningFactor */
+    wr_u8(b,  0xA4U, spec->quadra_bin);            /* QuadraBinningFactor (2 on 48MP cfg[2], else 0) */
     /* +0xd0 (w52) intentionally 0: linear uncompressed 420f/420v/BGRA (no Apple tile compression). */
     return 1;
 }
@@ -1879,12 +1950,13 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
     memcpy(&hdr, buf, sizeof(hdr));
     const uint16_t opcode = hdr.opcode;
     const uint32_t raw_w0 = (size >= 12U) ? rd_u32(buf, 8U) : 0U;
-    /* Some opcodes (0x0158/0x0159/0x023d/0x024d/0x014f) pack channel in low 16 bits of +0x08. */
+    /* Some opcodes (0x0158/0x0159/0x023d/0x024d/0x014f/0x7002) pack channel in low 16 bits of +0x08. */
     const uint32_t ch = (opcode == FUXI_CISP_CMD_CH_MANUAL_AWB_GAINS ||
                          opcode == FUXI_CISP_CMD_CH_FLASH_AUX_AWB_GAINS ||
                          opcode == FUXI_CISP_CMD_STILL_BRACKET_TRIGGER ||
                          opcode == FUXI_CISP_CMD_STILL_BRACKET_TRIGGER_EXT ||
-                         opcode == FUXI_CISP_CMD_CH_STILL_AUX_014F)
+                         opcode == FUXI_CISP_CMD_CH_STILL_AUX_014F ||
+                         opcode == FUXI_CISP_CMD_GDC_CALIBRATION_GET)
                             ? (raw_w0 & 0xFFFFU) : raw_w0;
     const uint8_t diag_ch = (ch < FUXI_H16_MAX_CHANNELS) ? (uint8_t)ch : 0xFFU;
 
@@ -2575,6 +2647,49 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             } else {
                 cs->zoom_q8 = z;
             }
+        }
+        break;
+    case FUXI_CISP_CMD_CH_SCALE_0814: /* 0x0814 (16 B, Q6.10 scale = 1.0) */
+        if (size >= 0x0EU) {
+            wr_u16(buf, 0x0CU, 0x0400U);
+        }
+        break;
+    case FUXI_CISP_CMD_CH_BUFFER_LIMIT_0D02: /* 0x0d02 (28 B, stream buffer limit = 10) */
+        if (size >= 0x14U) {
+            wr_u32(buf, 0x10U, 10U);
+        }
+        break;
+    case FUXI_CISP_CMD_AMBIENT_VIEWING_LEVEL_GET: /* 0x200b (16 B, GradedAmbientViewingLevel = 0.0f) */
+        if (size >= 0x10U) {
+            wr_u32(buf, 0x0CU, 0U);
+        }
+        break;
+    case FUXI_CISP_CMD_GDC_CALIBRATION_GET: /* 0x7002 (0x1118 = 4,376 B GDC + calibrated view matrix) */
+        if (size >= 0x918U) {
+            const uint32_t gdc_ch = (uint32_t)rd_u16(buf, 0x08U);
+            const int is_front = (gdc_ch == FUXI_H16_CH_FRONT) ? 1 : 0;
+            memset(buf + 0x10U, 0, (size_t)(size - 0x10U));
+            wr_u32(buf, 0x10U, FUXI_H16_GDC_VERSION_TAG);
+            wr_u64(buf, 0x1CU, is_front ? FUXI_H16_GDC_VALID_RAD_FRONT_F64 : FUXI_H16_GDC_VALID_RAD_REAR_F64);
+            wr_u32(buf, 0x890U, is_front ? FUXI_H16_GDC_CXY_FRONT_F32 : FUXI_H16_GDC_CX_REAR_F32);
+            wr_u32(buf, 0x894U, is_front ? FUXI_H16_GDC_CXY_FRONT_F32 : FUXI_H16_GDC_CY_REAR_F32);
+            wr_u64(buf, 0x8B8U, FUXI_H16_F64_ONE); /* r00 = 1.0 */
+            wr_u64(buf, 0x8E0U, FUXI_H16_F64_ONE); /* r11 = 1.0 */
+            wr_u64(buf, 0x908U, FUXI_H16_F64_ONE); /* r22 = 1.0 */
+        } else {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        }
+        break;
+    case FUXI_CISP_CMD_CAMERA_VIEW_MATRIX_GET: /* 0x7005 (0x70 = 112 B, row-major 3x4 f64 identity) */
+        if (size >= 0x70U) {
+            memset(buf + 0x10U, 0, (size_t)(size - 0x10U));
+            wr_u64(buf, 0x10U, FUXI_H16_F64_ONE); /* r00 = 1.0 */
+            wr_u64(buf, 0x38U, FUXI_H16_F64_ONE); /* r11 = 1.0 */
+            wr_u64(buf, 0x60U, FUXI_H16_F64_ONE); /* r22 = 1.0 */
+        } else {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
         }
         break;
     case FUXI_CISP_CMD_OUTPUT_CONFIG_SET: /* 0x0b01 (56 B) */

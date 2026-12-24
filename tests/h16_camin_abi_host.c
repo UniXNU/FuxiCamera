@@ -117,10 +117,15 @@ static void test_selector_table(void)
     const FuxiH16SelectorSpec *s116 = fuxi_h16_selector_spec(116U);
     assert(s116 != NULL && s116->out_scalars == 1U);
 
-    /* Exact V57AP opcode fixes */
+    /* Exact V57AP opcode fixes & geometry/boot opcodes */
+    assert(FUXI_CISP_CMD_CH_SCALE_0814 == 0x0814U);
+    assert(FUXI_CISP_CMD_CH_BUFFER_LIMIT_0D02 == 0x0D02U);
+    assert(FUXI_CISP_CMD_AMBIENT_VIEWING_LEVEL_GET == 0x200BU);
     assert(FUXI_CISP_CMD_MULTICAM_SESSION_CREATE == 0x3400U);
     assert(FUXI_CISP_CMD_MULTICAM_SESSION_DESTROY == 0x3401U);
     assert(FUXI_CISP_CMD_PEARL_AUTH_061D == 0x061DU);
+    assert(FUXI_CISP_CMD_GDC_CALIBRATION_GET == 0x7002U);
+    assert(FUXI_CISP_CMD_CAMERA_VIEW_MATRIX_GET == 0x7005U);
 }
 
 static void test_channel_mapping_ids_and_16_fields(void)
@@ -197,13 +202,19 @@ static void test_channel_mapping_ids_and_16_fields(void)
     assert(rd16(cmd010d, 0x9CU) == wide.field84 && wide.field84 == 10U);
     assert(rd16(cmd010d, 0x118U) == wide.field86 && wide.field86 == 3U);
     assert(cmd010d[0x163U] == wide.field88 && wide.field88 == 1U);
-    /* Exact st2.2s interleave: 0x010d +0x168=[w0,w1,w2,w3] -> SEL 14 +0x8c=[w0,w2,w1,w3] */
+    /* Exact st2.2s interleave: 0x010d +0x168=[fnum,pixel,focal,0] -> SEL 14 +0x8c=[fnum,focal,pixel,0] */
+    assert(wide.field8c[0] == FUXI_H16_F32_1_8);   /* 1.8f LensFNumber */
+    assert(wide.field8c[1] == FUXI_H16_F32_6_765); /* 6.765f FocalLength_mm */
+    assert(wide.field8c[2] == FUXI_H16_F32_1_0);   /* 1.0f PixelSize_um */
+    assert(wide.field8c[3] == 0U);
     assert(rd32(cmd010d, 0x168U) == wide.field8c[0]);
     assert(rd32(cmd010d, 0x16CU) == wide.field8c[2]);
     assert(rd32(cmd010d, 0x170U) == wide.field8c[1]);
     assert(rd32(cmd010d, 0x174U) == wide.field8c[3]);
+    /* V57 SensorDimensions at 0x010d +0x132/+0x134 */
+    assert(rd16(cmd010d, 0x132U) == 4224U && rd16(cmd010d, 0x134U) == 3024U);
     assert(rd32(cmd010d, 0x28U) == 16U);
-    assert(rd32(cmd010d, 0x60U) == fuxi_h16_channel_num_configs(ch0, 1U));
+    assert(rd32(cmd010d, 0x60U) == 16U && rd32(cmd010d, 0x60U) == fuxi_h16_channel_num_configs(ch0, 1U));
     assert(strncmp(wide.module_sn, "FUXI-CH0-0904-024A", 18U) == 0);
     assert(wide.nvm_prefix[0] == 0x08U && wide.nvm_prefix[1] == 0x00U);
 
@@ -211,14 +222,36 @@ static void test_channel_mapping_ids_and_16_fields(void)
     assert(fuxi_h16_fill_channel_info(FUXI_H16_CH_FRONT, 1U, 0x563243U, NULL, &front) == 1);
     assert(front.valid == 1U && front.sensor_id == 0x0914U);
     assert(front.has_focus_actuator == 0U && front.focus_actuator_id == 0U && front.field80 == -1);
+    assert(front.field8c[0] == FUXI_H16_F32_2_0 && front.field8c[1] == FUXI_H16_F32_2_69 &&
+           front.field8c[2] == FUXI_H16_F32_1_0 && front.field8c[3] == 0U);
+    memset(cmd010d, 0xCC, sizeof(cmd010d));
+    assert(fuxi_h16_fill_ch_info_cmd(FUXI_H16_CH_FRONT, 1U, 0x563243U, NULL, cmd010d, sizeof(cmd010d)) == FUXI_H16_CISP_STATUS_OK);
+    assert(rd32(cmd010d, 0x60U) == 13U);
+    assert(rd16(cmd010d, 0x132U) == 4896U && rd16(cmd010d, 0x134U) == 4896U);
+    assert(rd32(cmd010d, 0x168U) == FUXI_H16_F32_2_0 && rd32(cmd010d, 0x16CU) == FUXI_H16_F32_1_0 &&
+           rd32(cmd010d, 0x170U) == FUXI_H16_F32_2_69 && rd32(cmd010d, 0x174U) == 0U);
 
     FuxiH16ChannelInfo ultra;
     assert(fuxi_h16_fill_channel_info(FUXI_H16_CH_REAR_ULTRAWIDE, 1U, 0x560D42U, NULL, &ultra) == 1);
     assert(ultra.valid == 1U && ultra.sensor_id == 0x0972U);
+    assert(ultra.field8c[0] == FUXI_H16_F32_2_2 && ultra.field8c[1] == FUXI_H16_F32_2_22 &&
+           ultra.field8c[2] == FUXI_H16_F32_1_0 && ultra.field8c[3] == 0U);
+    memset(cmd010d, 0xCC, sizeof(cmd010d));
+    assert(fuxi_h16_fill_ch_info_cmd(FUXI_H16_CH_REAR_ULTRAWIDE, 1U, 0x560D42U, NULL, cmd010d, sizeof(cmd010d)) == FUXI_H16_CISP_STATUS_OK);
+    assert(rd32(cmd010d, 0x60U) == 18U);
+    assert(rd16(cmd010d, 0x132U) == 4224U && rd16(cmd010d, 0x134U) == 3024U);
+    assert(rd32(cmd010d, 0x168U) == FUXI_H16_F32_2_2 && rd32(cmd010d, 0x16CU) == FUXI_H16_F32_1_0 &&
+           rd32(cmd010d, 0x170U) == FUXI_H16_F32_2_22 && rd32(cmd010d, 0x174U) == 0U);
 
     FuxiH16ChannelInfo tele;
     assert(fuxi_h16_fill_channel_info(FUXI_H16_CH_REAR_TELE, 1U, 0x30B1U, NULL, &tele) == 1);
     assert(tele.valid == 1U && tele.sensor_id == 0x0973U && tele.has_focus_actuator == 1U);
+    assert(tele.field8c[0] == FUXI_H16_F32_2_0 && tele.field8c[1] == FUXI_H16_F32_7_1 &&
+           tele.field8c[2] == FUXI_H16_F32_1_0 && tele.field8c[3] == 0U);
+    memset(cmd010d, 0xCC, sizeof(cmd010d));
+    assert(fuxi_h16_fill_ch_info_cmd(FUXI_H16_CH_REAR_TELE, 1U, 0x30B1U, NULL, cmd010d, sizeof(cmd010d)) == FUXI_H16_CISP_STATUS_OK);
+    assert(rd32(cmd010d, 0x60U) == 6U);
+    assert(rd16(cmd010d, 0x132U) == S5K3K1_4X3_RAW_WIDTH && rd16(cmd010d, 0x134U) == S5K3K1_4X3_RAW_HEIGHT);
 
     /* Absent channel ch3 (FIRC): SEL 14 returns 0, 0x010d keeps STATUS_OK + numConfigs=0 */
     FuxiH16ChannelInfo absent;
@@ -232,60 +265,143 @@ static void test_channel_mapping_ids_and_16_fields(void)
     for (size_t i = 12U; i < sizeof(cmd010d); ++i) assert(cmd010d[i] == 0U);
 }
 
+typedef struct ExpectedV57Cfg {
+    uint16_t w, h, full_w, full_h, max_fps;
+    uint8_t  bin_enum, sifr_en, sifr_bin, quadra;
+    QcomCamModeId mode;
+} ExpectedV57Cfg;
+
+static void assert_v57_channel_table(uint32_t ch, QcomCamSensorId sid,
+                                     const ExpectedV57Cfg *exp, uint32_t count)
+{
+    assert(fuxi_h16_channel_num_configs(ch, 1U) == count);
+    for (uint32_t cfg = 0U; cfg < count; ++cfg) {
+        QcomCamModeId mapped = QCOM_CAM_MODE_COUNT;
+        assert(fuxi_h16_config_to_mode(ch, cfg, &mapped) == 1);
+        assert(mapped == exp[cfg].mode);
+        assert(qcom_cam_sensor_mode_desc(sid, mapped) != NULL);
+
+        uint8_t cmd0106[288];
+        memset(cmd0106, 0xAA, sizeof(cmd0106));
+        assert(fuxi_h16_fill_sensor_config_cmd(ch, cfg, 1U, cmd0106, sizeof(cmd0106)) == FUXI_H16_CISP_STATUS_OK);
+        const uint8_t *sc = cmd0106 + 0x10U;
+
+        assert(rd16(sc, 0x00U) == exp[cfg].w);
+        assert(rd16(sc, 0x02U) == exp[cfg].h);
+        assert(rd16(sc, 0x04U) == exp[cfg].full_w && exp[cfg].full_w != 0U);
+        assert(rd16(sc, 0x06U) == exp[cfg].full_h && exp[cfg].full_h != 0U);
+        assert(rd16(sc, 0x08U) == exp[cfg].bin_enum);
+        assert(rd16(sc, 0x0AU) == exp[cfg].bin_enum);
+        assert(rd32(sc, 0x0CU) == ((uint32_t)exp[cfg].max_fps << 8));
+        assert(rd32(sc, 0x10U) == (1U << 8)); /* VideoMinFrameRate Q24.8 */
+        assert(rd32(sc, 0x48U) == FUXI_H16_RAW_BIT_DEPTH_10); /* enum 1 = 10-bit */
+        assert(sc[0x5CU] == 0U); /* SensorHDRMode == 0 */
+        assert(rd32(sc, 0x64U) > rd32(sc, 0x68U) && rd32(sc, 0x68U) >= 10U);
+        assert(rd32(sc, 0x6CU) == FUXI_H16_ISO_BASE_DEFAULT); /* plain integer 50U */
+        assert(rd16(sc, 0x70U) >= 256U);
+        assert(sc[0x7CU] == 0U); /* no 2x horizontal width doubling */
+        assert(rd32(sc, 0x88U) == exp[cfg].w);
+        assert(rd32(sc, 0x8CU) == exp[cfg].h);
+        assert(rd16(sc, 0x90U) == exp[cfg].sifr_en);
+        assert(rd16(sc, 0x92U) == exp[cfg].sifr_bin);
+        assert(sc[0xA4U] == exp[cfg].quadra);
+        assert(rd32(sc, 0xD0U) == 0U);
+
+        /* 60 B ExclaveConfig (+0xe4..+0x11f) MUST be all zero when SEL 91 == 0! */
+        for (size_t k = 0xE4U; k < sizeof(cmd0106); ++k) {
+            assert(cmd0106[k] == 0U);
+        }
+
+        /* SEL 102 LSC poly also succeeds for every virtual V57 config index! */
+        uint8_t poly[72];
+        assert(fuxi_h16_fill_lsc_poly(ch, cfg, 1U, poly) == 1);
+    }
+    FuxiH16SensorConfig dummy;
+    assert(fuxi_h16_fill_sensor_config(ch, count, &dummy) == 0);
+    uint8_t poly[72];
+    assert(fuxi_h16_fill_lsc_poly(ch, count, 1U, poly) == 0);
+}
+
 static void test_sensor_configs_288b_and_pools(void)
 {
-    const uint32_t chs[4] = {
-        FUXI_H16_CH_REAR_WIDE, FUXI_H16_CH_FRONT,
-        FUXI_H16_CH_REAR_ULTRAWIDE, FUXI_H16_CH_REAR_TELE
+    /* Exact §4.1 ch0 BackWide (0x0904, 16 configs) */
+    static const ExpectedV57Cfg kExpWide[16] = {
+        { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 1U, 0U, QCOM_CAM_MODE_STILL_4_3_30 },
+        { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 1U, 0U, QCOM_CAM_MODE_STILL_4_3_30 },
+        { 8448U, 6048U, 8448U, 6048U,  30U, 0U, 0U, 0U, 2U, QCOM_CAM_MODE_STILL_FULL_RES },
+        { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 2U, 0U, QCOM_CAM_MODE_STILL_4_3_30 },
+        { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 1U, 0U, QCOM_CAM_MODE_VIDEO_4_3_BIN_30 },
+        { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 0U, 0U, 0U, QCOM_CAM_MODE_VIDEO_4_3_BIN_30 },
+        { 2112U, 1192U, 4224U, 2384U, 240U, 1U, 0U, 0U, 0U, QCOM_CAM_MODE_VIDEO_1080P_240 },
+        { 2112U, 1192U, 4224U, 2384U, 120U, 1U, 0U, 0U, 0U, QCOM_CAM_MODE_VIDEO_1080P_120 },
+        { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 2U, 0U, QCOM_CAM_MODE_STILL_4_3_30 },
+        { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 1U, 0U, QCOM_CAM_MODE_STILL_4_3_30 },
+        { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, QCOM_CAM_MODE_VIDEO_16_9_60 },
+        { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 1U, 0U, QCOM_CAM_MODE_VIDEO_16_9_30 },
+        { 4224U, 2376U, 4224U, 2376U,  60U, 0U, 0U, 0U, 0U, QCOM_CAM_MODE_VIDEO_4K_30 },
+        { 4224U, 2376U, 4224U, 2376U, 120U, 0U, 0U, 0U, 0U, QCOM_CAM_MODE_VIDEO_1080P_120 },
+        { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 2U, 0U, QCOM_CAM_MODE_VIDEO_4_3_BIN_30 },
+        { 2112U, 1188U, 4224U, 2376U,  60U, 1U, 1U, 1U, 0U, QCOM_CAM_MODE_VIDEO_16_9_60 },
     };
-    for (size_t ci = 0U; ci < 4U; ++ci) {
-        const uint32_t ch = chs[ci];
-        const uint32_t ncfg = fuxi_h16_channel_num_configs(ch, 1U);
-        assert(ncfg >= QCOM_CAM_CORE_MODE_COUNT);
-        for (uint32_t cfg = 0U; cfg < ncfg; ++cfg) {
-            uint8_t cmd0106[288];
-            memset(cmd0106, 0xAA, sizeof(cmd0106));
-            assert(fuxi_h16_fill_sensor_config_cmd(ch, cfg, 1U, cmd0106, sizeof(cmd0106)) == FUXI_H16_CISP_STATUS_OK);
-            const uint8_t *sc = cmd0106 + 0x10U;
-            const uint16_t out_w  = rd16(sc, 0x00U);
-            const uint16_t out_h  = rd16(sc, 0x02U);
-            const uint16_t full_w = rd16(sc, 0x04U);
-            const uint16_t full_h = rd16(sc, 0x06U);
-            const uint16_t bin_h  = rd16(sc, 0x08U);
-            const uint16_t bin_v  = rd16(sc, 0x0AU);
-            const uint32_t fps_q8 = rd32(sc, 0x0CU);
-            const uint32_t min_fp = rd32(sc, 0x10U);
-            const uint32_t raw_bd = rd32(sc, 0x48U);
-            const uint32_t max_it = rd32(sc, 0x64U);
-            const uint32_t min_it = rd32(sc, 0x68U);
-            const uint32_t iso_b  = rd32(sc, 0x6CU);
-            const uint16_t max_ag = rd16(sc, 0x70U);
-            const uint32_t vmax_w = rd32(sc, 0x88U);
-            const uint32_t vmax_h = rd32(sc, 0x8CU);
-            const uint32_t w52    = rd32(sc, 0xD0U);
+    assert_v57_channel_table(FUXI_H16_CH_REAR_WIDE, QCOM_CAM_REAR_MAIN, kExpWide, 16U);
 
-            assert(out_w >= 640U && out_h >= 480U);
-            assert(full_w >= out_w && full_w != 0U); /* STRICTLY non-zero! */
-            assert(full_h >= out_h && full_h != 0U);
-            assert(bin_h >= 1U && bin_v >= 1U);
-            assert(fps_q8 >= (15U << 8) && (fps_q8 & 0x80U) == 0U);
-            assert(min_fp >= 1U);
-            assert(raw_bd == 10U || raw_bd == 8U);
-            assert(max_it > min_it && min_it >= 10U);
-            assert(iso_b == FUXI_H16_ISO_BASE_50_F32_BITS || iso_b == FUXI_H16_ISO_BASE_100_F32_BITS);
-            assert(max_ag >= 256U);
-            assert(vmax_w == out_w && vmax_h == out_h);
-            assert(w52 == 0U); /* Uncompressed linear 420f/420v/BGRA */
+    /* Exact §4.2 ch4 BackSuperWide (0x0972, 18 configs) */
+    static const ExpectedV57Cfg kExpUltra[18] = {
+        { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 1U, 0U, QCOM_CAM_MODE_STILL_4_3_30 },
+        { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 1U, 0U, QCOM_CAM_MODE_STILL_4_3_30 },
+        { 8448U, 6048U, 8448U, 6048U,  30U, 0U, 0U, 0U, 2U, QCOM_CAM_MODE_STILL_FULL_RES },
+        { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 0U, 0U, 0U, QCOM_CAM_MODE_STILL_4_3_30 },
+        { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 1U, 0U, QCOM_CAM_MODE_VIDEO_4_3_BIN_30 },
+        { 2112U, 1188U, 4224U, 2376U, 240U, 1U, 0U, 0U, 0U, QCOM_CAM_MODE_VIDEO_16_9_60 },
+        { 4224U, 2376U, 4224U, 2376U, 120U, 0U, 0U, 0U, 0U, QCOM_CAM_MODE_VIDEO_16_9_60 },
+        { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 2U, 0U, QCOM_CAM_MODE_STILL_4_3_30 },
+        { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 1U, 0U, QCOM_CAM_MODE_STILL_4_3_30 },
+        { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 1U, 2U, 0U, QCOM_CAM_MODE_VIDEO_16_9_30 },
+        { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, QCOM_CAM_MODE_VIDEO_16_9_60 },
+        { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 2U, 0U, QCOM_CAM_MODE_VIDEO_4_3_BIN_30 },
+        { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 0U, 0U, 0U, QCOM_CAM_MODE_STILL_4_3_30 },
+        { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 0U, 0U, 0U, QCOM_CAM_MODE_VIDEO_4K_30 },
+        { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 1U, 0U, QCOM_CAM_MODE_VIDEO_16_9_30 },
+        { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 0U, 0U, 0U, QCOM_CAM_MODE_VIDEO_16_9_30 },
+        { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 2U, 0U, QCOM_CAM_MODE_STILL_4_3_30 },
+        { 2112U, 1188U, 4224U, 2376U,  60U, 1U, 1U, 1U, 0U, QCOM_CAM_MODE_VIDEO_16_9_60 },
+    };
+    assert_v57_channel_table(FUXI_H16_CH_REAR_ULTRAWIDE, QCOM_CAM_REAR_ULTRA, kExpUltra, 18U);
 
-            /* 60 B ExclaveConfig (+0xe4..+0x11f) MUST be all zero when SEL 91 == 0! */
-            for (size_t k = 0xE4U; k < sizeof(cmd0106); ++k) {
-                assert(cmd0106[k] == 0U);
-            }
-        }
-        /* Out-of-range cfg returns 0 / UNSUPPORTED */
-        FuxiH16SensorConfig dummy;
-        assert(fuxi_h16_fill_sensor_config(ch, ncfg, &dummy) == 0);
+    /* Exact §4.3 ch2 FrontSuperWide (0x0914, 13 configs) */
+    static const ExpectedV57Cfg kExpFront[13] = {
+        { 4896U, 4896U, 4896U, 4896U,  60U, 0U, 0U, 0U, 0U, QCOM_CAM_MODE_STILL_4_3_30 },
+        { 4896U, 4896U, 4896U, 4896U,  30U, 0U, 1U, 1U, 0U, QCOM_CAM_MODE_STILL_4_3_30 },
+        { 4896U, 4896U, 4896U, 4896U,  30U, 0U, 1U, 2U, 0U, QCOM_CAM_MODE_STILL_4_3_30 },
+        { 2448U, 2448U, 4896U, 4896U,  60U, 1U, 1U, 1U, 0U, QCOM_CAM_MODE_VIDEO_16_9_60 },
+        { 3680U, 4896U, 3680U, 4896U,  60U, 0U, 0U, 0U, 0U, QCOM_CAM_MODE_STILL_4_3_30 },
+        { 3680U, 4896U, 3680U, 4896U,  30U, 0U, 1U, 2U, 0U, QCOM_CAM_MODE_STILL_4_3_30 },
+        { 3072U, 4896U, 3072U, 4896U,  60U, 0U, 0U, 0U, 0U, QCOM_CAM_MODE_VIDEO_16_9_60 },
+        { 1392U, 2448U, 2784U, 4896U, 120U, 1U, 0U, 0U, 0U, QCOM_CAM_MODE_VIDEO_720P_120 },
+        { 1392U, 2448U, 2784U, 4896U,  60U, 1U, 1U, 1U, 0U, QCOM_CAM_MODE_VIDEO_16_9_60 },
+        { 1840U, 2448U, 3680U, 4896U,  60U, 1U, 1U, 1U, 0U, QCOM_CAM_MODE_VIDEO_16_9_60 },
+        { 2400U, 4224U, 2400U, 4224U,  60U, 0U, 0U, 0U, 0U, QCOM_CAM_MODE_VIDEO_4K_30 },
+        { 2448U, 2448U, 4896U, 4896U,  30U, 1U, 1U, 4U, 0U, QCOM_CAM_MODE_VIDEO_16_9_30 },
+        { 2448U, 1392U, 4896U, 2784U, 120U, 1U, 0U, 0U, 0U, QCOM_CAM_MODE_VIDEO_720P_120 },
+    };
+    assert_v57_channel_table(FUXI_H16_CH_FRONT, QCOM_CAM_FRONT, kExpFront, 13U);
+
+    /* ch1 Rear Tele (0x0973, 6 configs, plain integer ISOBase = 100U, log2 bin = 0) */
+    assert(fuxi_h16_channel_num_configs(FUXI_H16_CH_REAR_TELE, 1U) == 6U);
+    for (uint32_t cfg = 0U; cfg < 6U; ++cfg) {
+        uint8_t cmd0106[288];
+        memset(cmd0106, 0xAA, sizeof(cmd0106));
+        assert(fuxi_h16_fill_sensor_config_cmd(FUXI_H16_CH_REAR_TELE, cfg, 1U, cmd0106, sizeof(cmd0106)) == FUXI_H16_CISP_STATUS_OK);
+        const uint8_t *sc = cmd0106 + 0x10U;
+        assert(rd16(sc, 0x08U) == FUXI_H16_BIN_1X && rd16(sc, 0x0AU) == FUXI_H16_BIN_1X);
+        assert(rd32(sc, 0x10U) == (1U << 8));
+        assert(rd32(sc, 0x48U) == FUXI_H16_RAW_BIT_DEPTH_10);
+        assert(rd32(sc, 0x6CU) == FUXI_H16_ISO_BASE_TELE);
+        assert(sc[0xA4U] == 0U);
+        for (size_t k = 0xE4U; k < sizeof(cmd0106); ++k) assert(cmd0106[k] == 0U);
     }
+    FuxiH16SensorConfig tele_oob;
+    assert(fuxi_h16_fill_sensor_config(FUXI_H16_CH_REAR_TELE, 6U, &tele_oob) == 0);
 
     FuxiH16PoolEntry pools[8];
     const uint32_t n = fuxi_h16_build_pool_reply(FUXI_H16_CH_REAR_WIDE, pools, 8U);
