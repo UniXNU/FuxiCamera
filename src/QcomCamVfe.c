@@ -5,8 +5,8 @@
  */
 #include "QcomCamVfe.h"
 
-int qcom_cam_vfe_wm_start(const QcomCamOps *ops, uint32_t vfe_region, uint8_t wm,
-                          uint64_t initial_pa, uint32_t stride, uint32_t height)
+int qcom_cam_vfe_wm_start_ex(const QcomCamOps *ops, uint32_t vfe_region, int is_lite, uint8_t wm,
+                             uint64_t initial_pa, uint32_t stride, uint32_t height)
 {
     if (!ops || stride == 0U || height == 0U) return -1;
     const uint32_t aligned_stride = (stride + 15U) & ~15U;
@@ -16,47 +16,58 @@ int qcom_cam_vfe_wm_start(const QcomCamOps *ops, uint32_t vfe_region, uint8_t wm
         return -2;
     }
 
-    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_CGC_OVERRIDE, VFE780_WM_CGC_OVERRIDE_ALL);
-    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_TEST_BUS_CTRL, 0U);
-    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_IMAGE_ADDR(wm), (uint32_t)(initial_pa >> 8));
-    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_FRAME_INCR(wm), (uint32_t)(frame_bytes >> 8));
-    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_IMAGE_CFG_0(wm), VFE780_WM_IMAGE_CFG_DEFAULT);
-    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_IMAGE_CFG_2(wm), VFE780_WM_IMAGE_CFG_DEFAULT);
-    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_PACKER_CFG(wm), 0U);
-    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_FRAMEDROP_PER(wm), 0U);
-    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_FRAMEDROP_PAT(wm), 1U);
-    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_IRQ_SUB_PER(wm), 0U);
-    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_IRQ_SUB_PAT(wm), 1U);
-    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_MMU_PREF_CFG(wm), 1U);
-    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_MMU_PREF_MAX(wm), 0xFFFFFFFFU);
-    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_CFG(wm), VFE780_WM_CFG_EN | VFE780_WM_CFG_MODE);
+    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_CGC_OVERRIDE_EX(is_lite), VFE780_WM_CGC_OVERRIDE_ALL);
+    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_TEST_BUS_CTRL_EX(is_lite), 0U);
+    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_IMAGE_ADDR_EX(is_lite, wm), (uint32_t)(initial_pa >> 8));
+    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_FRAME_INCR_EX(is_lite, wm), (uint32_t)(frame_bytes >> 8));
+    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_IMAGE_CFG_0_EX(is_lite, wm), VFE780_WM_IMAGE_CFG_DEFAULT);
+    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_IMAGE_CFG_2_EX(is_lite, wm), VFE780_WM_IMAGE_CFG_DEFAULT);
+    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_PACKER_CFG_EX(is_lite, wm), 0U);
+    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_FRAMEDROP_PER_EX(is_lite, wm), 0U);
+    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_FRAMEDROP_PAT_EX(is_lite, wm), 1U);
+    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_IRQ_SUB_PER_EX(is_lite, wm), 0U);
+    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_IRQ_SUB_PAT_EX(is_lite, wm), 1U);
+    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_MMU_PREF_CFG_EX(is_lite, wm), 1U);
+    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_MMU_PREF_MAX_EX(is_lite, wm), 0xFFFFFFFFU);
+    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_CFG_EX(is_lite, wm), VFE780_WM_CFG_EN | VFE780_WM_CFG_MODE);
     return 0;
+}
+
+int qcom_cam_vfe_wm_update_ex(const QcomCamOps *ops, uint32_t vfe_region, int is_lite, uint8_t wm,
+                              uint64_t pa)
+{
+    if (!ops || pa == 0ULL || (pa & 0xFFULL) != 0ULL || pa >= VFE780_MAX_PA) return -1;
+    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_IMAGE_ADDR_EX(is_lite, wm), (uint32_t)(pa >> 8));
+    return 0;
+}
+
+void qcom_cam_vfe_wm_stop_ex(const QcomCamOps *ops, uint32_t vfe_region, int is_lite, uint8_t wm)
+{
+    if (!ops) return;
+    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_CFG_EX(is_lite, wm), 0U);
+}
+
+int qcom_cam_vfe_wm_start(const QcomCamOps *ops, uint32_t vfe_region, uint8_t wm,
+                          uint64_t initial_pa, uint32_t stride, uint32_t height)
+{
+    return qcom_cam_vfe_wm_start_ex(ops, vfe_region, 1, wm, initial_pa, stride, height);
 }
 
 int qcom_cam_vfe_wm_update(const QcomCamOps *ops, uint32_t vfe_region, uint8_t wm, uint64_t pa)
 {
-    if (!ops || pa == 0ULL || (pa & 0xFFULL) != 0ULL || pa >= VFE780_MAX_PA) return -1;
-    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_IMAGE_ADDR(wm), (uint32_t)(pa >> 8));
-    return 0;
+    return qcom_cam_vfe_wm_update_ex(ops, vfe_region, 1, wm, pa);
 }
 
 void qcom_cam_vfe_wm_stop(const QcomCamOps *ops, uint32_t vfe_region, uint8_t wm)
 {
-    if (!ops) return;
-    ops->wr32(ops->ctx, vfe_region, VFE780_BUS_WM_CFG(wm), 0U);
+    qcom_cam_vfe_wm_stop_ex(ops, vfe_region, 1, wm);
 }
+
+static const uint8_t kSmmuAddrBits[6] QCOM_CAM_RO_DATA = { 32U, 36U, 40U, 42U, 44U, 48U };
 
 static uint32_t smmu_addr_bits(uint32_t code)
 {
-    switch (code) {
-    case 0U: return 32U;
-    case 1U: return 36U;
-    case 2U: return 40U;
-    case 3U: return 42U;
-    case 4U: return 44U;
-    case 5U: return 48U;
-    default: return 0U;
-    }
+    return (code < 6U) ? (uint32_t)kSmmuAddrBits[code] : 0U;
 }
 
 int qcom_cam_smmu_ensure_bypass_range(const QcomCamOps *ops, uint64_t dma_pa,

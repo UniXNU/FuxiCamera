@@ -8,6 +8,9 @@ typedef struct {
     uint32_t cur_cnt[2][2];
     uint32_t exec_cnt[2][2];
     uint32_t irq_status;
+    uint32_t last_irq_clear;
+    uint32_t last_reset_cmd;
+    uint32_t last_halt_req;
     uint32_t scl[2], sda0[2], sda1[2], sda2[2], misc[2];
     uint32_t rd_words[16];
     uint32_t rd_level;
@@ -15,7 +18,28 @@ typedef struct {
     int      inject_nack_once;
     uint32_t halt_cnt;
     uint32_t rst_cnt;
+    uint32_t lock_cnt[2];
+    uint32_t unlock_cnt[2];
+    int      lock_depth[2];
 } FakeCci;
+
+static void cci_lock_cb(void *ctx, uint32_t cci_idx)
+{
+    FakeCci *c = (FakeCci *)ctx;
+    assert(cci_idx < 2U);
+    assert(c->lock_depth[cci_idx] == 0);
+    c->lock_depth[cci_idx]++;
+    c->lock_cnt[cci_idx]++;
+}
+
+static void cci_unlock_cb(void *ctx, uint32_t cci_idx)
+{
+    FakeCci *c = (FakeCci *)ctx;
+    assert(cci_idx < 2U);
+    assert(c->lock_depth[cci_idx] == 1);
+    c->lock_depth[cci_idx]--;
+    c->unlock_cnt[cci_idx]++;
+}
 
 static uint32_t cci_rd(void *ctx, uint32_t region, uint32_t off)
 {
@@ -43,23 +67,38 @@ static void cci_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val)
     FakeCci *c = (FakeCci *)ctx;
     if (off == CCI2_RESET_CMD) {
         c->rst_cnt++;
+        c->last_reset_cmd = val;
         c->irq_status |= CCI2_IRQ_RST_DONE_ACK;
-        c->cur_cnt[0][0] = c->cur_cnt[0][1] = c->cur_cnt[1][0] = c->cur_cnt[1][1] = 0U;
+        if (val == CCI2_RESET_CMD_M0_MASK) {
+            c->cur_cnt[0][0] = c->cur_cnt[0][1] = 0U;
+        } else if (val == CCI2_RESET_CMD_M1_MASK) {
+            c->cur_cnt[1][0] = c->cur_cnt[1][1] = 0U;
+        } else {
+            c->cur_cnt[0][0] = c->cur_cnt[0][1] = c->cur_cnt[1][0] = c->cur_cnt[1][1] = 0U;
+        }
         return;
     }
-    if (off == CCI2_IRQ_CLEAR_0) { c->irq_status &= ~val; return; }
-    if (off == CCI2_HALT_REQ) { c->halt_cnt++; return; }
+    if (off == CCI2_IRQ_CLEAR_0) {
+        c->last_irq_clear = val;
+        c->irq_status &= ~val;
+        return;
+    }
+    if (off == CCI2_HALT_REQ) {
+        c->halt_cnt++;
+        c->last_halt_req = val;
+        return;
+    }
     if (off == CCI2_QUEUE_START) {
         for (uint32_t m = 0; m < 2U; m++) {
             for (uint32_t q = 0; q < 2U; q++) {
                 if (val & (1U << (m * 2U + q))) {
                     if (c->inject_nack_once) {
                         c->inject_nack_once = 0;
-                        c->irq_status = (m == 0U) ? CCI2_IRQ_M0_Q0_NACK_ERR : CCI2_IRQ_M1_Q0_NACK_ERR;
+                        c->irq_status |= (m == 0U) ? CCI2_IRQ_M0_Q0_NACK_ERR : CCI2_IRQ_M1_Q0_NACK_ERR;
                     } else if (q == 0U) {
-                        c->irq_status = (m == 0U) ? CCI2_IRQ_M0_Q0_REPORT : CCI2_IRQ_M1_Q0_REPORT;
+                        c->irq_status |= (m == 0U) ? CCI2_IRQ_M0_Q0_REPORT : CCI2_IRQ_M1_Q0_REPORT;
                     } else {
-                        c->irq_status = (m == 0U) ? CCI2_IRQ_M0_RD_DONE : CCI2_IRQ_M1_RD_DONE;
+                        c->irq_status |= (m == 0U) ? CCI2_IRQ_M0_RD_DONE : CCI2_IRQ_M1_RD_DONE;
                     }
                     c->cur_cnt[m][q] = 0U;
                 }
@@ -110,11 +149,15 @@ int main(void)
     assert(rw[1] == (CCI2_OP_READ | (3U << 4)));
     assert(qcom_cam_cci_encode_read(0x10U, 13U, rw) == 0U);
 
-    /* 3. Reset, reg16 read with dummy byte 0 strip (3-byte sensor ID) */
+    /* 3. Cold reset, reg16 read with dummy byte 0 strip (3-byte sensor ID) */
     FakeCci fc;
     memset(&fc, 0, sizeof(fc));
-    const QcomCamOps ops = { &fc, cci_rd, cci_wr, NULL, NULL, NULL, NULL, NULL, NULL };
+    const QcomCamOps ops = {
+        &fc, cci_rd, cci_wr, NULL, NULL, NULL, NULL, NULL, NULL,
+        cci_lock_cb, cci_unlock_cb, NULL, NULL
+    };
     assert(qcom_cam_cci_reset_init(&ops, QCOM_CAM_REG_CCI1, 1, QCOM_CAM_CCI_FAST) == 1);
+    assert(fc.last_reset_cmd == CCI2_RESET_CMD_MASK);
     assert(fc.scl[0] == ((38U << 16) | 56U) && fc.scl[1] == ((38U << 16) | 56U));
 
     fc.rd_words[0] = 0x443256AAU; /* byte 0 (0xAA) = dummy status, bytes 1..3 = 0x56, 0x32, 0x44 */
@@ -143,11 +186,45 @@ int main(void)
     for (uint32_t i = 0U; i < 52U; i++) assert(burst_out[i] == (uint8_t)(0x10U + i));
     assert(qcom_cam_cci_read_burst(&ops, QCOM_CAM_REG_CCI0, 1U, 0x3EU, burst_out, 129U) == CCI2_ERR_BAD_LEN);
 
-    /* 5. NACK error triggers halt + master reset recovery */
+    /* 5. Per-master reset & master-scoped IRQ isolation (M0=0x3F1, M1=0x3F001) */
+    fc.scl[0] = 0x11111111U;
+    fc.scl[1] = 0x22222222U;
+    fc.irq_status = CCI2_IRQ_M1_Q0_REPORT; /* Pending sibling M1 IRQ must survive M0 reset! */
+    assert(qcom_cam_cci_reset_master(&ops, QCOM_CAM_REG_CCI0, 0U, 1, QCOM_CAM_CCI_FAST) == 1);
+    assert(fc.last_reset_cmd == CCI2_RESET_CMD_M0_MASK);
+    assert(fc.scl[0] == ((38U << 16) | 56U));
+    assert(fc.scl[1] == 0x22222222U); /* M1 timing untouched */
+    assert((fc.irq_status & CCI2_IRQ_M1_Q0_REPORT) != 0U);
+    assert((fc.last_irq_clear & CCI2_IRQ_M1_MASK) == 0U);
+
+    fc.irq_status = CCI2_IRQ_M0_Q0_REPORT; /* Pending sibling M0 IRQ must survive M1 reset! */
+    assert(qcom_cam_cci_reset_master(&ops, QCOM_CAM_REG_CCI0, 1U, 1, QCOM_CAM_CCI_FAST_PLUS) == 1);
+    assert(fc.last_reset_cmd == CCI2_RESET_CMD_M1_MASK);
+    assert(fc.scl[0] == ((38U << 16) | 56U)); /* M0 timing untouched */
+    assert(fc.scl[1] == ((16U << 16) | 22U));
+    assert((fc.irq_status & CCI2_IRQ_M0_Q0_REPORT) != 0U);
+    assert((fc.last_irq_clear & CCI2_IRQ_M0_MASK) == 0U);
+
+    /* Transaction on M0 clears ONLY M0 bits, NEVER clobbers sibling M1 pending IRQ! */
+    fc.irq_status = CCI2_IRQ_M1_RD_DONE;
+    assert(qcom_cam_cci_write_reg(&ops, QCOM_CAM_REG_CCI0, 0U, 0x36U, 0x0100U, 0x01U, 1U) == 0U);
+    assert((fc.irq_status & CCI2_IRQ_M1_RD_DONE) != 0U);
+    assert(fc.last_irq_clear != 0xFFFFFFFFU);
+    assert((fc.last_irq_clear & CCI2_IRQ_M1_MASK) == 0U);
+
+    /* 6. NACK error on M1 triggers M1-only halt + M1-only reset, preserving sibling M0 IRQ */
+    fc.irq_status = CCI2_IRQ_M0_Q0_REPORT;
     fc.inject_nack_once = 1;
+    const uint32_t pre_rst = fc.rst_cnt;
     uint32_t err = qcom_cam_cci_write_reg(&ops, QCOM_CAM_REG_CCI0, 1U, 0x10U, 0x0202U, 0x0600U, 2U);
     assert(err == CCI2_IRQ_M1_Q0_NACK_ERR);
-    assert(fc.halt_cnt == 1U && fc.rst_cnt == 2U);
+    assert(fc.halt_cnt == 1U && fc.last_halt_req == (1U << 1));
+    assert(fc.rst_cnt == pre_rst + 1U && fc.last_reset_cmd == CCI2_RESET_CMD_M1_MASK);
+    assert((fc.irq_status & CCI2_IRQ_M0_Q0_REPORT) != 0U);
+
+    /* 7. Per-controller CCI0 / CCI1 locks balanced & independently acquired */
+    assert(fc.lock_cnt[0] > 0U && fc.lock_cnt[0] == fc.unlock_cnt[0] && fc.lock_depth[0] == 0);
+    assert(fc.lock_cnt[1] > 0U && fc.lock_cnt[1] == fc.unlock_cnt[1] && fc.lock_depth[1] == 0);
 
     printf("PASS cam_cci_host\n");
     return 0;

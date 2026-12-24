@@ -42,7 +42,7 @@ int main(void)
 
     FakePhy fp;
     memset(&fp, 0, sizeof(fp));
-    const QcomCamOps ops = { &fp, phy_rd, phy_wr, phy_ud, NULL, NULL, NULL, NULL, NULL };
+    const QcomCamOps ops = { &fp, phy_rd, phy_wr, phy_ud, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
     qcom_cam_csiphy_enable(&ops, QCOM_CAM_REG_CSIPHY0, 4U, four_lanes, 850000000ULL, 400000000ULL);
     /* 4 CMN setup + 100 lane regs + 11 IRQ mask clears = 115 writes */
     assert(fp.count == 115U);

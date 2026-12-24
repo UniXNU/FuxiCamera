@@ -76,14 +76,17 @@ uint32_t qcom_cam_vcm_standby(const QcomCamOps *ops, QcomCamSensorId id)
     return err;
 }
 
-uint32_t qcom_cam_vcm_set_dac(const QcomCamOps *ops, QcomCamSensorId id, uint16_t dac)
+uint32_t qcom_cam_vcm_set_dac_ex(const QcomCamOps *ops, QcomCamSensorId id, uint16_t dac, uint8_t data_bits)
 {
     if (!ops || !qcom_cam_sensor_has_vcm(id)) return CCI2_ERR_BAD_ARG;
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
     if (!d) return CCI2_ERR_BAD_ARG;
 
-    if (dac > FUXI_VCM_DAC_MAX) dac = FUXI_VCM_DAC_MAX;
-    const uint16_t raw = (uint16_t)((dac & 0x03FFU) << 6);
+    const int is12 = (data_bits == 12U);
+    const uint16_t max_dac = is12 ? FUXI_VCM_DAC_MAX_12B : FUXI_VCM_DAC_MAX;
+    const uint32_t shift   = is12 ? 4U : 6U;
+    if (dac > max_dac) dac = max_dac;
+    const uint16_t raw = (uint16_t)((dac & max_dac) << shift);
     const uint8_t cmd[3] = {
         0x00U,
         (uint8_t)(raw >> 8),
@@ -92,43 +95,142 @@ uint32_t qcom_cam_vcm_set_dac(const QcomCamOps *ops, QcomCamSensorId id, uint16_
     return qcom_cam_cci_write(ops, d->cci_region, d->cci_master, FUXI_VCM_AK7314_ADDR7, cmd, 3U);
 }
 
-uint32_t qcom_cam_vcm_step_to(const QcomCamOps *ops, QcomCamSensorId id, uint16_t from_dac, uint16_t to_dac)
+uint32_t qcom_cam_vcm_step_to_ex(const QcomCamOps *ops, QcomCamSensorId id, uint16_t from_dac,
+                                 uint16_t to_dac, uint8_t data_bits)
 {
     if (!ops || !qcom_cam_sensor_has_vcm(id)) return CCI2_ERR_BAD_ARG;
-    if (from_dac > FUXI_VCM_DAC_MAX) from_dac = FUXI_VCM_DAC_MAX;
-    if (to_dac   > FUXI_VCM_DAC_MAX) to_dac   = FUXI_VCM_DAC_MAX;
+    const int is12 = (data_bits == 12U);
+    const uint16_t max_dac = is12 ? FUXI_VCM_DAC_MAX_12B : FUXI_VCM_DAC_MAX;
+    const int32_t max_step = is12 ? 256 : 64;
+    if (from_dac > max_dac) from_dac = max_dac;
+    if (to_dac   > max_dac) to_dac   = max_dac;
 
-    /* Ringing-controlled ramp: max 64 DAC codes per 1 ms step */
+    /* Ringing-controlled ramp: max 64 (10b) / 256 (12b) DAC codes per 1 ms step */
     int32_t cur = (int32_t)from_dac;
     const int32_t dst = (int32_t)to_dac;
     if (cur == dst) {
-        return qcom_cam_vcm_set_dac(ops, id, to_dac);
+        return qcom_cam_vcm_set_dac_ex(ops, id, to_dac, data_bits);
     }
     for (uint32_t iter = 0U; iter < 20U && cur != dst; iter++) {
         int32_t delta = dst - cur;
-        if (delta > 64)       delta = 64;
-        else if (delta < -64) delta = -64;
+        if (delta > max_step)       delta = max_step;
+        else if (delta < -max_step) delta = -max_step;
         cur += delta;
-        const uint32_t err = qcom_cam_vcm_set_dac(ops, id, (uint16_t)cur);
+        const uint32_t err = qcom_cam_vcm_set_dac_ex(ops, id, (uint16_t)cur, data_bits);
         if (err != 0U) return err;
         if (cur != dst) focus_msleep(ops, 1U);
     }
     return 0U;
 }
 
-uint32_t qcom_cam_vcm_read_hall(const QcomCamOps *ops, QcomCamSensorId id, uint16_t *out_dac)
+uint32_t qcom_cam_vcm_read_hall_ex(const QcomCamOps *ops, QcomCamSensorId id, uint8_t data_bits,
+                                   uint16_t *out_dac)
 {
     if (!ops || !out_dac || !qcom_cam_sensor_has_vcm(id)) return CCI2_ERR_BAD_ARG;
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
     if (!d) return CCI2_ERR_BAD_ARG;
 
+    const uint32_t shift = (data_bits == 12U) ? 4U : 6U;
     uint8_t buf[2] = { 0U, 0U };
     const uint32_t err = qcom_cam_cci_read_reg(ops, d->cci_region, d->cci_master,
                                                FUXI_VCM_AK7314_ADDR7, 0x0084U, 1U, buf, 2U);
     if (err != 0U) return err;
     const uint16_t raw = (uint16_t)(((uint16_t)buf[0] << 8) | buf[1]);
-    *out_dac = (uint16_t)(raw >> 6);
+    *out_dac = (uint16_t)(raw >> shift);
     return 0U;
+}
+
+/*
+ * Official Xiaomi Park-Lens Soft-Landing Curve (com.qti.actuator.fuxi_*_ak7314_*.so @ 0x3EE0).
+ * Eliminates audible lens click & mechanical impact before AK7314 standby (0x02 = 0x40).
+ */
+uint32_t qcom_cam_vcm_park_lens(const QcomCamOps *ops, QcomCamSensorId id, uint16_t cur_dac,
+                                uint8_t data_bits, int park_high,
+                                uint16_t *out_final_dac, uint32_t *out_steps)
+{
+    if (!ops || !qcom_cam_sensor_has_vcm(id)) return CCI2_ERR_BAD_ARG;
+    const int is12 = (data_bits == 12U);
+    const int32_t scale   = is12 ? 4 : 1;
+    const int32_t max_dac = is12 ? (int32_t)FUXI_VCM_DAC_MAX_12B : (int32_t)FUXI_VCM_DAC_MAX;
+    int32_t cur = (int32_t)cur_dac;
+    if (cur > max_dac) cur = max_dac;
+    uint32_t steps = 0U;
+
+    if (!park_high) {
+        const int32_t enter_lo = ((id == QCOM_CAM_REAR_TELE) ? 311 : 111) * scale;
+        const int32_t stop_lo  = ((id == QCOM_CAM_REAR_TELE) ? 310 : 110) * scale;
+        const int32_t knee_hi  = ((id == QCOM_CAM_REAR_TELE) ? 401 : 301) * scale;
+        const int32_t knee_val = ((id == QCOM_CAM_REAR_TELE) ? 400 : 300) * scale;
+        const int32_t asymp    = ((id == QCOM_CAM_REAR_TELE) ? 300 : 100) * scale;
+        const int32_t min_step = 10 * scale;
+
+        while (steps < 50U && cur >= enter_lo) {
+            int32_t next;
+            if (cur >= knee_hi) {
+                next = knee_val;
+            } else {
+                next = asymp + ((cur - asymp) * 4) / 10;
+                if (cur - next < min_step) next = cur - min_step;
+                if (next < asymp) next = asymp;
+            }
+            const uint32_t err = qcom_cam_vcm_set_dac_ex(ops, id, (uint16_t)next, data_bits);
+            if (err != 0U) {
+                if (out_final_dac) *out_final_dac = (uint16_t)cur;
+                if (out_steps) *out_steps = steps;
+                return err;
+            }
+            cur = next;
+            steps++;
+            focus_msleep(ops, 10U);
+            if (cur < stop_lo) break;
+        }
+    } else {
+        const int32_t stop_hi  = 840 * scale;
+        const int32_t knee_lo  = ((id == QCOM_CAM_REAR_TELE) ? 699 : 649) * scale;
+        const int32_t knee_val = ((id == QCOM_CAM_REAR_TELE) ? 700 : 650) * scale;
+        const int32_t asymp    = 850 * scale;
+        const int32_t min_step = 10 * scale;
+
+        while (steps < 50U && cur <= stop_hi) {
+            int32_t next;
+            if (cur <= knee_lo) {
+                next = knee_val;
+            } else {
+                next = asymp - ((asymp - cur) * 4) / 10;
+                if (next - cur < min_step) next = cur + min_step;
+                if (next > asymp) next = asymp;
+            }
+            const uint32_t err = qcom_cam_vcm_set_dac_ex(ops, id, (uint16_t)next, data_bits);
+            if (err != 0U) {
+                if (out_final_dac) *out_final_dac = (uint16_t)cur;
+                if (out_steps) *out_steps = steps;
+                return err;
+            }
+            cur = next;
+            steps++;
+            focus_msleep(ops, 10U);
+            if (cur > stop_hi) break;
+        }
+    }
+
+    if (out_final_dac) *out_final_dac = (uint16_t)cur;
+    if (out_steps) *out_steps = steps;
+    return 0U;
+}
+
+uint32_t qcom_cam_vcm_set_dac(const QcomCamOps *ops, QcomCamSensorId id, uint16_t dac)
+{
+    return qcom_cam_vcm_set_dac_ex(ops, id, dac, 10U);
+}
+
+uint32_t qcom_cam_vcm_step_to(const QcomCamOps *ops, QcomCamSensorId id, uint16_t from_dac, uint16_t to_dac)
+{
+    return qcom_cam_vcm_step_to_ex(ops, id, from_dac, to_dac, 10U);
+}
+
+uint32_t qcom_cam_vcm_read_hall(const QcomCamOps *ops, QcomCamSensorId id, uint16_t *out_dac)
+{
+    return qcom_cam_vcm_read_hall_ex(ops, id, 10U, out_dac);
 }
 
 /* =========================================================================
@@ -297,7 +399,9 @@ static uint32_t ois_bu24721_init(const QcomCamOps *ops, const QcomCamSensorDesc 
     QcomCamOisVariant var = QCOM_CAM_OIS_VARIANT_WIDE_SEMCO;
     if (d->id == QCOM_CAM_REAR_MAIN) {
         if (fw == FUXI_OIS_FW_WIDE_SUNNY_II ||
-            (cal && cal->module_valid && cal->module_id == FUXI_MOD_ID_WIDE_SUNNY_II)) {
+            (cal && cal->module_valid &&
+             (cal->module_id == FUXI_MOD_ID_WIDE_SUNNY_II ||
+              (cal->vendor_id == FUXI_VENDOR_ID_SUNNY && cal->sensor_id_tag == FUXI_MOD_ID_WIDE_SUNNY_II)))) {
             var = QCOM_CAM_OIS_VARIANT_WIDE_SUNNY_II;
         } else {
             var = QCOM_CAM_OIS_VARIANT_WIDE_SEMCO;
@@ -451,9 +555,9 @@ uint32_t qcom_cam_ois_init(const QcomCamOps *ops, QcomCamSensorId id,
         return CCI2_ERR_BAD_ARG;
     }
 
-    /* Automatic variant dispatch: Tele II module_id 0x72 goes straight to BU24618 SRAM download */
+    /* Automatic variant dispatch: Tele II module_id/sensor_id_tag 0x72 goes straight to BU24618 */
     if (id == QCOM_CAM_REAR_TELE && cal && cal->module_valid &&
-        cal->module_id == FUXI_MOD_ID_TELE_SEMCO_II) {
+        (cal->module_id == FUXI_MOD_ID_TELE_SEMCO_II || cal->sensor_id_tag == FUXI_MOD_ID_TELE_SEMCO_II)) {
         const uint32_t err = ois_bu24618_init(ops, d, cal, &info);
         info.init_err = err;
         if (out_info) *out_info = info;
@@ -674,7 +778,8 @@ uint32_t qcom_cam_ois_apply_af_drift(const QcomCamOps *ops, QcomCamSensorId id,
     if (!d) return CCI2_ERR_BAD_ARG;
 
     int16_t dx = 0, dy = 0;
-    qcom_cam_ois_interp_af_drift(&cal->ois_cal, af_dac, &dx, &dy);
+    const uint16_t dac10 = (cal->vcm_data_bits == 12U) ? (uint16_t)(af_dac >> 2) : af_dac;
+    qcom_cam_ois_interp_af_drift(&cal->ois_cal, dac10, &dx, &dy);
 
     uint32_t err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master,
                                           FUXI_OIS_ROHM_ADDR7, 0xF174U, (uint16_t)dx, 2U);
@@ -859,6 +964,9 @@ void qcom_cam_eeprom_defaults(QcomCamEepromCal *out_cal)
 {
     if (!out_cal) return;
     for (size_t i = 0U; i < sizeof(*out_cal); i++) ((uint8_t *)out_cal)[i] = 0U;
+    out_cal->vcm_data_bits     = 10U;
+    out_cal->vcm_shift         = 6U;
+    out_cal->vcm_dac_max       = FUXI_VCM_DAC_MAX;
     out_cal->af_inf_dac        = FUXI_VCM_DEFAULT_INF_DAC;
     out_cal->af_macro_dac      = FUXI_VCM_DEFAULT_MACRO_DAC;
     out_cal->af_hyperfocal_dac = FUXI_VCM_DEFAULT_HYPER_DAC;
@@ -883,10 +991,19 @@ int qcom_cam_eeprom_parse(QcomCamSensorId id, const uint8_t *hdr, uint32_t len, 
     qcom_cam_eeprom_defaults(out_cal);
     out_cal->present = 1U;
 
-    /* Block 0: Module Info [0x00..0x24] (hdr[0x01] carries module/vendor ID for variant auto-select) */
+    /* Block 0: Module Info [0x00..0x24] (hdr[0x01]=vendor/moduleId, hdr[0x0C]=sensorId) */
     if (hdr[0x00U] == 0x01U && qcom_cam_eeprom_checksum(hdr, 0x01U, 0x23U) == hdr[0x24U]) {
-        out_cal->module_valid = 1U;
-        out_cal->module_id    = hdr[0x01U];
+        out_cal->module_valid  = 1U;
+        out_cal->module_id     = hdr[0x01U];
+        out_cal->vendor_id     = hdr[0x01U];
+        out_cal->sensor_id_tag = hdr[0x0CU];
+        if (id == QCOM_CAM_REAR_MAIN &&
+            (hdr[0x01U] == FUXI_MOD_ID_WIDE_SUNNY_II ||
+             (hdr[0x01U] == FUXI_VENDOR_ID_SUNNY && hdr[0x0CU] == FUXI_MOD_ID_WIDE_SUNNY_II))) {
+            out_cal->vcm_data_bits = 12U;
+            out_cal->vcm_shift     = 4U;
+            out_cal->vcm_dac_max   = FUXI_VCM_DAC_MAX_12B;
+        }
     }
 
     /* Block 1: AF Calibration [0x27..0x43] (Wide IMX800 & Tele S5K3K1) */
@@ -897,7 +1014,13 @@ int qcom_cam_eeprom_parse(QcomCamSensorId id, const uint8_t *hdr, uint32_t len, 
         const uint16_t d1 = rd_be16(hdr + 0x31U);
         const uint16_t lo = (d0 < d1) ? d0 : d1;
         const uint16_t hi = (d0 < d1) ? d1 : d0;
-        if (lo >= 1U && hi <= FUXI_VCM_DAC_MAX && (hi - lo) >= 32U) {
+        if (id == QCOM_CAM_REAR_MAIN && hi > FUXI_VCM_DAC_MAX && hi <= FUXI_VCM_DAC_MAX_12B) {
+            out_cal->vcm_data_bits = 12U;
+            out_cal->vcm_shift     = 4U;
+            out_cal->vcm_dac_max   = FUXI_VCM_DAC_MAX_12B;
+        }
+        const uint16_t min_span = (out_cal->vcm_data_bits == 12U) ? 128U : 32U;
+        if (lo >= 1U && hi <= out_cal->vcm_dac_max && (hi - lo) >= min_span) {
             out_cal->af_valid          = 1U;
             out_cal->af_inf_dac        = lo;
             out_cal->af_macro_dac      = hi;
@@ -1236,6 +1359,362 @@ uint32_t qcom_cam_eeprom_read_lsc(const QcomCamOps *ops, QcomCamSensorId id, Qco
 }
 
 /* =========================================================================
+ * Xiaomi 13 PDAF2D (17x13 GainMaps + 8x6 DCC + Q29 OffsetMaps),
+ * IMX800 LRC/SPC (432B -> 0x7E00) & QSC (3456B -> 0x1000) EEPROM Parsers
+ *
+ * CRITICAL GUARD: S5K3K1 has SPCSettings.isAvailable = 0 (inert template
+ * offsets 0x07A7/0x07AB overlap leftGainMap 0x0768..0x0921). NEVER read or
+ * upload SPC/LRC/QSC on S5K3K1!
+ * ========================================================================= */
+
+static inline uint16_t bswap16(uint16_t v)
+{
+    return (uint16_t)((v >> 8) | (v << 8));
+}
+
+static inline uint32_t bswap32(uint32_t v)
+{
+    return ((v & 0x000000FFU) << 24) | ((v & 0x0000FF00U) << 8) |
+           ((v & 0x00FF0000U) >> 8)  | ((v & 0xFF000000U) >> 24);
+}
+
+typedef struct PdafStreamParser {
+    int             is_imx800;
+    uint32_t        total_len;
+    uint32_t        sum;
+    uint8_t         flag;
+    uint8_t         csum_byte;
+    uint8_t         hdr_bytes[6];
+    uint8_t         dcc_hdr_bytes[6];
+    uint8_t         cur_bytes[4];
+    QcomCamPdafMap *map;
+} PdafStreamParser;
+
+static void pdaf_parser_init(PdafStreamParser *p, int is_imx800, QcomCamPdafMap *map)
+{
+    for (size_t i = 0U; i < sizeof(*p); i++) ((uint8_t *)p)[i] = 0U;
+    for (size_t i = 0U; i < sizeof(*map); i++) ((uint8_t *)map)[i] = 0U;
+    p->is_imx800 = is_imx800;
+    p->total_len = is_imx800 ? FUXI_EEPROM_IMX800_PDAF_BYTES : FUXI_EEPROM_S5K3K1_PDAF_BYTES;
+    p->map       = map;
+}
+
+static inline void pdaf_feed_u16_arr(uint16_t *dst, uint32_t rel, uint8_t b, uint8_t *scratch)
+{
+    if ((rel & 1U) == 0U) {
+        scratch[0] = b;
+    } else {
+        dst[rel >> 1] = (uint16_t)(((uint16_t)scratch[0] << 8) | (uint16_t)b);
+    }
+}
+
+static inline void pdaf_feed_i16_arr(int16_t *dst, uint32_t rel, uint8_t b, uint8_t *scratch)
+{
+    if ((rel & 1U) == 0U) {
+        scratch[0] = b;
+    } else {
+        dst[rel >> 1] = (int16_t)(((uint16_t)scratch[0] << 8) | (uint16_t)b);
+    }
+}
+
+static inline void pdaf_feed_i32_arr(int32_t *dst, uint32_t rel, uint8_t b, uint8_t *scratch)
+{
+    const uint32_t lane = rel & 3U;
+    scratch[lane] = b;
+    if (lane == 3U) {
+        dst[rel >> 2] = (int32_t)rd_be32(scratch);
+    }
+}
+
+static void pdaf_parser_feed(PdafStreamParser *p, uint32_t off, uint8_t b)
+{
+    if (off == 0U) {
+        p->flag = b;
+        return;
+    }
+    if (off == p->total_len - 1U) {
+        p->csum_byte = b;
+        return;
+    }
+    if (off >= p->total_len) return;
+    p->sum += (uint32_t)b;
+
+    if (off >= 0x0002U && off <= 0x0007U) {
+        p->hdr_bytes[off - 0x0002U] = b;
+    } else if (off >= 0x0008U && off < 0x01C2U) {
+        pdaf_feed_u16_arr(p->map->left_gm, off - 0x0008U, b, p->cur_bytes);
+    } else if (off >= 0x01C2U && off < 0x037CU) {
+        pdaf_feed_u16_arr(p->map->right_gm, off - 0x01C2U, b, p->cur_bytes);
+    } else if (p->is_imx800) {
+        if (off >= 0x037CU && off < 0x0536U) {
+            pdaf_feed_u16_arr(p->map->up_gm, off - 0x037CU, b, p->cur_bytes);
+        } else if (off >= 0x0536U && off < 0x06F0U) {
+            pdaf_feed_u16_arr(p->map->down_gm, off - 0x0536U, b, p->cur_bytes);
+        } else if (off >= 0x06F2U && off <= 0x06F5U) {
+            p->dcc_hdr_bytes[off - 0x06F2U] = b;
+        } else if (off >= 0x06F6U && off < 0x0756U) {
+            pdaf_feed_i16_arr(p->map->dcc_h_q, off - 0x06F6U, b, p->cur_bytes);
+        } else if (off >= 0x0756U && off < 0x07B6U) {
+            pdaf_feed_i16_arr(p->map->dcc_v_q, off - 0x0756U, b, p->cur_bytes);
+        } else if (off >= 0x0943U && off < 0x0A03U) {
+            pdaf_feed_i32_arr(p->map->off_cal1_h_q29, off - 0x0943U, b, p->cur_bytes);
+        } else if (off >= 0x0A03U && off < 0x0AC3U) {
+            pdaf_feed_i32_arr(p->map->off_cal2_h_q29, off - 0x0A03U, b, p->cur_bytes);
+        } else if (off >= 0x0AC3U && off < 0x0B83U) {
+            pdaf_feed_i32_arr(p->map->off_cal2_v_q29, off - 0x0AC3U, b, p->cur_bytes);
+        } else if (off >= 0x0B83U && off < 0x0C43U) {
+            pdaf_feed_i32_arr(p->map->off_cal0_h_q29, off - 0x0B83U, b, p->cur_bytes);
+        }
+    } else {
+        if (off >= 0x037CU && off <= 0x0381U) {
+            p->dcc_hdr_bytes[off - 0x037CU] = b;
+        } else if (off >= 0x0382U && off < 0x03E2U) {
+            pdaf_feed_i16_arr(p->map->dcc_h_q, off - 0x0382U, b, p->cur_bytes);
+        }
+    }
+}
+
+static int pdaf_parser_finish(PdafStreamParser *p)
+{
+    QcomCamPdafMap *m = p->map;
+    if (p->flag != 0x01U) return -2;
+    const uint8_t expected_csum = (uint8_t)((p->sum % 255U) + 1U);
+    if (expected_csum != p->csum_byte) return -3;
+
+    uint16_t ver   = rd_be16(p->hdr_bytes + 0U);
+    uint16_t gm_w  = rd_be16(p->hdr_bytes + 2U);
+    uint16_t gm_h  = rd_be16(p->hdr_bytes + 4U);
+    uint16_t qfmt  = p->is_imx800 ? 4U : rd_be16(p->dcc_hdr_bytes + 0U);
+    uint16_t dcc_w = rd_be16(p->dcc_hdr_bytes + (p->is_imx800 ? 0U : 2U));
+    uint16_t dcc_h = rd_be16(p->dcc_hdr_bytes + (p->is_imx800 ? 2U : 4U));
+
+    /* Runtime endianness self-check guard (spec §2.1) */
+    uint8_t le_fallback = 0U;
+    if (gm_w == 0x1100U && gm_h == 0x0D00U) {
+        le_fallback = 1U;
+        ver   = bswap16(ver);
+        gm_w  = bswap16(gm_w);
+        gm_h  = bswap16(gm_h);
+        if (!p->is_imx800) qfmt = bswap16(qfmt);
+        dcc_w = bswap16(dcc_w);
+        dcc_h = bswap16(dcc_h);
+        for (uint32_t i = 0U; i < FUXI_EEPROM_PDAF_GM_NODES; i++) {
+            m->left_gm[i]  = bswap16(m->left_gm[i]);
+            m->right_gm[i] = bswap16(m->right_gm[i]);
+            if (p->is_imx800) {
+                m->up_gm[i]   = bswap16(m->up_gm[i]);
+                m->down_gm[i] = bswap16(m->down_gm[i]);
+            }
+        }
+        for (uint32_t i = 0U; i < FUXI_EEPROM_PDAF_DCC_NODES; i++) {
+            m->dcc_h_q[i] = (int16_t)bswap16((uint16_t)m->dcc_h_q[i]);
+            if (p->is_imx800) {
+                m->dcc_v_q[i]        = (int16_t)bswap16((uint16_t)m->dcc_v_q[i]);
+                m->off_cal0_h_q29[i] = (int32_t)bswap32((uint32_t)m->off_cal0_h_q29[i]);
+                m->off_cal1_h_q29[i] = (int32_t)bswap32((uint32_t)m->off_cal1_h_q29[i]);
+                m->off_cal2_h_q29[i] = (int32_t)bswap32((uint32_t)m->off_cal2_h_q29[i]);
+                m->off_cal2_v_q29[i] = (int32_t)bswap32((uint32_t)m->off_cal2_v_q29[i]);
+            }
+        }
+    }
+
+    if (gm_w != FUXI_EEPROM_PDAF_GM_W || gm_h != FUXI_EEPROM_PDAF_GM_H ||
+        dcc_w != FUXI_EEPROM_PDAF_DCC_W || dcc_h != FUXI_EEPROM_PDAF_DCC_H) {
+        return -4;
+    }
+
+    const uint32_t cidx = (FUXI_EEPROM_PDAF_GM_H / 2U) * FUXI_EEPROM_PDAF_GM_W +
+                          (FUXI_EEPROM_PDAF_GM_W / 2U);
+    if (m->left_gm[cidx] == 0U || m->right_gm[cidx] == 0U) {
+        return -5;
+    }
+
+    m->version      = ver;
+    m->gm_w         = gm_w;
+    m->gm_h         = gm_h;
+    m->dcc_w        = dcc_w;
+    m->dcc_h        = dcc_h;
+    m->le_fallback  = le_fallback;
+    m->has_vert     = p->is_imx800 ? 1U : 0U;
+    m->has_offsets  = p->is_imx800 ? 1U : 0U;
+    m->dcc_q_format = (qfmt >= 1U && qfmt <= 12U) ? (uint8_t)qfmt : 4U;
+    m->valid        = 1U;
+    return 0;
+}
+
+int qcom_cam_eeprom_parse_pdaf(QcomCamSensorId id, const uint8_t *blk, uint32_t len,
+                               QcomCamPdafMap *out_map)
+{
+    if (!out_map || !blk) return -1;
+    if (id != QCOM_CAM_REAR_MAIN && id != QCOM_CAM_REAR_TELE) return -1;
+    const int is_imx800 = (id == QCOM_CAM_REAR_MAIN) ? 1 : 0;
+    const uint32_t need = is_imx800 ? FUXI_EEPROM_IMX800_PDAF_BYTES : FUXI_EEPROM_S5K3K1_PDAF_BYTES;
+    if (len < need) {
+        out_map->valid = 0U;
+        return -1;
+    }
+    PdafStreamParser p;
+    pdaf_parser_init(&p, is_imx800, out_map);
+    for (uint32_t off = 0U; off < need; off++) {
+        pdaf_parser_feed(&p, off, blk[off]);
+    }
+    const int rc = pdaf_parser_finish(&p);
+    if (rc != 0) out_map->valid = 0U;
+    return rc;
+}
+
+int qcom_cam_eeprom_parse_imx800_lrc(const uint8_t *lrc_blk, uint32_t len,
+                                     uint8_t out_lrc[FUXI_IMX800_LRC_BYTES])
+{
+    if (!lrc_blk || !out_lrc || len < FUXI_EEPROM_IMX800_LRC_BLK_BYTES) return -1;
+    if (lrc_blk[0] != 0x01U) return -2;
+    if (qcom_cam_eeprom_checksum(lrc_blk, 1U, FUXI_EEPROM_IMX800_LRC_BLK_BYTES - 2U) !=
+        lrc_blk[FUXI_EEPROM_IMX800_LRC_BLK_BYTES - 1U]) {
+        return -3;
+    }
+    const uint32_t data_off = FUXI_EEPROM_IMX800_LRC_DATA - FUXI_EEPROM_IMX800_LRC_FLAG; /* 6 */
+    for (uint32_t i = 0U; i < FUXI_IMX800_LRC_BYTES; i++) {
+        out_lrc[i] = lrc_blk[data_off + i];
+    }
+    return 0;
+}
+
+int qcom_cam_eeprom_parse_imx800_qsc(const uint8_t *qsc_blk, uint32_t len,
+                                     uint8_t out_qsc[FUXI_IMX800_QSC_BYTES])
+{
+    if (!qsc_blk || !out_qsc || len < FUXI_EEPROM_IMX800_QSC_BLK_BYTES) return -1;
+    if (qsc_blk[0] != 0x01U) return -2;
+    if (qcom_cam_eeprom_checksum(qsc_blk, 1U, FUXI_EEPROM_IMX800_QSC_BLK_BYTES - 2U) !=
+        qsc_blk[FUXI_EEPROM_IMX800_QSC_BLK_BYTES - 1U]) {
+        return -3;
+    }
+    const uint32_t data_off = FUXI_EEPROM_IMX800_QSC_DATA - FUXI_EEPROM_IMX800_QSC_FLAG; /* 2 */
+    for (uint32_t i = 0U; i < FUXI_IMX800_QSC_BYTES; i++) {
+        out_qsc[i] = qsc_blk[data_off + i];
+    }
+    return 0;
+}
+
+/* Stream-read a PDAF2D block in 60 B CCI bursts (keeps kernel stack < 256 B). */
+static uint32_t eeprom_stream_read_pdaf_map(const QcomCamOps *ops, const QcomCamSensorDesc *d,
+                                            uint8_t addr7, uint16_t base_addr, int is_imx800,
+                                            QcomCamPdafMap *out_map)
+{
+    PdafStreamParser p;
+    pdaf_parser_init(&p, is_imx800, out_map);
+
+    uint8_t flag = 0U;
+    uint32_t err = qcom_cam_cci_read_reg(ops, d->cci_region, d->cci_master,
+                                         addr7, base_addr, 2U, &flag, 1U);
+    if (err != 0U) return err;
+    if (flag != 0x01U) return 0U;
+    pdaf_parser_feed(&p, 0U, flag);
+
+    uint8_t chunk[60];
+    for (uint32_t off = 1U; off < p.total_len; ) {
+        const uint32_t rem = p.total_len - off;
+        const uint32_t n   = (rem > sizeof(chunk)) ? (uint32_t)sizeof(chunk) : rem;
+        err = qcom_cam_cci_read_reg_burst(ops, d->cci_region, d->cci_master,
+                                          addr7, (uint16_t)(base_addr + off), 2U, chunk, n);
+        if (err != 0U) {
+            out_map->valid = 0U;
+            return err;
+        }
+        for (uint32_t k = 0U; k < n; k++) {
+            pdaf_parser_feed(&p, off + k, chunk[k]);
+        }
+        off += n;
+    }
+    if (pdaf_parser_finish(&p) != 0) {
+        out_map->valid = 0U;
+    }
+    return 0U;
+}
+
+/* Stream-read a contiguous EEPROM data block with flag + checksum verification into out_data. */
+static uint32_t eeprom_stream_read_raw_blk(const QcomCamOps *ops, const QcomCamSensorDesc *d,
+                                           uint8_t addr7, uint16_t flag_addr, uint32_t blk_bytes,
+                                           uint32_t data_off, uint32_t data_len,
+                                           uint8_t *out_data, uint8_t *out_valid)
+{
+    *out_valid = 0U;
+    uint8_t flag = 0U;
+    uint32_t err = qcom_cam_cci_read_reg(ops, d->cci_region, d->cci_master,
+                                         addr7, flag_addr, 2U, &flag, 1U);
+    if (err != 0U) return err;
+    if (flag != 0x01U) return 0U;
+
+    uint32_t sum = 0U;
+    uint8_t csum_byte = 0U;
+    uint8_t chunk[60];
+    for (uint32_t off = 1U; off < blk_bytes; ) {
+        const uint32_t rem = blk_bytes - off;
+        const uint32_t n   = (rem > sizeof(chunk)) ? (uint32_t)sizeof(chunk) : rem;
+        err = qcom_cam_cci_read_reg_burst(ops, d->cci_region, d->cci_master,
+                                          addr7, (uint16_t)(flag_addr + off), 2U, chunk, n);
+        if (err != 0U) return err;
+        for (uint32_t k = 0U; k < n; k++) {
+            const uint32_t cur = off + k;
+            if (cur == blk_bytes - 1U) {
+                csum_byte = chunk[k];
+            } else {
+                sum += (uint32_t)chunk[k];
+                if (cur >= data_off && cur < data_off + data_len) {
+                    out_data[cur - data_off] = chunk[k];
+                }
+            }
+        }
+        off += n;
+    }
+    if ((uint8_t)((sum % 255U) + 1U) == csum_byte) {
+        *out_valid = 1U;
+    }
+    return 0U;
+}
+
+uint32_t qcom_cam_eeprom_read_pdaf(const QcomCamOps *ops, QcomCamSensorId id, QcomCamPdafCal *out_cal)
+{
+    if (!out_cal) return CCI2_ERR_BAD_ARG;
+    for (size_t i = 0U; i < sizeof(*out_cal); i++) ((uint8_t *)out_cal)[i] = 0U;
+    if (!ops || (id != QCOM_CAM_REAR_MAIN && id != QCOM_CAM_REAR_TELE)) {
+        return CCI2_ERR_BAD_ARG;
+    }
+    const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
+    const uint8_t addr7 = qcom_cam_eeprom_addr7(id);
+    if (!d || addr7 == 0U) return CCI2_ERR_BAD_ARG;
+
+    if (id == QCOM_CAM_REAR_TELE) {
+        /* CRITICAL GUARD: S5K3K1 SPCSettings.isAvailable = 0! Never read LRC/QSC/Ext OTP! */
+        out_cal->spc_available = 0U;
+        out_cal->lrc_valid     = 0U;
+        out_cal->qsc_valid     = 0U;
+        return eeprom_stream_read_pdaf_map(ops, d, addr7, FUXI_EEPROM_S5K3K1_PDAF_BASE,
+                                           0, &out_cal->primary);
+    }
+
+    /* QCOM_CAM_REAR_MAIN (IMX800): Primary PDAF2D + Ext OTP (+0x3B61) + LRC + QSC */
+    out_cal->spc_available = 1U;
+    uint32_t err = eeprom_stream_read_pdaf_map(ops, d, addr7, FUXI_EEPROM_IMX800_PDAF_PRI_BASE,
+                                               1, &out_cal->primary);
+    if (err != 0U) return err;
+
+    err = eeprom_stream_read_pdaf_map(ops, d, addr7, FUXI_EEPROM_IMX800_PDAF_EXT_BASE,
+                                      1, &out_cal->ext);
+    if (err != 0U) return err;
+
+    err = eeprom_stream_read_raw_blk(ops, d, addr7,
+                                     FUXI_EEPROM_IMX800_LRC_FLAG, FUXI_EEPROM_IMX800_LRC_BLK_BYTES,
+                                     FUXI_EEPROM_IMX800_LRC_DATA - FUXI_EEPROM_IMX800_LRC_FLAG,
+                                     FUXI_IMX800_LRC_BYTES, out_cal->lrc, &out_cal->lrc_valid);
+    if (err != 0U) return err;
+
+    return eeprom_stream_read_raw_blk(ops, d, addr7,
+                                      FUXI_EEPROM_IMX800_QSC_FLAG, FUXI_EEPROM_IMX800_QSC_BLK_BYTES,
+                                      FUXI_EEPROM_IMX800_QSC_DATA - FUXI_EEPROM_IMX800_QSC_FLAG,
+                                      FUXI_IMX800_QSC_BYTES, out_cal->qsc, &out_cal->qsc_valid);
+}
+
+/* =========================================================================
  * Closed-Loop Pure-Integer Hardware AE + 50Hz/60Hz Anti-Banding Controller
  * Strictly enforces exposure_lines <= frame_length_lines - exposure_margin
  * so live viewfinder & video recording never stall or drop below 30/60 FPS.
@@ -1362,11 +1841,52 @@ int qcom_cam_ae_step(QcomCamAeState *ae, uint32_t avg_luma10,
 }
 
 /* =========================================================================
- * Pure-Integer RAW10 Center-ROI CDAF Sharpness & Autofocus State Machine
+ * Pure-Integer Hybrid PDAF + ROI-Aware CDAF Autofocus Engine
+ * Zero floating-point (-mgeneral-regs-only safe, strict int32/int64 Q-math).
  * ========================================================================= */
 
-uint64_t qcom_cam_cdaf_score_raw10(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
-                                   uint32_t raw_stride, QcomCamBayerFmt fmt)
+static inline int32_t iabs32(int32_t v)
+{
+    return (v < 0) ? -v : v;
+}
+
+static inline uint32_t u32_abs_diff(uint32_t a, uint32_t b)
+{
+    return (a >= b) ? (a - b) : (b - a);
+}
+
+void qcom_cam_af_default_roi(QcomCamAfRoi *out_roi)
+{
+    if (!out_roi) return;
+    out_roi->source  = QCOM_CAM_AF_ROI_CENTER;
+    out_roi->x_q16   = 24576U; /* 0.375 */
+    out_roi->y_q16   = 24576U; /* 0.375 */
+    out_roi->w_q16   = 16384U; /* 0.250 */
+    out_roi->h_q16   = 16384U; /* 0.250 */
+    out_roi->weight  = 1000U;
+    out_roi->face_id = 0U;
+}
+
+static void af_sanitize_roi(const QcomCamAfRoi *in, QcomCamAfRoi *out)
+{
+    if (!in) {
+        qcom_cam_af_default_roi(out);
+        return;
+    }
+    *out = *in;
+    if (out->w_q16 < 4096U)  out->w_q16 = 4096U;
+    if (out->w_q16 > 65536U) out->w_q16 = 65536U;
+    if (out->h_q16 < 4096U)  out->h_q16 = 4096U;
+    if (out->h_q16 > 65536U) out->h_q16 = 65536U;
+    if (out->x_q16 > 65536U - out->w_q16) out->x_q16 = 65536U - out->w_q16;
+    if (out->y_q16 > 65536U - out->h_q16) out->y_q16 = 65536U - out->h_q16;
+    if (out->weight == 0U)    out->weight = 1U;
+    if (out->weight > 1000U)  out->weight = 1000U;
+}
+
+uint64_t qcom_cam_cdaf_score_raw10_roi(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
+                                       uint32_t raw_stride, QcomCamBayerFmt fmt,
+                                       const QcomCamAfRoi *roi)
 {
     if (!raw || raw_w < 16U || raw_h < 16U) return 0ULL;
     const uint32_t min_stride = ((raw_w + 3U) / 4U) * 5U;
@@ -1375,11 +1895,21 @@ uint64_t qcom_cam_cdaf_score_raw10(const uint8_t *raw, uint32_t raw_w, uint32_t 
     /* Select a green-channel x-offset on even rows based on Bayer CFA */
     const uint32_t gx_off = (fmt == QCOM_CAM_BAYER_BGGR || fmt == QCOM_CAM_BAYER_RGGB) ? 1U : 0U;
 
-    /* Center 25% ROI (3/8 .. 5/8 in both X and Y) */
-    uint32_t x0 = ((raw_w * 3U) / 8U) & ~1U;
-    uint32_t x1 = ((raw_w * 5U) / 8U) & ~1U;
-    uint32_t y0 = ((raw_h * 3U) / 8U) & ~1U;
-    uint32_t y1 = ((raw_h * 5U) / 8U) & ~1U;
+    uint32_t x0, x1, y0, y1;
+    if (roi) {
+        QcomCamAfRoi r;
+        af_sanitize_roi(roi, &r);
+        x0 = (uint32_t)(((uint64_t)r.x_q16 * (uint64_t)raw_w) >> 16) & ~1U;
+        x1 = (uint32_t)(((uint64_t)(r.x_q16 + r.w_q16) * (uint64_t)raw_w) >> 16) & ~1U;
+        y0 = (uint32_t)(((uint64_t)r.y_q16 * (uint64_t)raw_h) >> 16) & ~1U;
+        y1 = (uint32_t)(((uint64_t)(r.y_q16 + r.h_q16) * (uint64_t)raw_h) >> 16) & ~1U;
+    } else {
+        /* Center 25% ROI (3/8 .. 5/8 in both X and Y) */
+        x0 = ((raw_w * 3U) / 8U) & ~1U;
+        x1 = ((raw_w * 5U) / 8U) & ~1U;
+        y0 = ((raw_h * 3U) / 8U) & ~1U;
+        y1 = ((raw_h * 5U) / 8U) & ~1U;
+    }
     if (x0 < 4U) x0 = 4U;
     if (y0 < 4U) y0 = 4U;
     if (x1 + 4U >= raw_w) x1 = (raw_w - 4U) & ~1U;
@@ -1412,21 +1942,567 @@ uint64_t qcom_cam_cdaf_score_raw10(const uint8_t *raw, uint32_t raw_w, uint32_t 
     return (count > 0U) ? (accum / (uint64_t)count) : 0ULL;
 }
 
+uint64_t qcom_cam_cdaf_score_raw10(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
+                                   uint32_t raw_stride, QcomCamBayerFmt fmt)
+{
+    return qcom_cam_cdaf_score_raw10_roi(raw, raw_w, raw_h, raw_stride, fmt, NULL);
+}
+
+/* ---- Pure-Integer Bilinear Interpolation Helpers (GainMap 17x13, DCC/Offset 8x6) ---- */
+
+static int32_t pdaf_interp_gain_q10(const uint16_t tbl[FUXI_EEPROM_PDAF_GM_NODES],
+                                    uint32_t u_q16, uint32_t v_q16)
+{
+    if (u_q16 > 65536U) u_q16 = 65536U;
+    if (v_q16 > 65536U) v_q16 = 65536U;
+    const uint32_t gx_q8 = (u_q16 * (FUXI_EEPROM_PDAF_GM_W - 1U)) >> 8;
+    const uint32_t gy_q8 = (v_q16 * (FUXI_EEPROM_PDAF_GM_H - 1U)) >> 8;
+    uint32_t ix = gx_q8 >> 8;
+    uint32_t iy = gy_q8 >> 8;
+    uint32_t fx = gx_q8 & 0xFFU;
+    uint32_t fy = gy_q8 & 0xFFU;
+    if (ix >= FUXI_EEPROM_PDAF_GM_W - 1U) { ix = FUXI_EEPROM_PDAF_GM_W - 2U; fx = 256U; }
+    if (iy >= FUXI_EEPROM_PDAF_GM_H - 1U) { iy = FUXI_EEPROM_PDAF_GM_H - 2U; fy = 256U; }
+
+    const uint32_t idx0 = iy * FUXI_EEPROM_PDAF_GM_W + ix;
+    const uint32_t idx1 = idx0 + FUXI_EEPROM_PDAF_GM_W;
+    const uint64_t top  = (uint64_t)tbl[idx0] * (256U - fx) + (uint64_t)tbl[idx0 + 1U] * fx;
+    const uint64_t bot  = (uint64_t)tbl[idx1] * (256U - fx) + (uint64_t)tbl[idx1 + 1U] * fx;
+    const uint64_t val  = (top * (256U - fy) + bot * fy + 32768ULL) >> 16;
+
+    const uint32_t cidx   = (FUXI_EEPROM_PDAF_GM_H / 2U) * FUXI_EEPROM_PDAF_GM_W +
+                            (FUXI_EEPROM_PDAF_GM_W / 2U);
+    const uint64_t center = (tbl[cidx] != 0U) ? (uint64_t)tbl[cidx] : 1024ULL;
+    uint64_t g_q10 = ((val << 10) + (center >> 1)) / center;
+    if (g_q10 < 512ULL)  g_q10 = 512ULL;
+    if (g_q10 > 2048ULL) g_q10 = 2048ULL;
+    return (int32_t)g_q10;
+}
+
+static int32_t pdaf_interp_i16_8x6(const int16_t tbl[FUXI_EEPROM_PDAF_DCC_NODES],
+                                   uint32_t u_q16, uint32_t v_q16)
+{
+    if (u_q16 > 65536U) u_q16 = 65536U;
+    if (v_q16 > 65536U) v_q16 = 65536U;
+    const uint32_t kx_q8 = (u_q16 * (FUXI_EEPROM_PDAF_DCC_W - 1U)) >> 8;
+    const uint32_t ky_q8 = (v_q16 * (FUXI_EEPROM_PDAF_DCC_H - 1U)) >> 8;
+    uint32_t ix = kx_q8 >> 8;
+    uint32_t iy = ky_q8 >> 8;
+    int64_t  fx = (int64_t)(kx_q8 & 0xFFU);
+    int64_t  fy = (int64_t)(ky_q8 & 0xFFU);
+    if (ix >= FUXI_EEPROM_PDAF_DCC_W - 1U) { ix = FUXI_EEPROM_PDAF_DCC_W - 2U; fx = 256; }
+    if (iy >= FUXI_EEPROM_PDAF_DCC_H - 1U) { iy = FUXI_EEPROM_PDAF_DCC_H - 2U; fy = 256; }
+
+    const uint32_t idx0 = iy * FUXI_EEPROM_PDAF_DCC_W + ix;
+    const uint32_t idx1 = idx0 + FUXI_EEPROM_PDAF_DCC_W;
+    const int64_t top   = (int64_t)tbl[idx0] * (256 - fx) + (int64_t)tbl[idx0 + 1U] * fx;
+    const int64_t bot   = (int64_t)tbl[idx1] * (256 - fx) + (int64_t)tbl[idx1 + 1U] * fx;
+    const int64_t num   = top * (256 - fy) + bot * fy;
+    return (int32_t)((num >= 0) ? ((num + 32768LL) >> 16) : -((-num + 32768LL) >> 16));
+}
+
+static int32_t pdaf_interp_i32_8x6_q29_to_q8(const int32_t tbl[FUXI_EEPROM_PDAF_DCC_NODES],
+                                             uint32_t u_q16, uint32_t v_q16)
+{
+    if (u_q16 > 65536U) u_q16 = 65536U;
+    if (v_q16 > 65536U) v_q16 = 65536U;
+    const uint32_t kx_q8 = (u_q16 * (FUXI_EEPROM_PDAF_DCC_W - 1U)) >> 8;
+    const uint32_t ky_q8 = (v_q16 * (FUXI_EEPROM_PDAF_DCC_H - 1U)) >> 8;
+    uint32_t ix = kx_q8 >> 8;
+    uint32_t iy = ky_q8 >> 8;
+    int64_t  fx = (int64_t)(kx_q8 & 0xFFU);
+    int64_t  fy = (int64_t)(ky_q8 & 0xFFU);
+    if (ix >= FUXI_EEPROM_PDAF_DCC_W - 1U) { ix = FUXI_EEPROM_PDAF_DCC_W - 2U; fx = 256; }
+    if (iy >= FUXI_EEPROM_PDAF_DCC_H - 1U) { iy = FUXI_EEPROM_PDAF_DCC_H - 2U; fy = 256; }
+
+    const uint32_t idx0 = iy * FUXI_EEPROM_PDAF_DCC_W + ix;
+    const uint32_t idx1 = idx0 + FUXI_EEPROM_PDAF_DCC_W;
+    const int64_t top   = ((int64_t)tbl[idx0] * (256 - fx) + (int64_t)tbl[idx0 + 1U] * fx) >> 8;
+    const int64_t bot   = ((int64_t)tbl[idx1] * (256 - fx) + (int64_t)tbl[idx1 + 1U] * fx) >> 8;
+    const int64_t q29   = (top * (256 - fy) + bot * fy) >> 8;
+    /* Convert Q29 to Q8 (divide by 2^21 with symmetric rounding) */
+    const int64_t half  = 1LL << 20;
+    return (int32_t)((q29 >= 0) ? ((q29 + half) >> 21) : -((-q29 + half) >> 21));
+}
+
+static inline void pdaf_unpack_pair(const uint8_t *pd_buf, const QcomCamPdModeInfo *pm,
+                                    uint32_t px, uint32_t py, uint16_t *out_l, uint16_t *out_r)
+{
+    const uint32_t stride = pm->pd_stride;
+    if (pm->pd_layout == QCOM_CAM_PD_LAYOUT_IMX800_2X1) {
+        const uint8_t *row = pd_buf + (size_t)py * (size_t)stride;
+        *out_l = qcom_cam_raw10_px10(row, px * 2U + 0U);
+        *out_r = qcom_cam_raw10_px10(row, px * 2U + 1U);
+    } else if (pm->pd_layout == QCOM_CAM_PD_LAYOUT_IMX800_QPD_2X2) {
+        const uint8_t *r0 = pd_buf + (size_t)(py * 2U + 0U) * (size_t)stride;
+        const uint8_t *r1 = pd_buf + (size_t)(py * 2U + 1U) * (size_t)stride;
+        const uint32_t tl = qcom_cam_raw10_px10(r0, px * 2U + 0U);
+        const uint32_t tr = qcom_cam_raw10_px10(r0, px * 2U + 1U);
+        const uint32_t bl = qcom_cam_raw10_px10(r1, px * 2U + 0U);
+        const uint32_t br = qcom_cam_raw10_px10(r1, px * 2U + 1U);
+        *out_l = (uint16_t)((tl + bl) >> 1);
+        *out_r = (uint16_t)((tr + br) >> 1);
+    } else {
+        /* QCOM_CAM_PD_LAYOUT_S5K3K1_1X8: 8 consecutive rows per 8x32 native block:
+         * k=0:R0, k=1:L0, k=2:L1, k=3:R1 (top half py=2*by+0)
+         * k=4:L2, k=5:R2, k=6:R3, k=7:L3 (bottom half py=2*by+1) */
+        const uint32_t by = py >> 1;
+        const uint32_t base_row = by * 8U;
+        if ((py & 1U) == 0U) {
+            const uint32_t r0 = qcom_cam_raw10_px10(pd_buf + (size_t)(base_row + 0U) * (size_t)stride, px);
+            const uint32_t l0 = qcom_cam_raw10_px10(pd_buf + (size_t)(base_row + 1U) * (size_t)stride, px);
+            const uint32_t l1 = qcom_cam_raw10_px10(pd_buf + (size_t)(base_row + 2U) * (size_t)stride, px);
+            const uint32_t r1 = qcom_cam_raw10_px10(pd_buf + (size_t)(base_row + 3U) * (size_t)stride, px);
+            *out_l = (uint16_t)((l0 + l1) >> 1);
+            *out_r = (uint16_t)((r0 + r1) >> 1);
+        } else {
+            const uint32_t l2 = qcom_cam_raw10_px10(pd_buf + (size_t)(base_row + 4U) * (size_t)stride, px);
+            const uint32_t r2 = qcom_cam_raw10_px10(pd_buf + (size_t)(base_row + 5U) * (size_t)stride, px);
+            const uint32_t r3 = qcom_cam_raw10_px10(pd_buf + (size_t)(base_row + 6U) * (size_t)stride, px);
+            const uint32_t l3 = qcom_cam_raw10_px10(pd_buf + (size_t)(base_row + 7U) * (size_t)stride, px);
+            *out_l = (uint16_t)((l2 + l3) >> 1);
+            *out_r = (uint16_t)((r2 + r3) >> 1);
+        }
+    }
+}
+
+typedef struct PdafSubwinOut {
+    int32_t  pd_raw_q8;
+    int32_t  pd_corr_q8;
+    int32_t  dcc_q;
+    int32_t  delta_dac;
+    uint32_t conf_q10;
+    uint64_t energy;
+    uint32_t u_q16;
+    uint32_t v_q16;
+    uint32_t center_weight;
+    uint8_t  edge_saturated;
+} PdafSubwinOut;
+
+static void pdaf_eval_subwindow(QcomCamSensorId id, const uint8_t *pd_buf, const QcomCamPdModeInfo *pm,
+                                const QcomCamPdafMap *map, uint32_t grid_w, uint32_t grid_h,
+                                uint32_t wx0, uint32_t wx1, uint32_t wy0, uint32_t wy1,
+                                int32_t d_max, int8_t dcc_sign, uint32_t center_weight,
+                                PdafSubwinOut *out)
+{
+    for (size_t i = 0U; i < sizeof(*out); i++) ((uint8_t *)out)[i] = 0U;
+    out->center_weight = center_weight;
+
+    /* Clamp sub-window width to fit deterministic stack row buffer (<= 512 samples) */
+    const uint32_t max_win_w = 512U - (uint32_t)(2 * d_max + 2);
+    if (wx1 - wx0 > max_win_w) {
+        const uint32_t mid = (wx0 + wx1) >> 1;
+        wx0 = mid - (max_win_w >> 1);
+        wx1 = wx0 + max_win_w;
+    }
+    const uint32_t win_w = wx1 - wx0;
+    if (win_w < 8U || wy1 <= wy0) return;
+
+    const uint32_t cx_q16 = (uint32_t)((((uint64_t)(wx0 + wx1) << 15)) / (uint64_t)grid_w);
+    const uint32_t cy_q16 = (uint32_t)((((uint64_t)(wy0 + wy1) << 15)) / (uint64_t)grid_h);
+    const uint32_t u_q16  = (pm->full_width > 0U && pm->active_width > 0U)
+        ? (uint32_t)((((uint64_t)pm->crop_x << 16) + (uint64_t)cx_q16 * (uint64_t)pm->active_width) /
+                     (uint64_t)pm->full_width)
+        : cx_q16;
+    const uint32_t v_q16  = (pm->full_height > 0U && pm->active_height > 0U)
+        ? (uint32_t)((((uint64_t)pm->crop_y << 16) + (uint64_t)cy_q16 * (uint64_t)pm->active_height) /
+                     (uint64_t)pm->full_height)
+        : cy_q16;
+    out->u_q16 = u_q16;
+    out->v_q16 = v_q16;
+
+    const int32_t gL_q10 = pdaf_interp_gain_q10(map->left_gm,  u_q16, v_q16);
+    const int32_t gR_q10 = pdaf_interp_gain_q10(map->right_gm, u_q16, v_q16);
+
+    int16_t raw_l[512];
+    int16_t raw_r[512];
+    int16_t flt_l[512];
+    int16_t flt_r[512];
+    uint64_t sad[33]; /* Supports d_max <= 16 -> 2*16+1 = 33 lags */
+    const uint32_t n_lags = (uint32_t)(2 * d_max + 1);
+    for (uint32_t i = 0U; i < n_lags; i++) sad[i] = 0ULL;
+
+    const uint32_t row_step = (id == QCOM_CAM_REAR_MAIN && (wy1 - wy0) >= 32U) ? 2U : 1U;
+    const uint32_t span_raw = win_w + (uint32_t)(2 * d_max + 2);
+    const uint32_t span_flt = win_w + (uint32_t)(2 * d_max);
+    const uint32_t base_x   = wx0 - (uint32_t)d_max - 1U;
+
+    uint64_t energy    = 0ULL;
+    uint32_t rows_used = 0U;
+
+    for (uint32_t y = wy0; y < wy1; y += row_step) {
+        for (uint32_t k = 0U; k < span_raw; k++) {
+            uint16_t lp = 0U, rp = 0U;
+            pdaf_unpack_pair(pd_buf, pm, base_x + k, y, &lp, &rp);
+            int32_t lc = (int32_t)lp - 64;
+            int32_t rc = (int32_t)rp - 64;
+            if (lc < 0) lc = 0;
+            if (rc < 0) rc = 0;
+            raw_l[k] = (int16_t)((lc * gL_q10) >> 10);
+            raw_r[k] = (int16_t)((rc * gR_q10) >> 10);
+        }
+
+        /* [1, 2, 1]/4 horizontal anti-alias pre-filter */
+        for (uint32_t i = 0U; i < span_flt; i++) {
+            const int32_t lf = ((int32_t)raw_l[i] + 2 * (int32_t)raw_l[i + 1U] + (int32_t)raw_l[i + 2U] + 2) >> 2;
+            const int32_t rf = ((int32_t)raw_r[i] + 2 * (int32_t)raw_r[i + 1U] + (int32_t)raw_r[i + 2U] + 2) >> 2;
+            flt_l[i] = (int16_t)lf;
+            flt_r[i] = (int16_t)rf;
+        }
+
+        /* Per-row DC mean subtraction: exact window mean for L and prefix-sum per-lag mean for R */
+        int64_t sum_l = 0;
+        int32_t pref_r[513];
+        const uint32_t dm_u = (uint32_t)d_max;
+        for (uint32_t x = 0U; x < win_w; x++) {
+            sum_l += (int64_t)flt_l[dm_u + x];
+        }
+        const int32_t mean_l = (int32_t)(sum_l / (int64_t)win_w);
+        for (uint32_t x = 0U; x < win_w; x++) {
+            flt_l[dm_u + x] = (int16_t)((int32_t)flt_l[dm_u + x] - mean_l);
+        }
+        pref_r[0] = 0;
+        for (uint32_t i = 0U; i < span_flt; i++) {
+            pref_r[i + 1U] = pref_r[i] + (int32_t)flt_r[i];
+        }
+
+        /* Horizontal contrast energy */
+        for (uint32_t x = 1U; x < win_w; x++) {
+            energy += (uint64_t)iabs32((int32_t)flt_l[dm_u + x] - (int32_t)flt_l[dm_u + x - 1U]);
+        }
+
+        /* Integer SAD correlation curve C(d) for d in [-d_max .. +d_max] */
+        for (int32_t d = -d_max; d <= d_max; d++) {
+            const uint32_t r_off = (uint32_t)(d_max + d);
+            const int32_t mean_r = (pref_r[r_off + win_w] - pref_r[r_off]) / (int32_t)win_w;
+            uint64_t row_sad = 0ULL;
+            for (uint32_t x = 0U; x < win_w; x++) {
+                const int32_t rc = (int32_t)flt_r[r_off + x] - mean_r;
+                row_sad += (uint64_t)iabs32((int32_t)flt_l[dm_u + x] - rc);
+            }
+            sad[r_off] += row_sad;
+        }
+        rows_used++;
+    }
+
+    if (rows_used == 0U) return;
+    out->energy = energy;
+
+    /* Find minimum SAD lag & compute curve average */
+    uint32_t best_idx = 0U;
+    uint64_t c0       = sad[0];
+    uint64_t sad_sum  = sad[0];
+    for (uint32_t i = 1U; i < n_lags; i++) {
+        sad_sum += sad[i];
+        if (sad[i] < c0) {
+            c0 = sad[i];
+            best_idx = i;
+        }
+    }
+    const uint64_t c_avg = sad_sum / (uint64_t)n_lags;
+    const int32_t  d_min = (int32_t)best_idx - d_max;
+
+    int32_t frac_q8 = 0;
+    int64_t denom   = 0;
+    if (best_idx == 0U || best_idx == n_lags - 1U) {
+        out->edge_saturated = 1U;
+        const uint64_t nb = (best_idx == 0U) ? sad[1] : sad[n_lags - 2U];
+        denom = (nb > c0) ? (int64_t)(2ULL * (nb - c0)) : 0;
+    } else {
+        const uint64_t cm = sad[best_idx - 1U];
+        const uint64_t cp = sad[best_idx + 1U];
+        denom = (int64_t)cm + (int64_t)cp - 2LL * (int64_t)c0;
+        if (denom > 0) {
+            const int64_t num = ((int64_t)cm - (int64_t)cp) * 128LL;
+            frac_q8 = (int32_t)(num / denom);
+            if (frac_q8 >  128) frac_q8 =  128;
+            if (frac_q8 < -128) frac_q8 = -128;
+        }
+    }
+    const int32_t pd_raw_q8 = d_min * 256 + frac_q8;
+
+    /* Confidence gate: texture energy + dip depth + parabolic curvature */
+    const uint64_t min_energy = (uint64_t)win_w * (uint64_t)rows_used * 2ULL;
+    uint32_t conf_q10 = 0U;
+    if (energy >= min_energy && c_avg > 0ULL) {
+        const int64_t dip_q10   = (c_avg > c0) ? (int64_t)(((c_avg - c0) << 10) / (c_avg + 1ULL)) : 0;
+        const int64_t sharp_q10 = (denom > 0)  ? (((denom << 10)) / (int64_t)(c_avg + 1ULL)) : 0;
+        int64_t c = (dip_q10 * 3LL + sharp_q10 * 5LL) >> 3;
+        if (c < 0)    c = 0;
+        if (c > 1024) c = 1024;
+        conf_q10 = (uint32_t)c;
+    }
+
+    /* Zero-point phase offset correction (OffsetMap Q29 + mode PDOffsetCorrection) */
+    int32_t off_map_q8 = 0;
+    if (map->has_offsets) {
+        const int32_t *off_tbl = map->off_cal1_h_q29;
+        if (pm->cal_type == 0U)      off_tbl = map->off_cal0_h_q29;
+        else if (pm->cal_type == 2U) off_tbl = map->off_cal2_h_q29;
+        off_map_q8 = pdaf_interp_i32_8x6_q29_to_q8(off_tbl, u_q16, v_q16);
+    }
+    const int32_t pd_corr_q8 = pd_raw_q8 - off_map_q8 - (int32_t)pm->pd_offset_q8;
+
+    /* 8x6 bilinear DCC -> rounded VCM DAC delta */
+    const int32_t dcc_q   = pdaf_interp_i16_8x6(map->dcc_h_q, u_q16, v_q16);
+    const int32_t sign    = (dcc_sign < 0) ? -1 : 1;
+    const int64_t prod    = (int64_t)pd_corr_q8 * (int64_t)dcc_q * (int64_t)sign;
+    const uint32_t shift  = 8U + (uint32_t)(map->dcc_q_format ? map->dcc_q_format : 4U);
+    const int64_t half    = 1LL << (shift - 1U);
+    const int32_t d_dac   = (int32_t)((prod >= 0) ? ((prod + half) >> shift)
+                                                  : -((-prod + half) >> shift));
+
+    out->pd_raw_q8  = pd_raw_q8;
+    out->pd_corr_q8 = pd_corr_q8;
+    out->dcc_q      = dcc_q;
+    out->delta_dac  = d_dac;
+    out->conf_q10   = conf_q10;
+}
+
+int qcom_cam_pdaf_compute_defocus(QcomCamSensorId id, const uint8_t *pd_buf, uint32_t pd_bytes,
+                                  const QcomCamPdModeInfo *pd_mode, const QcomCamPdafCal *cal,
+                                  const QcomCamAfRoi *roi, int8_t dcc_sign,
+                                  QcomCamPdafResult *out_res)
+{
+    if (!out_res) return -1;
+    for (size_t i = 0U; i < sizeof(*out_res); i++) ((uint8_t *)out_res)[i] = 0U;
+    if (!pd_buf || !pd_mode || !cal || !pd_mode->pd_enabled) return -1;
+    if (pd_mode->pd_layout == QCOM_CAM_PD_LAYOUT_NONE) return -1;
+
+    const uint32_t min_stride = (((uint32_t)pd_mode->pd_width + 3U) / 4U) * 5U;
+    if (pd_mode->pd_stride < min_stride || pd_mode->pd_bytes == 0U || pd_bytes < pd_mode->pd_bytes) {
+        return -1;
+    }
+
+    const QcomCamPdafMap *map = NULL;
+    uint8_t used_ext = 0U;
+    if (pd_mode->pd_use_otp_ext && cal->ext.valid) {
+        map      = &cal->ext;
+        used_ext = 1U;
+    } else if (cal->primary.valid) {
+        map      = &cal->primary;
+        used_ext = 0U;
+    } else {
+        return -2;
+    }
+
+    uint32_t grid_w = 0U, grid_h = 0U;
+    if (pd_mode->pd_layout == QCOM_CAM_PD_LAYOUT_IMX800_2X1) {
+        grid_w = (uint32_t)pd_mode->pd_width / 2U;
+        grid_h = (uint32_t)pd_mode->pd_height;
+    } else if (pd_mode->pd_layout == QCOM_CAM_PD_LAYOUT_IMX800_QPD_2X2) {
+        grid_w = (uint32_t)pd_mode->pd_width / 2U;
+        grid_h = (uint32_t)pd_mode->pd_height / 2U;
+    } else {
+        grid_w = (uint32_t)pd_mode->pd_width;
+        grid_h = ((uint32_t)pd_mode->pd_height / 8U) * 2U;
+    }
+
+    int32_t d_max = (id == QCOM_CAM_REAR_TELE) ? 10 : 16;
+    if ((int32_t)grid_w < 2 * d_max + 10) {
+        d_max = ((int32_t)grid_w - 10) / 2;
+    }
+    if (d_max < 2 || grid_h < 4U) return -3;
+
+    QcomCamAfRoi r;
+    af_sanitize_roi(roi, &r);
+
+    const uint32_t margin_x = (uint32_t)d_max + 1U;
+    const uint32_t avail_w  = grid_w - 2U * margin_x;
+    uint32_t min_w = (id == QCOM_CAM_REAR_TELE) ? 24U : 48U;
+    uint32_t min_h = (id == QCOM_CAM_REAR_TELE) ? 12U : 24U;
+    if (min_w > avail_w) min_w = avail_w;
+    if (min_h > grid_h)  min_h = grid_h;
+
+    uint32_t px0 = (uint32_t)(((uint64_t)r.x_q16 * (uint64_t)grid_w) >> 16);
+    uint32_t px1 = (uint32_t)(((uint64_t)(r.x_q16 + r.w_q16) * (uint64_t)grid_w) >> 16);
+    uint32_t py0 = (uint32_t)(((uint64_t)r.y_q16 * (uint64_t)grid_h) >> 16);
+    uint32_t py1 = (uint32_t)(((uint64_t)(r.y_q16 + r.h_q16) * (uint64_t)grid_h) >> 16);
+
+    if (px1 < px0 + min_w) {
+        const uint32_t mid = (px0 + px1) >> 1;
+        px0 = (mid > min_w / 2U) ? (mid - min_w / 2U) : margin_x;
+        px1 = px0 + min_w;
+    }
+    if (py1 < py0 + min_h) {
+        const uint32_t mid = (py0 + py1) >> 1;
+        py0 = (mid > min_h / 2U) ? (mid - min_h / 2U) : 0U;
+        py1 = py0 + min_h;
+    }
+    if (px0 < margin_x)          px0 = margin_x;
+    if (px1 > grid_w - margin_x) px1 = grid_w - margin_x;
+    if (px1 < px0 + min_w) {
+        if (px0 + min_w <= grid_w - margin_x) px1 = px0 + min_w;
+        else px0 = grid_w - margin_x - min_w;
+    }
+    if (py1 > grid_h) py1 = grid_h;
+    if (py1 < py0 + min_h) {
+        if (py0 + min_h <= grid_h) py1 = py0 + min_h;
+        else py0 = grid_h - min_h;
+    }
+
+    const uint32_t roi_w = px1 - px0;
+    const uint32_t roi_h = py1 - py0;
+
+    /* Choose overlapping sub-window grid: 5x5 wide auto, 3x3 normal, 1x1 tiny ROI */
+    uint32_t nx = 1U, ny = 1U;
+    if (r.source == QCOM_CAM_AF_ROI_CENTER && r.w_q16 >= 49152U && r.h_q16 >= 49152U &&
+        roi_w >= 120U && roi_h >= 60U) {
+        nx = 5U; ny = 5U;
+    } else if (roi_w >= 48U && roi_h >= 24U) {
+        nx = 3U; ny = 3U;
+    }
+
+    PdafSubwinOut wins[25];
+    uint32_t n_wins = 0U;
+    const uint32_t sub_w = (nx == 1U) ? roi_w : ((roi_w * 2U) / (nx + 1U));
+    const uint32_t sub_h = (ny == 1U) ? roi_h : ((roi_h * 2U) / (ny + 1U));
+
+    for (uint32_t gy = 0U; gy < ny; gy++) {
+        const uint32_t wy0 = (ny == 1U) ? py0 : (py0 + ((roi_h - sub_h) * gy) / (ny - 1U));
+        const uint32_t wy1 = wy0 + sub_h;
+        for (uint32_t gx = 0U; gx < nx; gx++) {
+            const uint32_t wx0 = (nx == 1U) ? px0 : (px0 + ((roi_w - sub_w) * gx) / (nx - 1U));
+            const uint32_t wx1 = wx0 + sub_w;
+            /* Higher weight toward ROI center */
+            const uint32_t dx = u32_abs_diff(gx * 2U, nx - 1U);
+            const uint32_t dy = u32_abs_diff(gy * 2U, ny - 1U);
+            const uint32_t cw = 16U - (dx + dy);
+            pdaf_eval_subwindow(id, pd_buf, pd_mode, map, grid_w, grid_h,
+                                wx0, wx1, wy0, wy1, d_max, dcc_sign, cw, &wins[n_wins]);
+            n_wins++;
+        }
+    }
+
+    /* Fuse sub-windows per spec §4.1:
+     *   - CENTER: nearest high-confidence subject weighted toward center
+     *   - TOUCH / FACE: confidence-weighted median of valid sub-windows */
+    uint32_t valid_idx[25];
+    uint32_t valid_cnt = 0U;
+    uint32_t best_any  = 0U;
+    for (uint32_t i = 0U; i < n_wins; i++) {
+        if (wins[i].conf_q10 > wins[best_any].conf_q10 ||
+            (wins[i].conf_q10 == wins[best_any].conf_q10 &&
+             wins[i].center_weight > wins[best_any].center_weight)) {
+            best_any = i;
+        }
+        if (wins[i].conf_q10 >= FUXI_PDAF_CONF_MED) {
+            valid_idx[valid_cnt++] = i;
+        }
+    }
+
+    uint32_t chosen = best_any;
+    if (valid_cnt > 0U) {
+        if (r.source == QCOM_CAM_AF_ROI_CENTER) {
+            /* Prefer high-confidence (>= 220) if any exist; score by center_weight * conf + near bias */
+            int have_high = 0;
+            for (uint32_t k = 0U; k < valid_cnt; k++) {
+                if (wins[valid_idx[k]].conf_q10 >= FUXI_PDAF_CONF_HIGH) {
+                    have_high = 1;
+                    break;
+                }
+            }
+            int64_t best_metric = -0x7FFFFFFFFFFFFFFFLL;
+            for (uint32_t k = 0U; k < valid_cnt; k++) {
+                const uint32_t idx = valid_idx[k];
+                if (have_high && wins[idx].conf_q10 < FUXI_PDAF_CONF_HIGH) continue;
+                const int64_t near_bonus = (wins[idx].delta_dac > 0)
+                                               ? ((int64_t)wins[idx].delta_dac * 8LL) : 0LL;
+                const int64_t metric = (int64_t)wins[idx].conf_q10 * (int64_t)wins[idx].center_weight +
+                                       near_bonus;
+                if (metric > best_metric) {
+                    best_metric = metric;
+                    chosen = idx;
+                }
+            }
+        } else {
+            /* TOUCH / FACE: insertion-sort valid sub-windows by pd_corr_q8, take conf-weighted median */
+            for (uint32_t i = 1U; i < valid_cnt; i++) {
+                const uint32_t key = valid_idx[i];
+                uint32_t j = i;
+                while (j > 0U && wins[valid_idx[j - 1U]].pd_corr_q8 > wins[key].pd_corr_q8) {
+                    valid_idx[j] = valid_idx[j - 1U];
+                    j--;
+                }
+                valid_idx[j] = key;
+            }
+            uint64_t total_w = 0ULL;
+            for (uint32_t k = 0U; k < valid_cnt; k++) {
+                total_w += (uint64_t)wins[valid_idx[k]].conf_q10;
+            }
+            const uint64_t half_w = total_w >> 1;
+            uint64_t acc_w = 0ULL;
+            chosen = valid_idx[valid_cnt / 2U];
+            for (uint32_t k = 0U; k < valid_cnt; k++) {
+                acc_w += (uint64_t)wins[valid_idx[k]].conf_q10;
+                if (acc_w >= half_w) {
+                    chosen = valid_idx[k];
+                    break;
+                }
+            }
+        }
+    }
+
+    const PdafSubwinOut *w = &wins[chosen];
+    out_res->valid          = 1U;
+    out_res->edge_saturated = w->edge_saturated;
+    out_res->subwin_used    = (uint8_t)((valid_cnt > 0U) ? valid_cnt : 1U);
+    out_res->used_ext_otp   = used_ext;
+    out_res->pd_raw_q8      = w->pd_raw_q8;
+    out_res->pd_corr_q8     = w->pd_corr_q8;
+    out_res->dcc_q          = w->dcc_q;
+    out_res->dcc_q_format   = map->dcc_q_format;
+    out_res->delta_dac      = w->delta_dac;
+    out_res->conf_q10       = w->conf_q10;
+    out_res->energy         = w->energy;
+    out_res->roi_u_q16      = w->u_q16;
+    out_res->roi_v_q16      = w->v_q16;
+    return 0;
+}
+
+static uint16_t af_clamp_dac(const QcomCamAfState *af, int32_t v)
+{
+    const int32_t lo = (int32_t)af->min_dac;
+    const int32_t hi = (af->max_dac > 0U) ? (int32_t)af->max_dac
+                                          : (int32_t)(af->dac_max ? af->dac_max : FUXI_VCM_DAC_MAX);
+    if (v < lo) return (uint16_t)lo;
+    if (v > hi) return (uint16_t)hi;
+    return (uint16_t)v;
+}
+
 void qcom_cam_af_init(QcomCamAfState *af, QcomCamSensorId id, const QcomCamEepromCal *cal)
 {
     if (!af) return;
     for (size_t i = 0U; i < sizeof(*af); i++) ((uint8_t *)af)[i] = 0U;
 
-    af->has_vcm = (uint8_t)qcom_cam_sensor_has_vcm(id);
+    af->sensor_id     = id;
+    af->has_vcm       = (uint8_t)qcom_cam_sensor_has_vcm(id);
+    af->vcm_data_bits = (cal && cal->vcm_data_bits == 12U) ? 12U : 10U;
+    af->dac_max       = (af->vcm_data_bits == 12U) ? FUXI_VCM_DAC_MAX_12B : FUXI_VCM_DAC_MAX;
+    af->dcc_sign      = 1;
+
     if (cal && cal->af_valid && cal->af_macro_dac > cal->af_inf_dac) {
         af->inf_dac   = cal->af_inf_dac;
         af->macro_dac = cal->af_macro_dac;
         af->cur_dac   = cal->af_hyperfocal_dac;
     } else {
-        af->inf_dac   = FUXI_VCM_DEFAULT_INF_DAC;
-        af->macro_dac = FUXI_VCM_DEFAULT_MACRO_DAC;
-        af->cur_dac   = FUXI_VCM_DEFAULT_HYPER_DAC;
+        const uint16_t scale = (af->vcm_data_bits == 12U) ? 4U : 1U;
+        af->inf_dac   = (uint16_t)(FUXI_VCM_DEFAULT_INF_DAC * scale);
+        af->macro_dac = (uint16_t)(FUXI_VCM_DEFAULT_MACRO_DAC * scale);
+        af->cur_dac   = (uint16_t)(FUXI_VCM_DEFAULT_HYPER_DAC * scale);
     }
+
+    /* Apply official Xiaomi AF margins (spec §4.2): IMX800 (+10% inf / -20% macro), S5K3K1 (+30% / -50%) */
+    const uint32_t span     = (af->macro_dac > af->inf_dac) ? (uint32_t)(af->macro_dac - af->inf_dac) : 128U;
+    const uint32_t inf_pct  = (id == QCOM_CAM_REAR_TELE) ? 30U : 10U;
+    const uint32_t mac_pct  = (id == QCOM_CAM_REAR_TELE) ? 50U : 20U;
+    const uint32_t inf_ext  = (span * inf_pct) / 100U;
+    const uint32_t mac_ext  = (span * mac_pct) / 100U;
+    af->min_dac = (af->inf_dac > inf_ext) ? (uint16_t)(af->inf_dac - inf_ext) : 0U;
+    af->max_dac = ((uint32_t)af->macro_dac + mac_ext < (uint32_t)af->dac_max)
+                      ? (uint16_t)((uint32_t)af->macro_dac + mac_ext) : af->dac_max;
+
+    qcom_cam_af_default_roi(&af->roi);
     af->best_dac     = af->cur_dac;
     af->auto_enabled = af->has_vcm;
     af->phase        = af->has_vcm ? QCOM_CAM_AF_IDLE : QCOM_CAM_AF_MANUAL;
@@ -1441,12 +2517,33 @@ void qcom_cam_af_trigger(QcomCamAfState *af)
     af->sweep_end    = af->macro_dac;
     uint32_t span    = (af->macro_dac > af->inf_dac) ? (uint32_t)(af->macro_dac - af->inf_dac) : 128U;
     uint32_t step    = span / 8U;
-    if (step < 16U) step = 16U;
-    af->sweep_step    = (uint16_t)step;
-    af->cur_dac       = af->sweep_start;
-    af->best_dac      = af->sweep_start;
-    af->best_score    = 0ULL;
-    af->stable_frames = 0U;
+    const uint32_t min_step = (af->vcm_data_bits == 12U) ? 64U : 16U;
+    if (step < min_step) step = min_step;
+    af->sweep_step          = (uint16_t)step;
+    af->cur_dac             = af->sweep_start;
+    af->best_dac            = af->sweep_start;
+    af->best_score          = 0ULL;
+    af->stable_frames       = 0U;
+    af->low_conf_frames     = 0U;
+    af->pd_retrigger_frames = 0U;
+}
+
+void qcom_cam_af_trigger_hybrid(QcomCamAfState *af, int use_pdaf)
+{
+    if (!af || !af->has_vcm) return;
+    if (!use_pdaf) {
+        qcom_cam_af_trigger(af);
+        return;
+    }
+    af->auto_enabled        = 1U;
+    af->phase               = QCOM_CAM_AF_PDAF_JUMP_1;
+    af->pd_iters            = 0U;
+    af->low_conf_frames     = 0U;
+    af->pd_retrigger_frames = 0U;
+    af->touch_scene_frames  = 0U;
+    af->stable_frames       = 0U;
+    af->prev_moved_dac      = 0;
+    af->prev_pd_corr_q8     = 0;
 }
 
 void qcom_cam_af_set_auto(QcomCamAfState *af, int auto_enable)
@@ -1463,15 +2560,128 @@ void qcom_cam_af_set_auto(QcomCamAfState *af, int auto_enable)
     }
 }
 
+int qcom_cam_af_update_face_roi(QcomCamAfState *af, const QcomCamAfRoi *face_roi, int face_present)
+{
+    if (!af) return -1;
+    if (!face_present || !face_roi) {
+        if (af->face_hold_frames > 0U) {
+            af->face_hold_frames--;
+            if (af->face_hold_frames == 0U && af->roi.source == QCOM_CAM_AF_ROI_FACE) {
+                qcom_cam_af_default_roi(&af->roi);
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    QcomCamAfRoi clamped;
+    af_sanitize_roi(face_roi, &clamped);
+    clamped.source = QCOM_CAM_AF_ROI_FACE;
+
+    if (af->face_hold_frames == 0U || af->face_roi.face_id != clamped.face_id) {
+        af->face_roi         = clamped;
+        af->face_hold_frames = FUXI_AF_FACE_HOLD_FRAMES;
+        if (af->roi.source != QCOM_CAM_AF_ROI_TOUCH) {
+            af->roi = clamped;
+            return 1;
+        }
+        return 0;
+    }
+
+    /* Same tracked face_id: apply Q8 EMA (alpha = 64/256 = 0.25) */
+    af->face_hold_frames = FUXI_AF_FACE_HOLD_FRAMES;
+    QcomCamAfRoi sm = af->face_roi;
+    sm.x_q16  = (3U * af->face_roi.x_q16 + clamped.x_q16 + 2U) >> 2;
+    sm.y_q16  = (3U * af->face_roi.y_q16 + clamped.y_q16 + 2U) >> 2;
+    sm.w_q16  = (3U * af->face_roi.w_q16 + clamped.w_q16 + 2U) >> 2;
+    sm.h_q16  = (3U * af->face_roi.h_q16 + clamped.h_q16 + 2U) >> 2;
+    sm.weight = clamped.weight;
+    af_sanitize_roi(&sm, &sm);
+    sm.source = QCOM_CAM_AF_ROI_FACE;
+
+    /* Deadband while locked: ignore <3% center shift and <8% size change */
+    const uint32_t old_cx = af->roi.x_q16 + (af->roi.w_q16 >> 1);
+    const uint32_t old_cy = af->roi.y_q16 + (af->roi.h_q16 >> 1);
+    const uint32_t new_cx = sm.x_q16 + (sm.w_q16 >> 1);
+    const uint32_t new_cy = sm.y_q16 + (sm.h_q16 >> 1);
+    const uint32_t dx = u32_abs_diff(new_cx, old_cx);
+    const uint32_t dy = u32_abs_diff(new_cy, old_cy);
+    const uint32_t dw = u32_abs_diff(sm.w_q16, af->roi.w_q16);
+    const uint32_t dh = u32_abs_diff(sm.h_q16, af->roi.h_q16);
+
+    af->face_roi = sm;
+    if (af->roi.source == QCOM_CAM_AF_ROI_TOUCH) {
+        return 0; /* Touch ROI supersedes face tracking */
+    }
+    if (af->phase == QCOM_CAM_AF_LOCKED &&
+        dx < FUXI_AF_FACE_DEADBAND_POS_Q16 &&
+        dy < FUXI_AF_FACE_DEADBAND_POS_Q16 &&
+        dw < FUXI_AF_FACE_DEADBAND_SIZE_Q16 &&
+        dh < FUXI_AF_FACE_DEADBAND_SIZE_Q16) {
+        return 0;
+    }
+    af->roi = sm;
+    return 1;
+}
+
+int qcom_cam_af_set_roi(QcomCamAfState *af, const QcomCamAfRoi *roi)
+{
+    if (!af) return -1;
+    if (!roi || roi->source == QCOM_CAM_AF_ROI_CENTER) {
+        qcom_cam_af_default_roi(&af->roi);
+        af->touch_scene_frames = 0U;
+        if (af->has_vcm && af->auto_enabled) {
+            qcom_cam_af_trigger_hybrid(af, 1);
+        }
+        return 0;
+    }
+    if (roi->source == QCOM_CAM_AF_ROI_FACE) {
+        const int changed = qcom_cam_af_update_face_roi(af, roi, 1);
+        if (changed > 0 && af->has_vcm && af->auto_enabled && af->phase == QCOM_CAM_AF_LOCKED) {
+            qcom_cam_af_trigger_hybrid(af, 1);
+        }
+        return 0;
+    }
+    /* QCOM_CAM_AF_ROI_TOUCH: highest priority override */
+    af_sanitize_roi(roi, &af->roi);
+    af->roi.source         = QCOM_CAM_AF_ROI_TOUCH;
+    af->touch_scene_frames = 0U;
+    if (af->has_vcm && af->auto_enabled) {
+        qcom_cam_af_trigger_hybrid(af, 1);
+    }
+    return 0;
+}
+
 uint16_t qcom_cam_af_set_manual(QcomCamAfState *af, uint16_t dac)
 {
     if (!af) return 0U;
-    if (dac > FUXI_VCM_DAC_MAX) dac = FUXI_VCM_DAC_MAX;
+    const uint16_t max_d = af->dac_max ? af->dac_max : FUXI_VCM_DAC_MAX;
+    if (dac > max_d) dac = max_d;
     af->auto_enabled = 0U;
     af->phase        = QCOM_CAM_AF_MANUAL;
     af->cur_dac      = dac;
     af->best_dac     = dac;
     return dac;
+}
+
+static void af_enter_fine_verify(QcomCamAfState *af, uint16_t center_dac, int32_t verify_step,
+                                 uint64_t cur_cdaf_score, int already_at_center)
+{
+    af->verify_dacs[0] = center_dac;
+    af->verify_dacs[1] = af_clamp_dac(af, (int32_t)center_dac - verify_step);
+    af->verify_dacs[2] = af_clamp_dac(af, (int32_t)center_dac + verify_step);
+    af->verify_scores[0] = 0ULL;
+    af->verify_scores[1] = 0ULL;
+    af->verify_scores[2] = 0ULL;
+    af->phase = QCOM_CAM_AF_CDAF_FINE_VERIFY;
+    if (already_at_center) {
+        af->verify_scores[0] = cur_cdaf_score;
+        af->verify_idx       = 1U;
+        af->cur_dac          = af->verify_dacs[1];
+    } else {
+        af->verify_idx       = 0U;
+        af->cur_dac          = af->verify_dacs[0];
+    }
 }
 
 int qcom_cam_af_step(QcomCamAfState *af, uint64_t score, uint16_t *out_next_dac)
@@ -1506,7 +2716,8 @@ int qcom_cam_af_step(QcomCamAfState *af, uint64_t score, uint16_t *out_next_dac)
         af->sweep_end   = ((uint32_t)af->best_dac + (uint32_t)half < (uint32_t)af->macro_dac)
                               ? (uint16_t)(af->best_dac + half) : af->macro_dac;
         uint32_t fstep  = (uint32_t)half / 4U;
-        if (fstep < 8U) fstep = 8U;
+        const uint32_t min_fstep = (af->vcm_data_bits == 12U) ? 32U : 8U;
+        if (fstep < min_fstep) fstep = min_fstep;
         af->sweep_step  = (uint16_t)fstep;
         af->phase       = QCOM_CAM_AF_FINE_SWEEP;
         af->cur_dac     = af->sweep_start;
@@ -1543,6 +2754,218 @@ int qcom_cam_af_step(QcomCamAfState *af, uint64_t score, uint16_t *out_next_dac)
                 qcom_cam_af_trigger(af);
                 if (out_next_dac) *out_next_dac = af->cur_dac;
                 return 1;
+            }
+        } else {
+            af->stable_frames = 0U;
+        }
+    }
+    return 0;
+}
+
+int qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
+                            uint64_t cdaf_score, uint32_t avg_luma10, uint16_t *out_next_dac)
+{
+    if (!af || !af->has_vcm) return 0;
+    af->last_score = cdaf_score;
+    if (pd) af->last_pdaf = *pd;
+
+    if (!af->auto_enabled || af->phase == QCOM_CAM_AF_MANUAL) {
+        return 0;
+    }
+
+    const int32_t scale       = (af->vcm_data_bits == 12U) ? 4 : 1;
+    const int32_t fine_tol    = ((af->sensor_id == QCOM_CAM_REAR_TELE) ? 12 : 18) * scale;
+    const int32_t retrig_tol  = ((af->sensor_id == QCOM_CAM_REAR_TELE) ? 16 : 24) * scale;
+    const int32_t verify_step = ((af->sensor_id == QCOM_CAM_REAR_TELE) ? 4 : 6) * scale;
+
+    if (af->phase == QCOM_CAM_AF_IDLE) {
+        qcom_cam_af_trigger_hybrid(af, (pd && pd->valid) ? 1 : 0);
+        if (af->phase == QCOM_CAM_AF_COARSE_SWEEP) {
+            if (out_next_dac) *out_next_dac = af->cur_dac;
+            return 1;
+        }
+    }
+
+    if (af->phase == QCOM_CAM_AF_COARSE_SWEEP || af->phase == QCOM_CAM_AF_FINE_SWEEP) {
+        const int moved = qcom_cam_af_step(af, cdaf_score, out_next_dac);
+        if (af->phase == QCOM_CAM_AF_LOCKED) {
+            af->locked_luma10 = avg_luma10;
+        }
+        return moved;
+    }
+
+    if (af->phase == QCOM_CAM_AF_PDAF_JUMP_1) {
+        if (!pd || !pd->valid || pd->conf_q10 < FUXI_PDAF_CONF_MED) {
+            af->low_conf_frames++;
+            if (!pd || !pd->valid || af->low_conf_frames >= 2U) {
+                qcom_cam_af_trigger(af);
+                if (out_next_dac) *out_next_dac = af->cur_dac;
+                return 1;
+            }
+            return 0;
+        }
+        af->low_conf_frames = 0U;
+        const int32_t d = pd->delta_dac;
+        if (iabs32(d) <= fine_tol) {
+            const uint16_t tgt = af_clamp_dac(af, (int32_t)af->cur_dac + d);
+            af_enter_fine_verify(af, tgt, verify_step, cdaf_score, tgt == af->cur_dac);
+            if (out_next_dac) *out_next_dac = af->cur_dac;
+            return 1;
+        }
+        int32_t move = (pd->conf_q10 >= FUXI_PDAF_CONF_HIGH)
+                           ? ((d * 9) / 10)
+                           : ((d * 154) / 256);
+        if (move == 0) move = (d > 0) ? 1 : -1;
+        const uint16_t prev = af->cur_dac;
+        const uint16_t next = af_clamp_dac(af, (int32_t)prev + move);
+        af->prev_pd_corr_q8 = pd->pd_corr_q8;
+        af->prev_moved_dac  = (int32_t)next - (int32_t)prev;
+        af->pd_iters        = 1U;
+        af->phase           = QCOM_CAM_AF_PDAF_JUMP_2;
+        af->cur_dac         = next;
+        if (out_next_dac) *out_next_dac = next;
+        return 1;
+    }
+
+    if (af->phase == QCOM_CAM_AF_PDAF_JUMP_2) {
+        if (!pd || !pd->valid || pd->conf_q10 < FUXI_PDAF_CONF_MED) {
+            af->low_conf_frames++;
+            if (!pd || !pd->valid || af->low_conf_frames >= 2U) {
+                qcom_cam_af_trigger(af);
+                if (out_next_dac) *out_next_dac = af->cur_dac;
+                return 1;
+            }
+            return 0;
+        }
+        af->low_conf_frames = 0U;
+        int32_t d = pd->delta_dac;
+
+        /* Sign self-verification hook (spec §4.2 step 3) */
+        if (!af->dcc_sign_verified && af->prev_moved_dac != 0 && iabs32(af->prev_pd_corr_q8) >= 64) {
+            const int32_t prev_abs = iabs32(af->prev_pd_corr_q8);
+            const int32_t cur_abs  = iabs32(pd->pd_corr_q8);
+            const int same_sign    = ((af->prev_pd_corr_q8 > 0 && pd->pd_corr_q8 > 0) ||
+                                      (af->prev_pd_corr_q8 < 0 && pd->pd_corr_q8 < 0));
+            if (same_sign && cur_abs > prev_abs + 64) {
+                af->dcc_sign = (int8_t)(-af->dcc_sign);
+                af->dcc_sign_verified = 1U;
+                d = -d;
+            } else if (cur_abs < prev_abs) {
+                af->dcc_sign_verified = 1U;
+            }
+        }
+
+        const int32_t move = (pd->conf_q10 >= FUXI_PDAF_CONF_HIGH) ? d : ((d * 154) / 256);
+        const uint16_t prev = af->cur_dac;
+        const uint16_t tgt  = af_clamp_dac(af, (int32_t)prev + move);
+        af->pd_iters++;
+
+        if (iabs32(d) <= fine_tol || af->pd_iters >= 3U) {
+            af_enter_fine_verify(af, tgt, verify_step, cdaf_score, tgt == prev);
+            if (out_next_dac) *out_next_dac = af->cur_dac;
+            return 1;
+        }
+
+        af->prev_pd_corr_q8 = pd->pd_corr_q8;
+        af->prev_moved_dac  = (int32_t)tgt - (int32_t)prev;
+        af->cur_dac         = tgt;
+        if (out_next_dac) *out_next_dac = tgt;
+        return 1;
+    }
+
+    if (af->phase == QCOM_CAM_AF_CDAF_FINE_VERIFY) {
+        if (af->verify_idx < 3U) {
+            af->verify_scores[af->verify_idx] = cdaf_score;
+        }
+        if (af->verify_idx < 2U) {
+            af->verify_idx++;
+            af->cur_dac = af->verify_dacs[af->verify_idx];
+            if (out_next_dac) *out_next_dac = af->cur_dac;
+            return 1;
+        }
+        /* All 3 micro-bracket points evaluated: pick parabolic peak & lock! */
+        const uint64_t sc = af->verify_scores[0];
+        const uint64_t sm = af->verify_scores[1];
+        const uint64_t sp = af->verify_scores[2];
+        uint16_t best_dac   = af->verify_dacs[0];
+        uint64_t best_score = sc;
+        if (sc >= sm && sc >= sp) {
+            const int64_t den = (int64_t)sm + (int64_t)sp - 2LL * (int64_t)sc;
+            if (den < 0) {
+                int64_t off = (((int64_t)sm - (int64_t)sp) * (int64_t)verify_step) / (2LL * den);
+                const int64_t lim = (int64_t)(verify_step / 2);
+                if (off >  lim) off =  lim;
+                if (off < -lim) off = -lim;
+                best_dac = af_clamp_dac(af, (int32_t)af->verify_dacs[0] + (int32_t)off);
+            }
+        } else if (sm >= sp) {
+            best_dac   = af->verify_dacs[1];
+            best_score = sm;
+        } else {
+            best_dac   = af->verify_dacs[2];
+            best_score = sp;
+        }
+        af->phase               = QCOM_CAM_AF_LOCKED;
+        af->cur_dac             = best_dac;
+        af->best_dac            = best_dac;
+        af->locked_score        = best_score;
+        af->locked_luma10       = avg_luma10;
+        af->stable_frames       = 0U;
+        af->pd_retrigger_frames = 0U;
+        af->touch_scene_frames  = 0U;
+        if (out_next_dac) *out_next_dac = best_dac;
+        return 1;
+    }
+
+    /* QCOM_CAM_AF_LOCKED: passive monitoring with Touch-override release & hysteresis */
+    if (af->roi.source == QCOM_CAM_AF_ROI_TOUCH) {
+        const int luma_changed = (af->locked_luma10 > 0U &&
+                                  u32_abs_diff(avg_luma10, af->locked_luma10) * 5U > af->locked_luma10);
+        const int pd_big = (pd && pd->valid && pd->conf_q10 >= FUXI_PDAF_CONF_RETRIG &&
+                            iabs32(pd->delta_dac) * 2 > fine_tol * 5);
+        if (luma_changed || pd_big) {
+            af->touch_scene_frames++;
+            if (af->touch_scene_frames >= 4U) {
+                if (af->face_hold_frames > 0U) {
+                    af->roi = af->face_roi;
+                } else {
+                    qcom_cam_af_default_roi(&af->roi);
+                }
+                qcom_cam_af_trigger_hybrid(af, (pd && pd->valid) ? 1 : 0);
+                if (af->phase == QCOM_CAM_AF_COARSE_SWEEP) {
+                    if (out_next_dac) *out_next_dac = af->cur_dac;
+                    return 1;
+                }
+                return 0;
+            }
+        } else {
+            af->touch_scene_frames = 0U;
+        }
+    }
+
+    /* Re-trigger (b): PD high-conf defocus > retrig_tol for 3 consecutive frames */
+    if (pd && pd->valid && pd->conf_q10 >= FUXI_PDAF_CONF_RETRIG &&
+        iabs32(pd->delta_dac) > retrig_tol) {
+        af->pd_retrigger_frames++;
+        af->stable_frames = 0U;
+        if (af->pd_retrigger_frames >= 3U) {
+            qcom_cam_af_trigger_hybrid(af, 1);
+            return 0;
+        }
+        return 0;
+    }
+    af->pd_retrigger_frames = 0U;
+
+    /* Re-trigger (c): CDAF drop > 28% with low/no PD confidence for 4 consecutive frames */
+    if ((!pd || !pd->valid || pd->conf_q10 < FUXI_PDAF_CONF_MED) && af->locked_score > 16ULL) {
+        if (cdaf_score * 100ULL < af->locked_score * 72ULL) {
+            af->stable_frames++;
+            if (af->stable_frames >= 4U) {
+                qcom_cam_af_trigger_hybrid(af, (pd && pd->valid) ? 1 : 0);
+                if (af->phase == QCOM_CAM_AF_COARSE_SWEEP) {
+                    if (out_next_dac) *out_next_dac = af->cur_dac;
+                    return 1;
+                }
             }
         } else {
             af->stable_frames = 0U;

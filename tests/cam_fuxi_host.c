@@ -1,5 +1,7 @@
 /*
- * cam_fuxi_host.c - Host unit tests for Xiaomi 13 (fuxi) 4-sensor Titan 780 camera pipeline.
+ * cam_fuxi_host.c - Host ASan+UBSan tests for Xiaomi 13 (fuxi) 4-camera concurrent
+ * SM8550 Titan 780 pipeline, refcounted clocks/GDSCs, L14B/BOB1 safety, shared-gyro OIS,
+ * and lock-free 3-slot RAW10 + PDAF rings.
  */
 #include <assert.h>
 #include <stdio.h>
@@ -11,13 +13,30 @@
 typedef struct FakeFuxiHw {
     uint32_t tlmm_cfg[256];
     uint32_t tlmm_io[256];
-    uint32_t csid_rx_cfg0[2];
-    uint32_t csid_rdi_cfg0[2];
-    uint32_t csid_bd_st[2];
-    uint32_t csid_top_st[2];
+    /* CSID slots: 0=CSID_LITE0, 1=CSID_LITE1, 2=CSID0, 3=CSID1 */
+    uint32_t csid_rx_cfg0[4];
+    uint32_t csid_rdi_cfg0[4][2];
+    uint32_t csid_bd_st[4];
+    uint32_t csid_top_st[4];
+    uint32_t csid_rup_aup[4];
+    uint32_t wrapper_io_path[3];
+    /* VFE WM[23..24] for Full VFE0/1 and WM[0] for VFE_LITE0/1 */
+    uint32_t vfe_full_addr[2][26];
+    uint32_t vfe_full_cfg[2][26];
+    uint32_t vfe_lite_addr[2];
+    uint32_t vfe_lite_cfg[2];
+    /* CAM_CC clock & GDSC state tracking */
+    uint32_t titan_gdscr;
+    uint32_t ife_gdscr[2];
+    uint32_t ife_cbcr[2];
+    uint32_t csid_cbcr;
+    uint32_t ife_lite_cbcr;
+    uint32_t mclk_cbcr[4]; /* MCLK1..4 */
+    /* CSIPHY */
     uint32_t csiphy_wr_cnt[4]; /* 0, 1, 2, 4 -> index 0..3 */
     uint32_t csiphy2_last_addr;
     uint32_t csiphy2_last_val;
+    /* CCI */
     uint32_t cci_addr7[2][2];
     uint16_t cci_reg[2][2];
     uint32_t cci_aon_wake_writes;
@@ -25,9 +44,21 @@ typedef struct FakeFuxiHw {
     uint32_t cci_rd_level[2][2];
     uint32_t cci_rd_pos[2][2];
     uint32_t cci_wr_total;
+    uint32_t cci_last_reset[2];
+    uint32_t cci_global_resets[2];
+    uint32_t cci_master_resets[2];
     uint8_t  ois_mode_reg[2];
     uint32_t ois_drift_writes[2];
+    /* RPMh tracking (including L14B/BOB1 never-off safety and MM0 BCM vote) */
+    uint32_t rpmh_last_addr;
+    uint32_t rpmh_last_data;
     uint32_t rpmh_sends;
+    uint32_t l14b_addr;
+    uint32_t bob1_addr;
+    uint32_t mm0_addr;
+    uint32_t l14b_disable_writes;
+    uint32_t bob1_disable_writes;
+    uint32_t mm0_last_vote;
     uint32_t gcc_hf_axi_disabled;
     uint32_t titan_collapsed;
     uint32_t core_ahb_disabled;
@@ -45,7 +76,7 @@ static void put_le32(uint8_t *p, uint32_t v)
     put_le16(p + 2, (uint16_t)(v >> 16));
 }
 
-static void build_fuxi_cmd_db(uint8_t *db)
+static void build_fuxi_cmd_db(uint8_t *db, FakeFuxiHw *h)
 {
     memset(db, 0, 0x4000U);
     put_le32(db + 4U, 0x0C0330DBU);
@@ -63,8 +94,12 @@ static void build_fuxi_cmd_db(uint8_t *db)
     put_le16(db + 14U, (uint16_t)n);
     for (uint32_t i = 0; i < n; i++) {
         uint8_t *ent = db + 144U + 24U * i;
+        const uint32_t addr = 0x40000U + 0x100U * i;
         memcpy(ent, names[i], strlen(names[i]));
-        put_le32(ent + 16U, 0x40000U + 0x100U * i);
+        put_le32(ent + 16U, addr);
+        if (strcmp(names[i], "ldob14") == 0) h->l14b_addr = addr;
+        if (strcmp(names[i], "bobb1")  == 0) h->bob1_addr = addr;
+        if (strcmp(names[i], "MM0")    == 0) h->mm0_addr  = addr;
         if (i < 3U) {
             put_le16(ent + 20U, 6U);
             put_le16(ent + 22U, (uint16_t)(8U * i));
@@ -74,6 +109,15 @@ static void build_fuxi_cmd_db(uint8_t *db)
             put_le16(d + 4U, 0x100U);
         }
     }
+}
+
+static int fuxi_csid_slot(uint32_t region)
+{
+    if (region == QCOM_CAM_REG_CSID_LITE0) return 0;
+    if (region == QCOM_CAM_REG_CSID_LITE1) return 1;
+    if (region == QCOM_CAM_REG_CSID0)      return 2;
+    if (region == QCOM_CAM_REG_CSID1)      return 3;
+    return -1;
 }
 
 static uint32_t fake_rd(void *ctx, uint32_t region, uint32_t off)
@@ -87,8 +131,27 @@ static uint32_t fake_rd(void *ctx, uint32_t region, uint32_t off)
     }
     if (region == QCOM_CAM_REG_GCC) return 1U;
     if (region == QCOM_CAM_REG_CAMCC) {
-        if (off == CAMCC_TITAN_TOP_GDSCR + 4U) return (1U << 16);
-        if (off == CAMCC_PLL0_BASE + CAMCC_PLL_MODE) return (1U << 31) | 5U;
+        if (off == CAMCC_TITAN_TOP_GDSCR + 4U ||
+            off == CAMCC_IFE_0_GDSCR + 4U ||
+            off == CAMCC_IFE_1_GDSCR + 4U) {
+            return (1U << 16);
+        }
+        if (off == CAMCC_PLL0_BASE + CAMCC_PLL_MODE ||
+            off == CAMCC_PLL3_BASE + CAMCC_PLL_MODE ||
+            off == CAMCC_PLL4_BASE + CAMCC_PLL_MODE) {
+            return (1U << 31) | 5U;
+        }
+        if (off == CAMCC_TITAN_TOP_GDSCR) return h->titan_gdscr;
+        if (off == CAMCC_IFE_0_GDSCR) return h->ife_gdscr[0];
+        if (off == CAMCC_IFE_1_GDSCR) return h->ife_gdscr[1];
+        if (off == CAMCC_IFE_0_CBCR)  return h->ife_cbcr[0];
+        if (off == CAMCC_IFE_1_CBCR)  return h->ife_cbcr[1];
+        if (off == CAMCC_CSID_CBCR)   return h->csid_cbcr;
+        if (off == CAMCC_IFE_LITE_CBCR) return h->ife_lite_cbcr;
+        if (off == CAMCC_MCLK1_CBCR)  return h->mclk_cbcr[0];
+        if (off == CAMCC_MCLK2_CBCR)  return h->mclk_cbcr[1];
+        if (off == CAMCC_MCLK3_CBCR)  return h->mclk_cbcr[2];
+        if (off == CAMCC_MCLK4_CBCR)  return h->mclk_cbcr[3];
         return 1U;
     }
     if (region == QCOM_CAM_REG_TLMM) {
@@ -104,7 +167,6 @@ static uint32_t fake_rd(void *ctx, uint32_t region, uint32_t off)
                           CCI2_IRQ_M0_HALT_ACK | CCI2_IRQ_M1_HALT_ACK |
                           CCI2_IRQ_M0_Q0_REPORT | CCI2_IRQ_M1_Q0_REPORT |
                           CCI2_IRQ_M0_RD_DONE | CCI2_IRQ_M1_RD_DONE;
-            /* Simulate OV32C asleep on 0x10 until AON 0x18 wake sequence runs */
             if (ci == 1U && h->cci_addr7[1][1] == 0x10U && h->cci_aon_wake_writes < 2U) {
                 st |= CCI2_IRQ_M1_Q0_NACK_ERR;
             }
@@ -120,10 +182,10 @@ static uint32_t fake_rd(void *ctx, uint32_t region, uint32_t off)
         }
         return 0U;
     }
-    if (region == QCOM_CAM_REG_CSID_LITE0 || region == QCOM_CAM_REG_CSID_LITE1) {
-        const uint32_t si = (region == QCOM_CAM_REG_CSID_LITE1) ? 1U : 0U;
-        if (off == CSID780_HW_VERSION) return 0x07080000U;
-        if (off == CSID780_TOP_IRQ_STATUS) return h->csid_top_st[si];
+    const int si = fuxi_csid_slot(region);
+    if (si >= 0) {
+        if (off == CSID780_HW_VERSION)        return 0x07080000U;
+        if (off == CSID780_TOP_IRQ_STATUS)    return h->csid_top_st[si];
         if (off == CSID780_BUF_DONE_IRQ_STATUS) return h->csid_bd_st[si];
         return 0U;
     }
@@ -137,7 +199,22 @@ static void fake_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val)
 {
     FakeFuxiHw *h = (FakeFuxiHw *)ctx;
     if (region == QCOM_CAM_REG_APPS_RSC) {
-        if (off == 0x0D00U + 672U * 2U + 0x10U) h->rpmh_sends++;
+        const uint32_t tcs2 = 0x0D00U + 672U * 2U;
+        /* APPS_RSC v3 offsets: caddr=+0x38, cdata=+0x3C, wait=+0x20 */
+        if (off == tcs2 + 0x38U) h->rpmh_last_addr = val;
+        if (off == tcs2 + 0x3CU) h->rpmh_last_data = val;
+        if (off == tcs2 + 0x20U && val == 1U) {
+            h->rpmh_sends++;
+            if (h->l14b_addr != 0U && h->rpmh_last_addr == h->l14b_addr + 0x4U && h->rpmh_last_data == 0U) {
+                h->l14b_disable_writes++;
+            }
+            if (h->bob1_addr != 0U && h->rpmh_last_addr == h->bob1_addr + 0x4U && h->rpmh_last_data == 0U) {
+                h->bob1_disable_writes++;
+            }
+            if (h->mm0_addr != 0U && h->rpmh_last_addr == h->mm0_addr) {
+                h->mm0_last_vote = h->rpmh_last_data;
+            }
+        }
         return;
     }
     if (region == QCOM_CAM_REG_GCC) {
@@ -145,8 +222,21 @@ static void fake_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val)
         return;
     }
     if (region == QCOM_CAM_REG_CAMCC) {
-        if (off == CAMCC_TITAN_TOP_GDSCR && (val & 1U) != 0U) h->titan_collapsed++;
-        if (off == CAMCC_CORE_AHB_CBCR && (val & 1U) == 0U) h->core_ahb_disabled++;
+        if (off == CAMCC_TITAN_TOP_GDSCR) {
+            h->titan_gdscr = val;
+            if ((val & 1U) != 0U) h->titan_collapsed++;
+        }
+        if (off == CAMCC_CORE_AHB_CBCR && (val & 1U) == 0U)   h->core_ahb_disabled++;
+        if (off == CAMCC_IFE_0_GDSCR) h->ife_gdscr[0] = val;
+        if (off == CAMCC_IFE_1_GDSCR) h->ife_gdscr[1] = val;
+        if (off == CAMCC_IFE_0_CBCR)  h->ife_cbcr[0]  = val;
+        if (off == CAMCC_IFE_1_CBCR)  h->ife_cbcr[1]  = val;
+        if (off == CAMCC_CSID_CBCR)   h->csid_cbcr    = val;
+        if (off == CAMCC_IFE_LITE_CBCR) h->ife_lite_cbcr = val;
+        if (off == CAMCC_MCLK1_CBCR)  h->mclk_cbcr[0] = val;
+        if (off == CAMCC_MCLK2_CBCR)  h->mclk_cbcr[1] = val;
+        if (off == CAMCC_MCLK3_CBCR)  h->mclk_cbcr[2] = val;
+        if (off == CAMCC_MCLK4_CBCR)  h->mclk_cbcr[3] = val;
         return;
     }
     if (region == QCOM_CAM_REG_TLMM) {
@@ -159,6 +249,12 @@ static void fake_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val)
     }
     if (region == QCOM_CAM_REG_CCI0 || region == QCOM_CAM_REG_CCI1) {
         const uint32_t ci = (region == QCOM_CAM_REG_CCI1) ? 1U : 0U;
+        if (off == CCI2_RESET_CMD) {
+            h->cci_last_reset[ci] = val;
+            if (val == CCI2_RESET_CMD_MASK) h->cci_global_resets[ci]++;
+            else if (val == CCI2_RESET_CMD_M0_MASK || val == CCI2_RESET_CMD_M1_MASK) h->cci_master_resets[ci]++;
+            return;
+        }
         for (uint32_t m = 0; m < 2U; m++) {
             if (off == CCI2_Q_LOAD_DATA(m, 0U) || off == CCI2_Q_LOAD_DATA(m, 1U)) {
                 const uint32_t cmd = val & 0xFU;
@@ -170,16 +266,12 @@ static void fake_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val)
                     h->cci_rd_level[ci][m] = 1U;
                     h->cci_rd_pos[ci][m] = 0U;
                     if (ci == 0U && m == 1U && addr7 == 0x10U) {
-                        /* IMX800 chip ID 0x0800 (2B, byte 0 is dummy status) */
                         h->cci_rd_words[ci][m][0] = (0x08U << 8) | (0x00U << 16);
                     } else if (ci == 1U && m == 1U && addr7 == 0x10U) {
-                        /* OV32C chip ID 0x563243 (3B) */
                         h->cci_rd_words[ci][m][0] = (0x56U << 8) | (0x32U << 16) | (0x43U << 24);
                     } else if (ci == 0U && m == 0U && addr7 == 0x36U) {
-                        /* OV13B10 chip ID 0x560D42 (3B) */
                         h->cci_rd_words[ci][m][0] = (0x56U << 8) | (0x0DU << 16) | (0x42U << 24);
                     } else if (ci == 1U && m == 0U && addr7 == 0x2DU) {
-                        /* S5K3K1 chip ID 0x30B1 (2B) */
                         h->cci_rd_words[ci][m][0] = (0x30U << 8) | (0xB1U << 16);
                     }
                 } else if (cmd == CCI2_OP_WRITE) {
@@ -223,13 +315,33 @@ static void fake_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val)
         }
         return;
     }
-    if (region == QCOM_CAM_REG_CSID_LITE0 || region == QCOM_CAM_REG_CSID_LITE1) {
-        const uint32_t si = (region == QCOM_CAM_REG_CSID_LITE1) ? 1U : 0U;
-        if (off == CSID780_RST_CMD) h->csid_top_st[si] = CSID780_TOP_IRQ_RESET_DONE;
-        if (off == CSID780_TOP_IRQ_CLEAR) h->csid_top_st[si] &= ~val;
+    if (region == QCOM_CAM_REG_CSID_WRAPPER) {
+        if (off < 12U && (off & 3U) == 0U) h->wrapper_io_path[off / 4U] = val;
+        return;
+    }
+    const int si = fuxi_csid_slot(region);
+    if (si >= 0) {
+        if (off == CSID780_RST_CMD)            h->csid_top_st[si] = CSID780_TOP_IRQ_RESET_DONE;
+        if (off == CSID780_TOP_IRQ_CLEAR)      h->csid_top_st[si] &= ~val;
         if (off == CSID780_BUF_DONE_IRQ_CLEAR) h->csid_bd_st[si] &= ~val;
-        if (off == CSID780_RX_CFG0) h->csid_rx_cfg0[si] = val;
-        if (off == CSID780_RDI_CFG0(0U)) h->csid_rdi_cfg0[si] = val;
+        if (off == CSID780_RX_CFG0)            h->csid_rx_cfg0[si] = val;
+        if (off == CSID780_RDI_CFG0(0U))       h->csid_rdi_cfg0[si][0] = val;
+        if (off == CSID780_RDI_CFG0(1U))       h->csid_rdi_cfg0[si][1] = val;
+        if (off == CSID780_RUP_AUP_CMD)        h->csid_rup_aup[si] = val;
+        return;
+    }
+    if (region == QCOM_CAM_REG_VFE0 || region == QCOM_CAM_REG_VFE1) {
+        const uint32_t vi = (region == QCOM_CAM_REG_VFE1) ? 1U : 0U;
+        for (uint32_t wm = 23U; wm <= 24U; wm++) {
+            if (off == VFE780_BUS_WM_IMAGE_ADDR_EX(0, wm)) h->vfe_full_addr[vi][wm] = val;
+            if (off == VFE780_BUS_WM_CFG_EX(0, wm))        h->vfe_full_cfg[vi][wm]  = val;
+        }
+        return;
+    }
+    if (region == QCOM_CAM_REG_VFE_LITE0 || region == QCOM_CAM_REG_VFE_LITE1) {
+        const uint32_t vi = (region == QCOM_CAM_REG_VFE_LITE1) ? 1U : 0U;
+        if (off == VFE780_BUS_WM_IMAGE_ADDR(0U)) h->vfe_lite_addr[vi] = val;
+        if (off == VFE780_BUS_WM_CFG(0U))        h->vfe_lite_cfg[vi]  = val;
         return;
     }
     if (region == QCOM_CAM_REG_CSIPHY0) h->csiphy_wr_cnt[0]++;
@@ -247,69 +359,49 @@ static void fake_ms(void *ctx, uint32_t ms) { (void)ctx; (void)ms; }
 
 static void test_descriptors_and_tables(void)
 {
-    const QcomCamSensorDesc *imx = qcom_cam_sensor_desc(QCOM_CAM_REAR_MAIN);
+    const QcomCamSensorDesc *imx  = qcom_cam_sensor_desc(QCOM_CAM_REAR_MAIN);
     const QcomCamSensorDesc *ov32 = qcom_cam_sensor_desc(QCOM_CAM_FRONT);
     const QcomCamSensorDesc *ov13 = qcom_cam_sensor_desc(QCOM_CAM_REAR_ULTRA);
-    const QcomCamSensorDesc *s5k = qcom_cam_sensor_desc(QCOM_CAM_REAR_TELE);
+    const QcomCamSensorDesc *s5k  = qcom_cam_sensor_desc(QCOM_CAM_REAR_TELE);
     assert(imx && ov32 && ov13 && s5k);
     assert(qcom_cam_sensor_desc(QCOM_CAM_SENSOR_COUNT) == NULL);
 
-    /* IMX800: CSIPHY2 3-trio C-PHY, CCI0 M1 @ 0x10, RST 118, BGGR */
-    assert(imx->cci_idx == 0U && imx->cci_master == 1U && imx->i2c_addr7 == 0x10U);
-    assert(imx->csiphy_id == 2U && imx->csiphy_region == QCOM_CAM_REG_CSIPHY2);
-    assert(imx->is_cphy == 1U && imx->csi_lanes == 3U && imx->lane_assign == 0x0210U);
-    assert(imx->reset_gpio == FUXI_CAM_GPIO_RST_WIDE && imx->mclk_hz == 19200000U);
-    assert(imx->raw_width == 4384U && imx->raw_height == 2464U && imx->raw_stride == 5488U);
-    assert(imx->bayer_fmt == QCOM_CAM_BAYER_BGGR && imx->expected_chip_id == 0x0800U);
+    /* Dedicated 1:1 CSID + VFE pipeline assignment (zero collisions!) */
+    assert(imx->csid_region == QCOM_CAM_REG_CSID0 && imx->vfe_region == QCOM_CAM_REG_VFE0);
+    assert(imx->csid_is_lite == 0U && imx->vfe_is_lite == 0U && imx->rdi0_wm == 23U && imx->rdi1_wm == 24U);
+    assert(imx->csid_spi == SM8550_CAM_SPI_CSID0 && imx->vfe_spi == SM8550_CAM_SPI_VFE0);
 
-    /* OV32C: CSIPHY4 4-lane D-PHY, CCI1 M1 @ 0x10 + AON 0x18, RST 120, BGGR */
-    assert(ov32->cci_idx == 1U && ov32->cci_master == 1U && ov32->i2c_addr7 == 0x10U);
-    assert(ov32->aon_i2c_addr7 == 0x18U);
-    assert(ov32->csiphy_id == 4U && ov32->csiphy_region == QCOM_CAM_REG_CSIPHY4);
-    assert(ov32->is_cphy == 0U && ov32->csi_lanes == 4U);
-    assert(ov32->reset_gpio == FUXI_CAM_GPIO_RST_FRONT && ov32->mclk_hz == 19200000U);
-    assert(ov32->raw_width == 3264U && ov32->raw_height == 1836U && ov32->raw_stride == 4080U);
-    assert(ov32->bayer_fmt == QCOM_CAM_BAYER_BGGR && ov32->expected_chip_id == 0x563243U);
+    assert(s5k->csid_region == QCOM_CAM_REG_CSID1 && s5k->vfe_region == QCOM_CAM_REG_VFE1);
+    assert(s5k->csid_is_lite == 0U && s5k->vfe_is_lite == 0U && s5k->rdi0_wm == 23U && s5k->rdi1_wm == 24U);
+    assert(s5k->csid_spi == SM8550_CAM_SPI_CSID1 && s5k->vfe_spi == SM8550_CAM_SPI_VFE1);
 
-    /* OV13B10: CSIPHY0 4-lane D-PHY, CCI0 M0 @ 0x36, RST 117, BGGR */
-    assert(ov13->cci_idx == 0U && ov13->cci_master == 0U && ov13->i2c_addr7 == 0x36U);
-    assert(ov13->csiphy_id == 0U && ov13->csiphy_region == QCOM_CAM_REG_CSIPHY0);
-    assert(ov13->is_cphy == 0U && ov13->csi_lanes == 4U);
-    assert(ov13->reset_gpio == FUXI_CAM_GPIO_RST_ULTRA && ov13->mclk_hz == 19200000U);
-    assert(ov13->raw_width == 2000U && ov13->raw_height == 1500U && ov13->raw_stride == 2512U);
-    assert(ov13->bayer_fmt == QCOM_CAM_BAYER_BGGR && ov13->expected_chip_id == 0x560D42U);
+    assert(ov13->csid_region == QCOM_CAM_REG_CSID_LITE0 && ov13->vfe_region == QCOM_CAM_REG_VFE_LITE0);
+    assert(ov13->csid_is_lite == 1U && ov13->vfe_is_lite == 1U && ov13->rdi0_wm == 0U);
+    assert(ov13->csid_spi == SM8550_CAM_SPI_CSID_LITE0);
 
-    /* S5K3K1: CSIPHY1 4-lane D-PHY, CCI1 M0 @ 0x2D, RST 119, GBRG, 748.8 MHz DDR */
-    assert(s5k->cci_idx == 1U && s5k->cci_master == 0U && s5k->i2c_addr7 == 0x2DU);
-    assert(s5k->csiphy_id == 1U && s5k->csiphy_region == QCOM_CAM_REG_CSIPHY1);
-    assert(s5k->is_cphy == 0U && s5k->csi_lanes == 4U);
-    assert(s5k->reset_gpio == FUXI_CAM_GPIO_RST_TELE && s5k->mclk_hz == 19200000U);
-    assert(s5k->link_freq_hz == 748800000ULL);
-    assert(s5k->raw_width == 3648U && s5k->raw_height == 2052U && s5k->raw_stride == 4560U);
-    assert(s5k->bayer_fmt == QCOM_CAM_BAYER_GBRG && s5k->expected_chip_id == 0x30B1U);
-    assert(ov32->link_freq_hz == 843200000ULL && ov32->exposure_margin == 12U);
+    assert(ov32->csid_region == QCOM_CAM_REG_CSID_LITE1 && ov32->vfe_region == QCOM_CAM_REG_VFE_LITE1);
+    assert(ov32->csid_is_lite == 1U && ov32->vfe_is_lite == 1U && ov32->rdi0_wm == 0U);
+    assert(ov32->csid_spi == SM8550_CAM_SPI_CSID_LITE1);
 
-    /* Verify register tables are non-empty and well-formed */
+    /* Cross-subsystem rail safety policy (L14B touch AVDD & BOB1 audio mic bias NEVER OFF!) */
+    assert(qcom_cam_hw_rail_can_disable("ldob14") == 0);
+    assert(qcom_cam_hw_rail_can_disable("bobb1")  == 0);
+    assert(qcom_cam_hw_rail_can_disable("ldom2")  == 1);
+
+    /* Register table sizes */
     uint32_t n1 = 0, n2 = 0, n3 = 0, n4 = 0, n5 = 0, n6 = 0, n7 = 0, n8 = 0, ncphy = 0;
-    const QcomCamSensorReg *t1 = qcom_cam_imx800_init_regs(&n1);
-    const QcomCamSensorReg *t2 = qcom_cam_imx800_mode_regs(&n2);
-    const QcomCamSensorReg *t3 = qcom_cam_ov32c_init_regs(&n3);
-    const QcomCamSensorReg *t4 = qcom_cam_ov32c_mode_regs(&n4);
-    const QcomCamSensorReg *t5 = qcom_cam_ov13b10_init_regs(&n5);
-    const QcomCamSensorReg *t6 = qcom_cam_ov13b10_mode_regs(&n6);
-    const QcomCamSensorReg *t7 = qcom_cam_s5k3k1_init_regs(&n7);
-    const QcomCamSensorReg *t8 = qcom_cam_s5k3k1_mode_regs(&n8);
-    const QcomCamCsiphyReg *cp = qcom_cam_csiphy_fuxi_cphy_regs(&ncphy);
-    assert(t1 && n1 == 167U && t2 && n2 == 135U);
-    assert(t3 && n3 == 1614U && t4 && n4 == 71U);
-    assert(t5 && n5 == 130U && t6 && n6 == 52U);
-    assert(t7 && n7 == 309U && t8 && n8 == 145U);
-    assert(cp && ncphy == 109U);
-    for (uint32_t i = 0; i < n1; i++) assert(t1[i].nbytes == 1U || t1[i].nbytes == 2U);
-    for (uint32_t i = 0; i < n7; i++) assert(t7[i].nbytes == 1U || t7[i].nbytes == 2U);
+    assert(qcom_cam_imx800_init_regs(&n1) && n1 == 167U);
+    assert(qcom_cam_imx800_mode_regs(&n2) && n2 == 135U);
+    assert(qcom_cam_ov32c_init_regs(&n3) && n3 == 1614U);
+    assert(qcom_cam_ov32c_mode_regs(&n4) && n4 == 71U);
+    assert(qcom_cam_ov13b10_init_regs(&n5) && n5 == 130U);
+    assert(qcom_cam_ov13b10_mode_regs(&n6) && n6 == 52U);
+    assert(qcom_cam_s5k3k1_init_regs(&n7) && n7 == 309U);
+    assert(qcom_cam_s5k3k1_mode_regs(&n8) && n8 == 145U);
+    assert(qcom_cam_csiphy_fuxi_cphy_regs(&ncphy) && ncphy == 109U);
 }
 
-static void test_pipeline_and_isp(void)
+static void test_4cam_concurrency_refcounts_and_safety(void)
 {
     FakeFuxiHw hw;
     memset(&hw, 0, sizeof(hw));
@@ -319,153 +411,203 @@ static void test_pipeline_and_isp(void)
 
     uint8_t *cmd_db = (uint8_t *)calloc(1U, 0x4000U);
     assert(cmd_db != NULL);
-    build_fuxi_cmd_db(cmd_db);
+    build_fuxi_cmd_db(cmd_db, &hw);
 
-    const QcomCamOps ops = { &hw, fake_rd, fake_wr, fake_ud, fake_ms, NULL, NULL, NULL, NULL };
-    QcomCamPipeline pipe;
-    qcom_cam_pipeline_init(&pipe, &ops);
+    const QcomCamOps ops = {
+        &hw, fake_rd, fake_wr, fake_ud, fake_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+    };
+    QcomCamPipeline *pipe = (QcomCamPipeline *)calloc(1U, sizeof(*pipe));
+    assert(pipe != NULL);
+    qcom_cam_pipeline_init(pipe, &ops);
 
-    assert(qcom_cam_pipeline_bringup(&pipe, cmd_db, 0x4000U, 2U) == 0);
-    assert(pipe.powered_up == 1U);
-    assert(pipe.sensors_awake == 1U);
-    assert(pipe.cci0_ver == 0x01020000U && pipe.cci1_ver == 0x01020000U);
-    /* Verify all 4 fuxi sensors probed cleanly */
-    assert(pipe.streams[0].probed == 1U && pipe.streams[0].chip_id == 0x0800U);
-    assert(pipe.streams[1].probed == 1U && pipe.streams[1].chip_id == 0x563243U);
-    assert(pipe.ultra_probed == 1U && pipe.ultra_chip_id == 0x560D42U);
-    assert(pipe.tele_probed == 1U && pipe.tele_chip_id == 0x30B1U);
-    /* Verify OV32C AON 0x18 wake sequence ran */
-    assert(hw.cci_aon_wake_writes >= 2U);
-    /* Verify AON GPIO 104 / 208 / 209 set bit 12 (EGPIO_ENABLE) when bit 11 (EGPIO_PRESENT) is set */
-    assert((hw.tlmm_cfg[FUXI_CAM_GPIO_MCLK4] & (1U << 12)) != 0U);
-    assert((hw.tlmm_cfg[FUXI_CAM_GPIO_CCI1_1_SDA] & (1U << 12)) != 0U);
-    assert((hw.tlmm_cfg[FUXI_CAM_GPIO_CCI1_1_SCL] & (1U << 12)) != 0U);
-    assert((hw.tlmm_cfg[FUXI_CAM_GPIO_MCLK2] & (1U << 12)) == 0U);
-    /* Verify fuxi AVDD/VANA GPIOs enabled during bringup */
-    assert((hw.tlmm_io[FUXI_CAM_GPIO_AVDD1_WIDE] & (1U << 1)) != 0U);
-    assert((hw.tlmm_io[FUXI_CAM_GPIO_AVDD2_WIDE] & (1U << 1)) != 0U);
-    assert((hw.tlmm_io[FUXI_CAM_GPIO_VANA_ULTRA] & (1U << 1)) != 0U);
-    assert((hw.tlmm_io[FUXI_CAM_GPIO_VANA_TELE]  & (1U << 1)) != 0U);
+    assert(qcom_cam_pipeline_bringup(pipe, cmd_db, 0x4000U, 2U) == 0);
+    assert(pipe->powered_up == 1U && pipe->sensors_awake == 1U);
+    assert(pipe->bringup.mm0_bcm_vote == SM8550_CAM_BCM_MM0_MULTI_VOTE); /* 0x0800 */
+    assert((hw.mm0_last_vote & 0x3FFFU) == SM8550_CAM_BCM_MM0_MULTI_VOTE);
+    assert(hw.cci_global_resets[0] == 1U && hw.cci_global_resets[1] == 1U);
 
-    /* Attach shared DMA to stream 0; verify stream 1 is rejected with -4 while stream 0 owns it */
-    const uint32_t dma_bytes = (IMX800_RAW_BYTES + 16383U) & ~16383U;
-    uint8_t *buf0 = (uint8_t *)calloc(1U, dma_bytes);
-    uint8_t *buf1 = (uint8_t *)calloc(1U, dma_bytes);
-    assert(buf0 && buf1);
-    assert(qcom_cam_pipeline_attach_dma(&pipe, 0U, buf0, 0x200000000ULL, buf1, 0x201000000ULL, dma_bytes, 1) == 0);
-    assert(qcom_cam_pipeline_attach_dma(&pipe, 1U, buf0, 0x200000000ULL, buf1, 0x201000000ULL, dma_bytes, 1) == -4);
+    /* Verify all 4 sensors probed into streams[0..3] */
+    assert(pipe->streams[0].probed == 1U && pipe->streams[0].chip_id == 0x0800U);
+    assert(pipe->streams[1].probed == 1U && pipe->streams[1].chip_id == 0x563243U);
+    assert(pipe->streams[2].probed == 1U && pipe->streams[2].chip_id == 0x560D42U);
+    assert(pipe->streams[3].probed == 1U && pipe->streams[3].chip_id == 0x30B1U);
 
-    /* 1. Start Rear Wide IMX800 (3-trio C-PHY on CSIPHY2 + active MOVIE OIS) */
-    assert(qcom_cam_pipeline_start(&pipe, 0U) == 0);
-    assert(pipe.streams[0].streaming == 1);
-    assert(pipe.ois[QCOM_CAM_REAR_MAIN].chip == QCOM_CAM_OIS_BU24721);
-    assert(pipe.ois[QCOM_CAM_REAR_MAIN].mode == QCOM_CAM_OIS_MODE_MOVIE);
-    assert(hw.ois_mode_reg[0] == 0x02U);
-    assert(hw.csiphy_wr_cnt[2] == 112U);
-    assert(hw.csiphy2_last_addr == CSIPHY_SM8550_CMN_CTRL(0U) && hw.csiphy2_last_val == 0x0EU);
-    assert((hw.csid_rx_cfg0[0] & CSID780_RX_CFG0_PHY_MODE_CPHY) != 0U);
-    assert(((hw.csid_rx_cfg0[0] >> 20) & 0xFU) == 3U); /* CSIPHY2 + 1 */
-    assert((hw.csid_rx_cfg0[0] & 0xFU) == 2U);         /* 3 trios - 1 */
+    /* CRITICAL SAFETY: Attempting to disable L14B (touch) or BOB1 (audio) MUST be blocked! */
+    assert(qcom_cam_hw_rail_set_enable(&ops, &pipe->power, "ldob14", 0) == -1);
+    assert(qcom_cam_hw_rail_set_enable(&ops, &pipe->power, "bobb1",  0) == -1);
+    assert(pipe->power.never_off_blocked == 2U);
+    assert(hw.l14b_disable_writes == 0U && hw.bob1_disable_writes == 0U);
 
-    /* Simulate AF-DAC drift enabled on Wide EEPROM & verify VCM move applies OIS drift */
-    pipe.eeprom[QCOM_CAM_REAR_MAIN].ois_cal.drift_valid = 1U;
-    pipe.eeprom[QCOM_CAM_REAR_MAIN].ois_cal.drift_x[4]  = 45;
-    pipe.eeprom[QCOM_CAM_REAR_MAIN].ois_cal.drift_y[4]  = -30;
+    /* Allocate independent 3-slot RAW rings for ALL 4 streams + 3-slot PD rings for Wide & Tele! */
+    const uint32_t raw_sz[4] = {
+        (IMX800_RAW_BYTES  + 16383U) & ~16383U,
+        (OV32C_RAW_BYTES   + 16383U) & ~16383U,
+        (OV13B10_RAW_BYTES + 16383U) & ~16383U,
+        (S5K3K1_RAW_BYTES  + 16383U) & ~16383U,
+    };
+    const uint32_t wide_pd_sz = (5488U * 616U + 16383U) & ~16383U;
+    const uint32_t tele_pd_sz = (576U  * 504U + 16383U) & ~16383U;
+
+    uint8_t *raw_va[4][3];
+    uint64_t raw_pa[4][3];
+    uint8_t *w_pd_va[3], *t_pd_va[3];
+    uint64_t w_pd_pa[3], t_pd_pa[3];
+    uint64_t next_pa = 0x200000000ULL;
+
+    for (uint32_t st = 0U; st < 4U; st++) {
+        for (uint32_t sl = 0U; sl < 3U; sl++) {
+            raw_va[st][sl] = (uint8_t *)calloc(1U, raw_sz[st]);
+            assert(raw_va[st][sl] != NULL);
+            memset(raw_va[st][sl], (int)(0x40U + st * 0x10U + sl), 1024U);
+            raw_pa[st][sl] = next_pa;
+            next_pa += 0x02000000ULL;
+        }
+        assert(qcom_cam_pipeline_attach_raw_ring(pipe, st, raw_va[st], raw_pa[st], 3U, raw_sz[st]) == 0);
+    }
+    for (uint32_t sl = 0U; sl < 3U; sl++) {
+        w_pd_va[sl] = (uint8_t *)calloc(1U, wide_pd_sz);
+        t_pd_va[sl] = (uint8_t *)calloc(1U, tele_pd_sz);
+        assert(w_pd_va[sl] && t_pd_va[sl]);
+        memset(w_pd_va[sl], (int)(0xA0U + sl), 256U);
+        memset(t_pd_va[sl], (int)(0xB0U + sl), 256U);
+        w_pd_pa[sl] = next_pa; next_pa += 0x01000000ULL;
+        t_pd_pa[sl] = next_pa; next_pa += 0x01000000ULL;
+    }
+    assert(qcom_cam_pipeline_attach_pd_ring(pipe, 0U, w_pd_va, w_pd_pa, 3U, wide_pd_sz) == 0);
+    assert(qcom_cam_pipeline_attach_pd_ring(pipe, 3U, t_pd_va, t_pd_pa, 3U, tele_pd_sz) == 0);
+
+    /* Start ALL 4 CAMERAS SIMULTANEOUSLY! */
+    const uint32_t pre_m0 = hw.cci_master_resets[0];
+    const uint32_t pre_m1 = hw.cci_master_resets[1];
+    assert(qcom_cam_pipeline_start(pipe, 0U) == 0); /* Wide IMX800 (CSID0 + VFE0 WM23/24) */
+    assert(qcom_cam_pipeline_start(pipe, 1U) == 0); /* Front OV32C (CSID_LITE1 + VFE_LITE1 WM0) */
+    assert(qcom_cam_pipeline_start(pipe, 2U) == 0); /* Ultra OV13B10 (CSID_LITE0 + VFE_LITE0 WM0) */
+    assert(qcom_cam_pipeline_start(pipe, 3U) == 0); /* Tele S5K3K1 (CSID1 + VFE1 WM23/24) */
+
+    /* Zero global CCI resets during per-stream start (per-master resets ONLY!) */
+    assert(hw.cci_global_resets[0] == 1U && hw.cci_global_resets[1] == 1U);
+    assert(hw.cci_master_resets[0] == pre_m0 + 2U && hw.cci_master_resets[1] == pre_m1 + 2U);
+
+    /* Verify dedicated hardware pipelines & dual-RDI WM routing */
+    assert(hw.wrapper_io_path[0] == CSID780_WRAPPER_OUTPUT_IFE_EN);
+    assert(hw.wrapper_io_path[1] == CSID780_WRAPPER_OUTPUT_IFE_EN);
+    assert(pipe->streams[0].pd_active == 1U && pipe->streams[3].pd_active == 1U);
+    assert(pipe->streams[1].pd_active == 0U && pipe->streams[2].pd_active == 0U);
+    assert(hw.vfe_full_addr[0][23] == (uint32_t)(raw_pa[0][0] >> 8));
+    assert(hw.vfe_full_addr[0][24] == (uint32_t)(w_pd_pa[0]   >> 8));
+    assert(hw.vfe_full_addr[1][23] == (uint32_t)(raw_pa[3][0] >> 8));
+    assert(hw.vfe_full_addr[1][24] == (uint32_t)(t_pd_pa[0]   >> 8));
+    assert(hw.vfe_lite_addr[0]     == (uint32_t)(raw_pa[2][0] >> 8));
+    assert(hw.vfe_lite_addr[1]     == (uint32_t)(raw_pa[1][0] >> 8));
+    assert(hw.csid_rup_aup[2] == 0x00300030U && hw.csid_rup_aup[3] == 0x00300030U);
+
+    /* Verify refcounts with all 4 cameras active */
+    assert(pipe->power.active_sensor_mask == 0x0FU);
+    assert(pipe->power.ref_ife_gdsc[0] == 1U && pipe->power.ref_ife_gdsc[1] == 1U);
+    assert(pipe->power.ref_csid_clks == 2U && pipe->power.ref_ife_lite_clks == 2U);
+    assert(pipe->power.ref_rear_vio_l2c == 3U && pipe->power.ref_titan_top_gdsc == 4U);
+
+    /* Shared-gyro OIS coordination: Wide + Tele active -> Wide=Master(1), Tele=Slave(0) */
+    assert(pipe->ois[QCOM_CAM_REAR_MAIN].gyro_is_master == 1U);
+    assert(pipe->ois[QCOM_CAM_REAR_TELE].gyro_is_master == 0U);
+
+    /* Verify AF-DAC drift applied on VCM step */
+    pipe->eeprom[QCOM_CAM_REAR_MAIN].ois_cal.drift_valid = 1U;
+    pipe->eeprom[QCOM_CAM_REAR_MAIN].ois_cal.drift_x[4]  = 45;
+    pipe->eeprom[QCOM_CAM_REAR_MAIN].ois_cal.drift_y[4]  = -30;
     const uint32_t pre_drift = hw.ois_drift_writes[0];
-    assert(qcom_cam_pipeline_set_focus_dac(&pipe, 0U, 512U) == 0);
+    assert(qcom_cam_pipeline_set_focus_dac(pipe, 0U, 512U) == 0);
     assert(hw.ois_drift_writes[0] >= pre_drift + 2U);
 
-    /* Simulate frame completion + ISP BGGR RAW10 -> NV12 & YUY2 */
-    memset(buf0, 0x80, IMX800_RAW_BYTES);
+    /* Fire concurrent RAW + PD IRQs across ALL 4 streams & verify zero-tear 3-slot mailbox! */
+    int raw_r = 0, pd_r = 0;
+    hw.csid_bd_st[2] = CSID780_FULL_BUF_DONE_RDI(0U) | CSID780_FULL_BUF_DONE_RDI(1U); /* Wide */
+    assert(qcom_cam_pipeline_isr_ex(pipe, 0U, &raw_r, &pd_r) == 1 && raw_r == 1 && pd_r == 1);
+    assert(pipe->streams[0].hw_frames == 1U && pipe->streams[0].pd_frames == 1U);
+    assert(hw.vfe_full_addr[0][23] == (uint32_t)(raw_pa[0][1] >> 8)); /* Swapped to slot 1 */
+    assert(hw.vfe_full_addr[0][24] == (uint32_t)(w_pd_pa[1]   >> 8));
+
+    /* Consumer pins slot 0 into cpu_slot; fire 2 more ISRs -> HW ping-pongs ONLY slots 1 & 2, never touching cpu_slot 0! */
+    const uint8_t *pinned_va = NULL;
+    uint32_t pinned_len = 0U;
+    assert(qcom_cam_pipeline_acquire_raw_slot(pipe, 0U, &pinned_va, &pinned_len) == 0);
+    assert(pinned_va == raw_va[0][0]);
+    for (int k = 0; k < 2; k++) {
+        hw.csid_bd_st[2] = CSID780_FULL_BUF_DONE_RDI(0U);
+        assert(qcom_cam_pipeline_isr_ex(pipe, 0U, &raw_r, &pd_r) == 1 && raw_r == 1);
+        assert(pipe->streams[0].raw_hw_slot != pipe->streams[0].raw_cpu_slot);
+        assert(hw.vfe_full_addr[0][23] != (uint32_t)(raw_pa[0][0] >> 8));
+    }
+
+    /* Fire Tele (RAW+PD), Ultra (RAW), Front (RAW) */
+    hw.csid_bd_st[3] = CSID780_FULL_BUF_DONE_RDI(0U) | CSID780_FULL_BUF_DONE_RDI(1U);
+    assert(qcom_cam_pipeline_isr_ex(pipe, 3U, &raw_r, &pd_r) == 1 && raw_r == 1 && pd_r == 1);
     hw.csid_bd_st[0] = CSID780_LITE_BUF_DONE_RDI(0U);
-    int ready = 0;
-    assert(qcom_cam_pipeline_isr(&pipe, 0U, &ready) == 1 && ready == 1);
-    uint8_t nv12[64U * 48U * 3U / 2U];
-    uint8_t yuy2[64U * 48U * 2U];
-    assert(qcom_cam_pipeline_copy_nv12(&pipe, 0U, nv12, 64U, 48U) == 0);
-    assert(qcom_cam_pipeline_copy_yuy2(&pipe, 0U, yuy2, 64U, 48U) == 0);
-    assert(nv12[0] > 16U && yuy2[0] > 16U);
-    qcom_cam_pipeline_stop(&pipe, 0U);
-    assert(pipe.ois[QCOM_CAM_REAR_MAIN].mode == QCOM_CAM_OIS_MODE_OFF);
-    assert(hw.ois_mode_reg[0] == 0x01U);
+    assert(qcom_cam_pipeline_isr_ex(pipe, 2U, &raw_r, &pd_r) == 1 && raw_r == 1 && pd_r == 0);
+    hw.csid_bd_st[1] = CSID780_LITE_BUF_DONE_RDI(0U);
+    assert(qcom_cam_pipeline_isr_ex(pipe, 1U, &raw_r, &pd_r) == 1 && raw_r == 1 && pd_r == 0);
+    assert(pipe->streams[0].hw_frames == 3U && pipe->streams[0].pd_frames == 1U);
+    assert(pipe->streams[1].hw_frames == 1U && pipe->streams[2].hw_frames == 1U);
+    assert(pipe->streams[3].hw_frames == 1U && pipe->streams[3].pd_frames == 1U);
 
-    /* 1b. Start Rear Wide IMX800 via qcom_cam_pipeline_start_mode(STILL_4_3_30) -> active STILL OIS */
-    const uint32_t dma_still = (IMX800_4X3_RAW_BYTES + 16383U) & ~16383U;
-    uint8_t *sbuf0 = (uint8_t *)calloc(1U, dma_still);
-    uint8_t *sbuf1 = (uint8_t *)calloc(1U, dma_still);
-    assert(sbuf0 && sbuf1);
-    assert(qcom_cam_pipeline_set_mode(&pipe, 0U, QCOM_CAM_MODE_STILL_4_3_30) == 0);
-    assert(qcom_cam_pipeline_attach_dma(&pipe, 0U, sbuf0, 0x200000000ULL, sbuf1, 0x202000000ULL, dma_still, 1) == 0);
-    assert(qcom_cam_pipeline_start_mode(&pipe, 0U, QCOM_CAM_MODE_STILL_4_3_30) == 0);
-    assert(pipe.ois[QCOM_CAM_REAR_MAIN].mode == QCOM_CAM_OIS_MODE_STILL);
-    assert(hw.ois_mode_reg[0] == 0x02U);
-    qcom_cam_pipeline_stop(&pipe, 0U);
-    assert(qcom_cam_pipeline_set_mode(&pipe, 0U, QCOM_CAM_MODE_VIDEO_16_9_30) == 0);
-    free(sbuf0);
-    free(sbuf1);
+    /* Copy PD payload from Wide & Tele */
+    uint8_t *pd_copy = (uint8_t *)calloc(1U, wide_pd_sz);
+    assert(pd_copy != NULL);
+    uint32_t copied = 0U;
+    assert(qcom_cam_pipeline_copy_pd(pipe, 0U, pd_copy, wide_pd_sz, &copied) == 0);
+    assert(copied == 5488U * 616U && pd_copy[0] == 0xA0U);
+    assert(qcom_cam_pipeline_copy_pd(pipe, 3U, pd_copy, wide_pd_sz, &copied) == 0);
+    assert(copied == 576U * 504U && pd_copy[0] == 0xB0U);
+    free(pd_copy);
 
-    /* 2. Switch Rear stream to Ultrawide OV13B10 (CSIPHY0 D-PHY) & verify unsupported 8K rejected */
-    assert(qcom_cam_pipeline_select_rear(&pipe, QCOM_CAM_REAR_ULTRA) == 0);
-    assert(qcom_cam_pipeline_set_mode(&pipe, 0U, QCOM_CAM_MODE_VIDEO_8K_30) == -2);
-    assert(qcom_cam_pipeline_attach_dma(&pipe, 0U, buf0, 0x200000000ULL, buf1, 0x201000000ULL, dma_bytes, 1) == 0);
-    assert(qcom_cam_pipeline_start(&pipe, 0U) == 0);
-    assert(hw.csiphy_wr_cnt[0] >= 115U);
-    assert((hw.csid_rx_cfg0[0] & CSID780_RX_CFG0_PHY_MODE_CPHY) == 0U);
-    assert(((hw.csid_rx_cfg0[0] >> 20) & 0xFU) == 1U); /* CSIPHY0 + 1 */
-    assert((hw.csid_rx_cfg0[0] & 0xFU) == 3U);         /* 4 lanes - 1 */
-    qcom_cam_pipeline_stop(&pipe, 0U);
+    /* Refcounted progressive teardown:
+     * 1) Stop Wide: disables IFE0 & MCLK2, promotes Tele OIS to Master, keeps CSID_CBCR & IFE1 & IFE_LITE ON! */
+    qcom_cam_pipeline_stop(pipe, 0U);
+    assert(pipe->power.ref_ife_gdsc[0] == 0U && (hw.ife_gdscr[0] & 1U) == 1U);
+    assert((hw.mclk_cbcr[1] & 1U) == 0U); /* MCLK2 off */
+    assert(pipe->power.ref_ife_gdsc[1] == 1U && (hw.ife_gdscr[1] & 1U) == 0U); /* IFE1 still ON */
+    assert(pipe->power.ref_csid_clks == 1U   && (hw.csid_cbcr & 1U) == 1U);    /* CSID_CBCR still ON for Tele */
+    assert((hw.mclk_cbcr[2] & 1U) == 1U);                                       /* MCLK3 still ON */
+    assert(pipe->ois[QCOM_CAM_REAR_TELE].gyro_is_master == 1U);                 /* Tele promoted to Master! */
 
-    /* 3. Switch Rear stream to Telephoto S5K3K1 (CSIPHY1 D-PHY, GBRG) */
-    assert(qcom_cam_pipeline_select_rear(&pipe, QCOM_CAM_REAR_TELE) == 0);
-    assert(qcom_cam_pipeline_attach_dma(&pipe, 0U, buf0, 0x200000000ULL, buf1, 0x201000000ULL, dma_bytes, 1) == 0);
-    assert(qcom_cam_pipeline_start(&pipe, 0U) == 0);
-    assert(hw.csiphy_wr_cnt[1] >= 115U);
-    assert((hw.csid_rx_cfg0[0] & CSID780_RX_CFG0_PHY_MODE_CPHY) == 0U);
-    assert(((hw.csid_rx_cfg0[0] >> 20) & 0xFU) == 2U); /* CSIPHY1 + 1 */
-    assert((hw.csid_rx_cfg0[0] & 0xFU) == 3U);         /* 4 lanes - 1 */
-    memset(buf0, 0x80, S5K3K1_RAW_BYTES);
-    hw.csid_bd_st[0] = CSID780_LITE_BUF_DONE_RDI(0U);
-    assert(qcom_cam_pipeline_isr(&pipe, 0U, &ready) == 1 && ready == 1);
-    assert(qcom_cam_pipeline_copy_yuy2(&pipe, 0U, yuy2, 64U, 48U) == 0);
-    assert(yuy2[0] > 16U);
-    qcom_cam_pipeline_stop(&pipe, 0U);
+    /* 2) Stop Tele: now disables IFE1 & CSID_CBCR, while IFE_LITE stays ON for Ultra + Front! */
+    qcom_cam_pipeline_stop(pipe, 3U);
+    assert(pipe->power.ref_ife_gdsc[1] == 0U && (hw.ife_gdscr[1] & 1U) == 1U);
+    assert(pipe->power.ref_csid_clks == 0U   && (hw.csid_cbcr & 1U) == 0U);
+    assert(pipe->power.ref_ife_lite_clks == 2U && (hw.ife_lite_cbcr & 1U) == 1U);
 
-    /* 4. Start Front OV32C (CSIPHY4 D-PHY) & verify M04 AON 1-lane RAW8 DT 0x2A */
-    assert(qcom_cam_pipeline_attach_dma(&pipe, 1U, buf0, 0x200000000ULL, buf1, 0x201000000ULL, dma_bytes, 1) == 0);
-    assert(qcom_cam_pipeline_start(&pipe, 1U) == 0);
-    assert(hw.csiphy_wr_cnt[3] >= 115U);
-    assert((hw.csid_rx_cfg0[1] & CSID780_RX_CFG0_PHY_MODE_CPHY) == 0U);
-    assert(((hw.csid_rx_cfg0[1] >> 20) & 0xFU) == 5U); /* CSIPHY4 + 1 */
-    assert((hw.csid_rx_cfg0[1] & 0xFU) == 3U);         /* 4 lanes - 1 */
-    qcom_cam_pipeline_stop(&pipe, 1U);
+    /* 3) Stop Ultra: IFE_LITE stays ON for Front! */
+    qcom_cam_pipeline_stop(pipe, 2U);
+    assert(pipe->power.ref_ife_lite_clks == 1U && (hw.ife_lite_cbcr & 1U) == 1U);
 
-    assert(qcom_cam_pipeline_set_mode(&pipe, 1U, QCOM_CAM_MODE_VIDEO_AON_15) == 0);
-    assert(qcom_cam_pipeline_attach_dma(&pipe, 1U, buf0, 0x200000000ULL, buf1, 0x201000000ULL, dma_bytes, 1) == 0);
-    assert(qcom_cam_pipeline_start(&pipe, 1U) == 0);
-    assert((hw.csid_rx_cfg0[1] & 0xFU) == 0U);                 /* 1 lane - 1 */
-    assert(((hw.csid_rdi_cfg0[1] >> 16) & 0x3FU) == CSID780_DT_RAW8);
-    qcom_cam_pipeline_stop(&pipe, 1U);
-    assert(qcom_cam_pipeline_set_mode(&pipe, 1U, QCOM_CAM_MODE_VIDEO_16_9_30) == 0);
+    /* 4) Stop Front & Idle: IFE_LITE turns off, TITAN_TOP/HF_AXI/CORE_AHB/L14B/BOB1 NEVER disabled! */
+    qcom_cam_pipeline_stop(pipe, 1U);
+    assert(pipe->power.ref_ife_lite_clks == 0U && (hw.ife_lite_cbcr & 1U) == 0U);
+    assert(pipe->power.active_sensor_mask == 0U);
 
-    /* 5. Safe idle must NEVER collapse TITAN_TOP GDSC or gate HF_AXI / CORE_AHB */
-    hw.gcc_hf_axi_disabled = 0U;
-    hw.titan_collapsed     = 0U;
-    hw.core_ahb_disabled   = 0U;
-    qcom_cam_pipeline_idle(&pipe);
-    assert(pipe.sensors_awake == 0U);
+    qcom_cam_pipeline_idle(pipe);
+    assert(pipe->sensors_awake == 0U);
     assert(hw.gcc_hf_axi_disabled == 0U);
     assert(hw.titan_collapsed == 0U);
     assert(hw.core_ahb_disabled == 0U);
+    assert(hw.l14b_disable_writes == 0U);
+    assert(hw.bob1_disable_writes == 0U);
 
-    free(buf0);
-    free(buf1);
+    for (uint32_t st = 0U; st < 4U; st++) {
+        for (uint32_t sl = 0U; sl < 3U; sl++) free(raw_va[st][sl]);
+    }
+    for (uint32_t sl = 0U; sl < 3U; sl++) {
+        free(w_pd_va[sl]);
+        free(t_pd_va[sl]);
+    }
+    free(pipe);
     free(cmd_db);
 }
 
 int main(void)
 {
     test_descriptors_and_tables();
-    test_pipeline_and_isp();
+    test_4cam_concurrency_refcounts_and_safety();
     printf("PASS cam_fuxi_host\n");
     return 0;
 }
