@@ -293,21 +293,85 @@ typedef enum QcomCamAntibandingMode {
     QCOM_CAM_ANTIBAND_60HZ = 2, /*  8.33 ms mains flicker step (US / JP) */
 } QcomCamAntibandingMode;
 
-/* Closed-loop pure-integer hardware AE + anti-banding controller (never exceeds FLL - margin) */
+typedef enum QcomCamAeMeterMode {
+    QCOM_CAM_AE_METER_CENTER = 0, /* Official Chromatix 16x16 Center Weighted (default) */
+    QCOM_CAM_AE_METER_EQUAL  = 1, /* Uniform 16x16 weighting */
+    QCOM_CAM_AE_METER_SPOT   = 2, /* Central 2x2 spot weighting */
+    QCOM_CAM_AE_METER_ROI    = 3, /* Custom touch/face AE metering ROI */
+} QcomCamAeMeterMode;
+
+typedef struct QcomCamAeRoi {
+    uint32_t x_q16;   /* Left edge [0..65536] */
+    uint32_t y_q16;   /* Top edge  [0..65536] */
+    uint32_t w_q16;   /* Width     [4096..65536] */
+    uint32_t h_q16;   /* Height    [4096..65536] */
+    uint32_t weight;  /* Priority weight (1..1000) */
+} QcomCamAeRoi;
+
+/* N+2 pipeline exposure-delay tracking entry (CMOS group-hold latency = 2 frames) */
+typedef struct QcomCamAePending {
+    uint32_t frame_seq;
+    uint32_t shutter_lines;
+    uint64_t shutter_ns;
+    uint32_t analog_gain_q8;
+    uint32_t sensor_dgain_q8;
+    uint32_t isp_dgain_q8;
+} QcomCamAePending;
+
+typedef struct QcomCamAeDecision {
+    uint8_t  hw_update;        /* 1 if sensor exposure/analog-gain I2C registers changed */
+    uint8_t  settled;          /* 1 if within Chromatix +/-2 luma deadband */
+    uint8_t  locked;           /* 1 if AE lock active */
+    uint8_t  manual_mode;      /* 1 if manual AE active */
+    uint32_t shutter_lines;    /* Next sensor shutter lines to write via CCI */
+    uint64_t shutter_ns;       /* Next sensor exposure time in ns */
+    uint32_t analog_gain_q8;   /* Next sensor analog gain in Q8 (quantized to HW reg) */
+    uint32_t sensor_dgain_q8;  /* Next sensor digital gain in Q8 */
+    uint32_t next_isp_dgain_q8;/* Queued residual ISP dgain for N+2 frame */
+    uint32_t frame_isp_dgain_q8;/* Realized residual ISP dgain synchronized to current frame N */
+    uint32_t lux_idx;          /* Chromatix Lux Index (0..1000) */
+    uint32_t est_lux;          /* Estimated scene illuminance in Lux */
+    uint32_t target_luma8;     /* Target linear luma (0..255) */
+    uint32_t measured_luma8;   /* Weighted measured linear luma (0..255) */
+} QcomCamAeDecision;
+
+/* Unified single-master N+2 hardware AE + Chromatix anti-banding controller */
 typedef struct QcomCamAeState {
     QcomCamSensorId        sensor_id;
     QcomCamModeId          mode_id;
     QcomCamAntibandingMode antiband;
+    QcomCamAeMeterMode     metering_mode;
     uint8_t                auto_enabled;
     uint8_t                settled;
-    uint32_t               cur_lines;
-    uint32_t               cur_gain_q8;     /* Current analog gain in Q8 (256 = 1.0x) */
+    uint8_t                locked;
+    uint8_t                manual_mode;
+    uint8_t                roi_active;
+    uint8_t                pad[3];
+    int32_t                ev_bias_q8;           /* EV exposure bias in Q7.8 (-1536..+1536) */
+    uint32_t               cur_lines;            /* Latest commanded sensor exposure lines */
+    uint32_t               cur_gain_q8;          /* Latest commanded sensor analog gain (Q8) */
+    uint64_t               cur_shutter_ns;       /* Latest commanded shutter duration (ns) */
+    uint32_t               cur_sensor_dgain_q8;  /* Latest commanded sensor digital gain (Q8) */
+    uint32_t               cur_isp_dgain_q8;     /* Latest queued residual ISP digital gain (Q8) */
+    uint32_t               applied_lines;        /* Realized sensor lines on current frame N */
+    uint64_t               applied_shutter_ns;   /* Realized shutter ns on current frame N */
+    uint32_t               applied_gain_q8;      /* Realized analog gain on current frame N */
+    uint32_t               applied_sensor_dgain_q8;
+    uint32_t               applied_isp_dgain_q8; /* Synchronized ISP residual gain for frame N */
+    uint32_t               line_time_ns;         /* Exact mode line duration in nanoseconds */
     uint32_t               min_lines;
-    uint32_t               max_lines;       /* Strictly frame_length_lines - exposure_margin */
-    uint32_t               max_gain_q8;     /* Sensor analog gain cap in Q8 */
-    uint32_t               band_step_50hz;  /* Exact lines per 10.0 ms at mode FPS */
-    uint32_t               band_step_60hz;  /* Exact lines per  8.33 ms at mode FPS */
-    uint32_t               target_luma10;   /* Target linear 10-bit green mean (default 256) */
+    uint32_t               max_lines;            /* Strictly frame_length_lines - exposure_margin */
+    uint32_t               max_gain_q8;          /* Sensor analog gain cap in Q8 */
+    uint32_t               band_step_50hz;       /* Exact lines per 10.0 ms at mode FPS */
+    uint32_t               band_step_60hz;       /* Exact lines per  8.33 ms at mode FPS */
+    uint32_t               target_luma10;        /* Legacy scalar target (256) */
+    uint32_t               target_luma8;         /* Active Chromatix FrameSA/SatPrevSA target (0..255) */
+    uint32_t               measured_luma8;       /* Last 16x16 weighted linear luma (0..255) */
+    uint32_t               lux_idx;              /* Chromatix Lux Index (0..1000) */
+    uint32_t               est_lux;              /* Estimated physical illuminance in Lux */
+    uint32_t               frame_seq;            /* Monotonic AE step frame sequence */
+    QcomCamAeRoi           roi;
+    QcomCamAePending       pending[4];           /* N+2 pipeline delay ring indexed by seq & 3 */
 } QcomCamAeState;
 
 typedef enum QcomCamAfRoiSource {
@@ -459,12 +523,22 @@ int      qcom_cam_eeprom_parse_imx800_lrc(const uint8_t *lrc_blk, uint32_t len, 
 int      qcom_cam_eeprom_parse_imx800_qsc(const uint8_t *qsc_blk, uint32_t len, uint8_t out_qsc[FUXI_IMX800_QSC_BYTES]);
 uint32_t qcom_cam_eeprom_read_pdaf(const QcomCamOps *ops, QcomCamSensorId id, QcomCamPdafCal *out_cal);
 
-/* ---- Closed-Loop Hardware AE + 50Hz/60Hz Anti-Banding Controller ---- */
+/* ---- Unified Single-Master N+2 Hardware AE + 50Hz/60Hz Anti-Banding Controller ---- */
 void     qcom_cam_ae_init(QcomCamAeState *ae, QcomCamSensorId id, QcomCamModeId mode,
                           QcomCamAntibandingMode antiband);
 void     qcom_cam_ae_set_antibanding(QcomCamAeState *ae, QcomCamAntibandingMode antiband);
 void     qcom_cam_ae_set_auto(QcomCamAeState *ae, int auto_enable);
-/* Returns 1 if sensor exposure/gain registers should be updated to (*out_lines, *out_gain_q8). */
+void     qcom_cam_ae_set_lock(QcomCamAeState *ae, int lock);
+void     qcom_cam_ae_set_bias(QcomCamAeState *ae, int32_t ev_bias_q8);
+int      qcom_cam_ae_set_roi(QcomCamAeState *ae, const QcomCamAeRoi *roi);
+void     qcom_cam_ae_set_manual(QcomCamAeState *ae, uint64_t shutter_ns, uint32_t again_q8);
+uint32_t qcom_cam_ae_frame_isp_dgain_q8(const QcomCamAeState *ae, uint32_t frame_seq);
+/* Unified Chromatix N+2 AE step (16x16 metering, FrameSA, SatPrevSA, DarkPrevSA, knee table, anti-banding). */
+int      qcom_cam_ae_step_unified(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256],
+                                  uint32_t p05_luma8, uint32_t p98_luma8,
+                                  uint32_t sat_ratio_q10, uint32_t frame_seq,
+                                  QcomCamAeDecision *out_dec);
+/* Legacy scalar step helper; returns 1 if sensor exposure/gain registers should be updated. */
 int      qcom_cam_ae_step(QcomCamAeState *ae, uint32_t avg_luma10,
                           uint32_t *out_lines, uint32_t *out_gain_q8);
 

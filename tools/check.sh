@@ -21,6 +21,7 @@ CORE_SRCS=(
   "$ROOT/src/QcomCamSensor.c"
   "$ROOT/src/QcomCamFocus.c"
   "$ROOT/src/QcomCamIsp.c"
+  "$ROOT/src/QcomCamIspWorkers.c"
   "$ROOT/src/QcomCamPipeline.c"
   "$ROOT/src/FuxiAppleH16Abi.c"
 )
@@ -39,10 +40,11 @@ done
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamSensor.c" -o "$BUILD/sensor.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamFocus.c" -o "$BUILD/focus.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamIsp.c" -o "$BUILD/isp.o"
+"$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamIspWorkers.c" -o "$BUILD/isp_workers.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamPipeline.c" -o "$BUILD/pipeline.o"
 "$CXX" $CXXFLAGS \
   "$BUILD/hw.o" "$BUILD/cci.o" "$BUILD/csiphy.o" "$BUILD/csid.o" \
-  "$BUILD/vfe.o" "$BUILD/sensor.o" "$BUILD/focus.o" "$BUILD/isp.o" "$BUILD/pipeline.o" \
+  "$BUILD/vfe.o" "$BUILD/sensor.o" "$BUILD/focus.o" "$BUILD/isp.o" "$BUILD/isp_workers.o" "$BUILD/pipeline.o" \
   "$ROOT/kernel/QcomCameraDarwin.cpp" "$ROOT/tests/cam_darwin_host.cpp" \
   -o "$BUILD/cam_darwin_host"
 "$BUILD/cam_darwin_host"
@@ -54,6 +56,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamSensor.c" -o "$BUILD/k_sensor.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamCsiphy.c" -o "$BUILD/k_csiphy.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamIsp.c" -o "$BUILD/k_isp.o"
+  xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamIspWorkers.c" -o "$BUILD/k_isp_workers.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamFocus.c" -o "$BUILD/k_focus.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamHw.c" -o "$BUILD/k_hw.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamCci.c" -o "$BUILD/k_cci.o"
@@ -77,7 +80,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
       exit 1
     fi
   done
-  for obj in k_csid.o k_pipeline.o k_h16abi.o; do
+  for obj in k_csid.o k_isp_workers.o k_pipeline.o k_h16abi.o; do
     TEXT_CONST=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__TEXT, __const\):/{print $4; exit}')
     if [[ "${TEXT_CONST:-0}" != "0" ]]; then
       echo "ERROR: $obj placed ${TEXT_CONST} B in __TEXT,__const (expected 0)" >&2

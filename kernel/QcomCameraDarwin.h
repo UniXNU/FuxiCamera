@@ -170,6 +170,17 @@ int  qcom_camera_set_flash_mode(uint32_t idx, QcomCamFlashMode mode);
 int  qcom_camera_capture_still_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h,
                                     int use_flash, uint32_t timeout_ms);
 
+/* Unified single-master 3A (AE/AWB) & Chromatix ISP controls + V57AP META telemetry */
+int  qcom_camera_set_ae_lock(uint32_t idx, int lock);
+int  qcom_camera_set_ae_bias(uint32_t idx, int32_t bias_ev_q8);
+int  qcom_camera_set_ae_roi(uint32_t idx, const QcomCamAeRoi *roi);
+int  qcom_camera_set_manual_ae(uint32_t idx, uint64_t shutter_ns, uint32_t again_q8);
+int  qcom_camera_set_awb_lock(uint32_t idx, int lock);
+int  qcom_camera_set_manual_awb(uint32_t idx, uint32_t r_gain_q12, uint32_t g_gain_q12, uint32_t b_gain_q12);
+int  qcom_camera_set_isp_quality(uint32_t idx, QcomCamIspQuality quality);
+int  qcom_camera_set_orientation_compensate(uint32_t idx, int enable, int allow_front_mirror);
+int  qcom_camera_get_3a_telemetry(uint32_t idx, QcomCamera3ATelemetry *out);
+
 void qcom_camera_get_info(QcomCameraInfo *out);
 int  qcom_camera_get_stream_telemetry(uint32_t idx, QcomCameraStreamTelemetry *out);
 
