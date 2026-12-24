@@ -11,8 +11,8 @@
 extern "C" {
 #endif
 
-/* ---- Section placement for large read-only tables (0 B in __PRELINK_TEXT on Darwin) ---- */
-#if defined(__APPLE__) && defined(XNU_TARGET_OS_OSX)
+/* ---- Section placement for large read-only tables (0 B in __PRELINK_TEXT & __DATA_CONST on Darwin kernel) ---- */
+#if defined(__APPLE__) && (defined(KERNEL) || defined(XNU_KERNEL_PRIVATE) || defined(XNU_TARGET_OS_OSX))
 #define QCOM_CAM_RO_DATA __attribute__((section("__DATA,__firmware")))
 #elif defined(__APPLE__)
 #define QCOM_CAM_RO_DATA __attribute__((section("__DATA_CONST,__const")))
