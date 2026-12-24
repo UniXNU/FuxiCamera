@@ -128,6 +128,8 @@ constexpr uint32_t kMaxCmdBytes     = 8192U;
 constexpr uint32_t kMaxLogCmds      = 512U;
 constexpr uint32_t kMaxLogSels      = 512U;
 constexpr uint32_t kMaxLogBufs      = 96U;
+constexpr uint32_t kMaxSeenUnhandled = 32U;
+constexpr uint32_t kMaxSeenErrSel   = 32U;
 constexpr uint32_t kMaxSgRunsCap    = 65536U;
 constexpr uint64_t kMaxMetaBytes    = (512ULL << 10);
 constexpr uint64_t kMaxPhysAddr40   = (1ULL << 40);
@@ -489,6 +491,10 @@ class AppleH16CamIn : public IOService {
     uint32_t           fLogCmdCount = 0U;
     uint32_t           fLogSelCount = 0U;
     uint32_t           fLogBufCount = 0U;
+    uint32_t           fSeenUnhandledKeys[kMaxSeenUnhandled]{};
+    uint32_t           fSeenUnhandledCount = 0U;
+    uint32_t           fSeenErrSelKeys[kMaxSeenErrSel]{};
+    uint32_t           fSeenErrSelCount = 0U;
 
     PreMappedSurface  *fPreMapped = nullptr;
     InflightHwJob     *fInflightJobs = nullptr;
@@ -1305,11 +1311,37 @@ public:
 
         uint16_t cisp_status = FUXI_H16_CISP_STATUS_OK;
         int32_t rc = 0;
+        bool log_unhandled = false;
+        uint8_t unhandled_ch = 0xFFU;
         {
             CtrlLockGuard cg(this);
             rc = fuxi_h16_ctrl_send_command(
                 fCtrl, client_type, sync_epoch, buf, size, &cisp_status);
             native_h16_stats[14] = static_cast<int32_t>(fCtrl->streaming_mask);
+            if (fCtrl->last_cmd_unhandled != 0U) {
+                unhandled_ch = fCtrl->last_cmd_ch;
+                const uint32_t key = (static_cast<uint32_t>(opcode) << 8) | static_cast<uint32_t>(unhandled_ch);
+                bool seen = false;
+                for (uint32_t i = 0U; i < fSeenUnhandledCount; ++i) {
+                    if (fSeenUnhandledKeys[i] == key) {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (!seen && fSeenUnhandledCount < kMaxSeenUnhandled) {
+                    fSeenUnhandledKeys[fSeenUnhandledCount++] = key;
+                    log_unhandled = true;
+                }
+            }
+        }
+        if (log_unhandled) {
+            uint32_t uw[4] = { 0U, 0U, 0U, 0U };
+            for (uint32_t i = 0U; i < 4U && (8U + (i + 1U) * 4U) <= size; ++i) {
+                memcpy(&uw[i], buf + 8U + i * 4U, 4U);
+            }
+            IOLog("[fuxi-h16] unhandled op=%#x ch=%u sz=%u w=[%#x %#x %#x %#x]\n",
+                  static_cast<unsigned>(opcode), static_cast<unsigned>(unhandled_ch),
+                  size, uw[0], uw[1], uw[2], uw[3]);
         }
 
         /* Handle buffer return / stop flushes outside fCtrlLock. */
@@ -1610,15 +1642,46 @@ public:
 
     IOReturn handleSetStrobeState(bool enabled) {
         __atomic_add_fetch(&native_h16_stats[11], 1, __ATOMIC_RELAXED);
+        bool torch_active = false;
         IOLockLock(fCtrlLock);
         fCtrl->strobe_state = enabled ? 1U : 0U;
+        if (!enabled) {
+            for (uint32_t ch = 0U; ch < FUXI_H16_MAX_CHANNELS; ++ch) {
+                if (fCtrl->ch[ch].torch_level_milli > 0U) {
+                    fCtrl->ch[ch].torch_level_milli = 0U;
+                    fCtrl->ch[ch].torch_off_ts = mach_continuous_time();
+                }
+            }
+        } else {
+            for (uint32_t ch = 0U; ch < FUXI_H16_MAX_CHANNELS; ++ch) {
+                if (fCtrl->ch[ch].torch_level_milli > 0U) {
+                    torch_active = true;
+                    break;
+                }
+            }
+        }
         IOLockUnlock(fCtrlLock);
         setProperty("StrobeState", enabled ? kOSBooleanTrue : kOSBooleanFalse);
-        (void)qcom_camera_set_flash_mode(0U, enabled ? QCOM_CAM_FLASH_AUTO : QCOM_CAM_FLASH_OFF);
         if (!enabled) {
+            (void)qcom_camera_set_flash_mode(0U, QCOM_CAM_FLASH_OFF);
             (void)qcom_camera_set_torch_cct(0U, 500U);
+        } else if (!torch_active) {
+            (void)qcom_camera_set_flash_mode(0U, QCOM_CAM_FLASH_AUTO);
         }
         return kIOReturnSuccess;
+    }
+
+    bool noteSelErrorLocked(uint32_t selector) {
+        for (uint32_t i = 0U; i < fSeenErrSelCount; ++i) {
+            if (fSeenErrSelKeys[i] == selector) {
+                return false;
+            }
+        }
+        if (fSeenErrSelCount < kMaxSeenErrSel) {
+            fSeenErrSelKeys[fSeenErrSelCount++] = selector;
+            return true;
+        }
+        return false;
     }
 
     IOReturn handlePublishInfoToRegistry(task_t task, uint64_t name_va, uint32_t name_len,
@@ -1671,11 +1734,21 @@ class AppleH16CamInUserClient : public IOUserClient {
     char           fProcName[32]{};
 
     IOReturn recordAndReturn(uint32_t selector, uint8_t ch, IOReturn rc) {
-        if (selector != 10U && fProvider && fProvider->fCtrl) {
+        bool log_err = false;
+        if (fProvider && fProvider->fCtrl) {
             IOLockLock(fProvider->fCtrlLock);
-            fuxi_h16_diag_record(&fProvider->fCtrl->diag, static_cast<uint16_t>(selector),
-                                 ch, 0U, static_cast<int32_t>(rc));
+            if (selector != 10U) {
+                fuxi_h16_diag_record(&fProvider->fCtrl->diag, static_cast<uint16_t>(selector),
+                                     ch, 0U, static_cast<int32_t>(rc));
+            }
+            if (rc != kIOReturnSuccess) {
+                log_err = fProvider->noteSelErrorLocked(selector);
+            }
             IOLockUnlock(fProvider->fCtrlLock);
+        }
+        if (log_err) {
+            IOLog("[fuxi-h16] sel-err sel=%u ch=%u rc=%#x\n",
+                  selector, static_cast<unsigned>(ch), static_cast<unsigned>(rc));
         }
         return rc;
     }
@@ -1796,8 +1869,8 @@ public:
             IOLockUnlock(fProvider->fCtrlLock);
             fProvider->setProperty("FirmwareLoaded", kOSBooleanFalse);
             return recordAndReturn(selector, 0xFFU, kIOReturnSuccess);
-        case 10U: /* ISP_SendCommand_gated(userVA, size, queue, timeoutSec) */
-            return fProvider->handleSendCommand(
+        case 10U: /* ISP_SendCommand_gated(userVA, size, queue, timeoutSec) */ {
+            const IOReturn rc = fProvider->handleSendCommand(
                 fTask,
                 fProcName,
                 fClientType,
@@ -1806,6 +1879,8 @@ public:
                 static_cast<uint32_t>(args->scalarInput[1]),
                 static_cast<uint32_t>(args->scalarInput[2]),
                 static_cast<uint32_t>(args->scalarInput[3]));
+            return (rc == kIOReturnSuccess) ? rc : recordAndReturn(selector, 0xFFU, rc);
+        }
         case 11U: /* PowerOnCamera */
             return recordAndReturn(selector, 0xFFU, fProvider->handlePowerOn(&fSyncEpoch));
         case 12U: /* PowerOffCamera */

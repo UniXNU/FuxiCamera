@@ -1963,6 +1963,8 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
                          opcode == FUXI_CISP_CMD_GDC_CALIBRATION_GET)
                             ? (raw_w0 & 0xFFFFU) : raw_w0;
     const uint8_t diag_ch = (ch < FUXI_H16_MAX_CHANNELS) ? (uint8_t)ch : 0xFFU;
+    ctrl->last_cmd_unhandled = 0U;
+    ctrl->last_cmd_ch        = diag_ch;
 
     /* V57AP ISP_SendCommand_gated (08d9cb78) power gate: MUST return kIOReturnNoPower (0xe00002e3)! */
     if (!ctrl->powered_on) {
@@ -2881,6 +2883,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
         }
         break;
     default:
+        ctrl->last_cmd_unhandled = 1U;
         cisp_status = FUXI_H16_CISP_STATUS_OK;
         break;
     }

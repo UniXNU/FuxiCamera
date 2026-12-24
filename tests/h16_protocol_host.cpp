@@ -299,6 +299,31 @@ int main()
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_PROPERTY_WRITE, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
     assert(ctrl->ch[0].strobe_armed == 1U);
 
+    /* 5f. Torch kill regression: 0x0612 (lvl=1000) must survive FLASH_AUTO / FLASH_ON */
+    const uint32_t offBeforeTorch = gFlashOffCalls;
+    memset(cmd, 0, 16U);
+    mockPutLe32(cmd + 0x0CU, 1000U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_TORCH_LEVEL_OVERRIDE, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->ch[0].torch_level_milli == 1000U && gTorchLastCh0Ma == 1000U && gStrobeProp == 1);
+    assert(qcom_camera_set_flash_mode(0U, QCOM_CAM_FLASH_AUTO) == 0);
+    assert(qcom_camera_set_flash_mode(0U, QCOM_CAM_FLASH_ON) == 0);
+    assert(gFlashOffCalls == offBeforeTorch && gTorchLastCh0Ma == 1000U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_TORCH_OFF, 0U, cmd, 12U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->ch[0].torch_level_milli == 0U && gTorchLastCh0Ma == 0U && gFlashOffCalls == offBeforeTorch + 1U);
+
+    /* Re-enable torch and confirm FLASH_OFF turns it off cleanly */
+    mockPutLe32(cmd + 0x0CU, 1000U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_TORCH_LEVEL_OVERRIDE, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(gTorchLastCh0Ma == 1000U);
+    assert(qcom_camera_set_flash_mode(0U, QCOM_CAM_FLASH_OFF) == 0);
+    assert(gFlashOffCalls == offBeforeTorch + 2U && gTorchLastCh0Ma == 0U);
+
+    /* 5g. Unhandled CISP opcode flag tracking */
+    assert(sendCmd(ctrl, 2U, epoch, 0x820BU, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 1U && ctrl->last_cmd_ch == 0U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_SYS_INFO_GET, 0U, cmd, 28U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+
     /* 6. Torch CCT + Still Trigger + Pure-Hardware Zero-Copy Still Capture -> 79-slot STILL_META! */
     mockPutLe16(cmd + 0x0CU, 70U); /* 70% warm -> 700 permille */
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_TORCH_COLOR_SET, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
