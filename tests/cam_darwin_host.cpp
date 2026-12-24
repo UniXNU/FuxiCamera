@@ -180,11 +180,7 @@ int main()
         (void)qcom_camera_hw_process_pending();
 
         /* Wait for mock ICP to receive IPE FRAME_PROCESS, then fire ICP_CIRQ SPI 463! */
-        for (int w = 0; w < 100 && mockIcpPendingCount() == 0U; w++) {
-            (void)qcom_camera_hw_process_pending();
-            std::this_thread::yield();
-        }
-        assert(mockIcpPendingCount() >= 1U);
+        assert(waitForMockIcpPending(1U));
         assert(mockIcpCompleteNextFrame(0U));
         assert(waitForDoneCount(f + 1U));
         assert(gDone.last_stream == 0U && gDone.last_status == 0);
@@ -212,10 +208,7 @@ int main()
     const uint32_t prevDrops = hw.scratch_drops;
     mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
     (void)qcom_camera_hw_process_pending();
-    for (int w = 0; w < 100 && mockIcpPendingCount() == 0U; w++) {
-        (void)qcom_camera_hw_process_pending();
-        std::this_thread::yield();
-    }
+    assert(waitForMockIcpPending(1U));
     assert(mockIcpCompleteNextFrame(0U));
     (void)qcom_camera_hw_process_pending();
     qcom_camera_get_hw_telemetry(&hw);
@@ -246,10 +239,7 @@ int main()
     assert(mockIcpPendingCount() >= 1U);
     assert(mockIcpCompleteNextFrame(0U)); /* BPS_DONE */
     (void)qcom_camera_hw_process_pending(); /* Chains IPE_STILL_OUT */
-    for (int w = 0; w < 100 && mockIcpPendingCount() == 0U; w++) {
-        (void)qcom_camera_hw_process_pending();
-        std::this_thread::yield();
-    }
+    assert(waitForMockIcpPending(1U));
     assert(mockIcpCompleteNextFrame(0U)); /* IPE STILL_OUT DONE */
     assert(waitForDoneCount(prevDone + 1U));
     assert(gDone.last_target.job_cookie == 0x5711ULL && gDone.last_status == 0);

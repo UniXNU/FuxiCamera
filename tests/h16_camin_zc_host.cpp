@@ -392,10 +392,7 @@ int main()
     mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0,
                       (1U << IFE780_COMP_GRP_VIDEO_FULL) | (1U << IFE780_COMP_GRP_STATS_3A));
     (void)qcom_camera_hw_process_pending();
-    for (int w = 0; w < 100 && mockIcpPendingCount() == 0U; w++) {
-        (void)qcom_camera_hw_process_pending();
-        std::this_thread::yield();
-    }
+    assert(waitForMockIcpPending(1U));
     assert(mockIcpPendingCount() == 1U);
 
     /* 3. CRITICAL RACE TEST: Call SEL 82 (ReleasePreMappedClientSurface) WHILE in_flight_dma == 1! */
