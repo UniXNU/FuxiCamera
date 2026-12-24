@@ -751,6 +751,8 @@ uint16_t fuxi_h16_fill_ch_info_cmd_plat(uint32_t plat_id, uint32_t ch, uint32_t 
     if (fuxi_h16_channel_to_sensor(ch, &sid, NULL)) {
         wr_u16(buf, 0x132U, kV57SensorDimW[sid]);
         wr_u16(buf, 0x134U, kV57SensorDimH[sid]);
+        /* V57 ANST / SemanticMask version (0x24eb974d8): major=2, minor=1 -> 2.1f >= 2.1f ([ch+0xbf1]=1). */
+        wr_u32(buf, 0x13CU, FUXI_H16_ANST_VERSION_2_1);
     }
     memcpy(buf + 0x150U, ci.camera_snum, sizeof(ci.camera_snum));
     wr_u8(buf,  0x163U, ci.field88);
@@ -3160,6 +3162,36 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             wr_u32(buf, 0x0CU, 0U);
         }
         break;
+    case FUXI_CISP_CMD_PREPOST_LTM_CFG_SET: /* 0x200e (20 B: PrePostLTMThumbnail config) */
+        if (size < 20U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        }
+        break;
+    case FUXI_CISP_CMD_PREPOST_LTM_MAX_DIMS_GET: /* 0x200f (16 B: +0x0c u16 max_w, +0x0e u16 max_h) */
+        if (size < 16U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else {
+            wr_u16(buf, 0x0CU, (uint16_t)FUXI_H16_THUMB_MAX_W);
+            wr_u16(buf, 0x0EU, (uint16_t)FUXI_H16_THUMB_MAX_H);
+        }
+        break;
+    case FUXI_CISP_CMD_WSEG_THUMB_CFG_SET: /* 0x2010 (24 B: WSegThumbnail config) */
+        if (size < 24U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        }
+        break;
+    case FUXI_CISP_CMD_WSEG_THUMB_MAX_DIMS_GET: /* 0x2011 (16 B: +0x0c u16 max_w, +0x0e u16 max_h) */
+        if (size < 16U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else {
+            wr_u16(buf, 0x0CU, (uint16_t)FUXI_H16_THUMB_MAX_W);
+            wr_u16(buf, 0x0EU, (uint16_t)FUXI_H16_THUMB_MAX_H);
+        }
+        break;
     case FUXI_CISP_CMD_GDC_CALIBRATION_GET: /* 0x7002 (0x1118 = 4,376 B GDC + calibrated view matrix) */
         if (size >= 0x918U) {
             const uint32_t gdc_ch = (uint32_t)rd_u16(buf, 0x08U);
@@ -3298,6 +3330,33 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
         break;
     case FUXI_CISP_CMD_COLOR_MATRIX_SET_0A3B: /* 0x0a3b (32 B: +0x08 u16 ch, +0x0c u32 tag) */
         if (size < 32U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        }
+        break;
+    case FUXI_CISP_CMD_CH_CFG_010E: /* 0x010e (16 B: SetCameraConfig sub-cmd) */
+    case FUXI_CISP_CMD_CH_CFG_0167: /* 0x0167 (16 B: channel config param) */
+    case FUXI_CISP_CMD_FD_COORD_SPACE_SET: /* 0x0903 (16 B: FD metadata coordinate space) */
+        if (size < 16U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        }
+        break;
+    case FUXI_CISP_CMD_CH_CFG_010F: /* 0x010f (12 B: SetCameraConfig commit) */
+        if (size < 12U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        }
+        break;
+    case FUXI_CISP_CMD_FD_PARAMS_0900: /* 0x0900 (28 B: FD metadata params) */
+        if (size < 28U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        }
+        break;
+    case FUXI_CISP_CMD_FD_PARAMS_0901: /* 0x0901 (20 B: FD metadata params) */
+    case FUXI_CISP_CMD_CH_META_CFG_8102: /* 0x8102 (20 B: channel metadata cfg) */
+        if (size < 20U) {
             cisp_status = FUXI_H16_CISP_STATUS_ERROR;
             cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
         }
