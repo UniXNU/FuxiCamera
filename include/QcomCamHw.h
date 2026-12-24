@@ -128,7 +128,8 @@ extern "C" {
 #define SM8550_CAM_SPI_CSIPHY4       122U
 
 /* ---- RPMh BCM bandwidth votes (SM8550 CAMNOC; kalama-camera.dtsi:1380 min >= 3.0 GB/s) ---- */
-#define SM8550_CAM_BCM_MM0_MIN_FLOOR   0x0C00U /* 3,072 MB/s (>= 3.0 GB/s camnoc-axi-min-ib-bw floor) */
+#define SM8550_CAM_BCM_MM0_DISPLAY_FLOOR 0x0400U /* 1,024 MB/s shared DPU9 MDSS 120 Hz MNOC_HF floor */
+#define SM8550_CAM_BCM_MM0_MIN_FLOOR     0x0C00U /* 3,072 MB/s (>= 3.0 GB/s camnoc-axi-min-ib-bw floor) */
 #define SM8550_CAM_BCM_MM0_SINGLE_VOTE 0x0C00U /* 3,072 MB/s single-stream active floor */
 #define SM8550_CAM_BCM_MM0_MULTI_VOTE  0x0C00U /* 3,072 MB/s baseline active floor */
 #define SM8550_CAM_BCM_MM0_4K60_VOTE   0x1200U /* 4,608 MB/s 4K@60 / 1080p@240 HFR */
