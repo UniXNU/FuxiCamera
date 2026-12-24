@@ -524,9 +524,13 @@ int      qcom_cam_eeprom_parse_imx800_qsc(const uint8_t *qsc_blk, uint32_t len, 
 uint32_t qcom_cam_eeprom_read_pdaf(const QcomCamOps *ops, QcomCamSensorId id, QcomCamPdafCal *out_cal);
 
 /* ---- Unified Single-Master N+2 Hardware AE + 50Hz/60Hz Anti-Banding Controller ---- */
+void     qcom_cam_ae_compute_band_steps(uint64_t pixel_clk_hz, uint32_t line_length_pclk,
+                                        uint32_t *out_50hz, uint32_t *out_60hz);
 void     qcom_cam_ae_init(QcomCamAeState *ae, QcomCamSensorId id, QcomCamModeId mode,
                           QcomCamAntibandingMode antiband);
+void     qcom_cam_ae_update_dynamic_fll(QcomCamAeState *ae, uint32_t new_frame_length_lines);
 void     qcom_cam_ae_set_antibanding(QcomCamAeState *ae, QcomCamAntibandingMode antiband);
+void     qcom_cam_ae_apply_hw_afd(QcomCamAeState *ae, QcomCamAntibandingMode detected_mode);
 void     qcom_cam_ae_set_auto(QcomCamAeState *ae, int auto_enable);
 void     qcom_cam_ae_set_lock(QcomCamAeState *ae, int lock);
 void     qcom_cam_ae_set_bias(QcomCamAeState *ae, int32_t ev_bias_q8);
@@ -540,6 +544,11 @@ int      qcom_cam_ae_step_unified(QcomCamAeState *ae, const uint8_t ae_grid_luma
                                   uint32_t p05_luma8, uint32_t p98_luma8,
                                   uint32_t sat_ratio_q10, uint32_t frame_seq,
                                   QcomCamAeDecision *out_dec);
+/* Direct hardware IFE 780 AEC_BE (WM[11]) hook into unified N+2 AE controller. */
+int      qcom_cam_ae_step_from_hw_be(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256],
+                                     uint32_t p05_luma8, uint32_t p98_luma8,
+                                     uint32_t sat_ratio_q10, uint32_t frame_seq,
+                                     QcomCamAeDecision *out_dec);
 /* Legacy scalar step helper; returns 1 if sensor exposure/gain registers should be updated. */
 int      qcom_cam_ae_step(QcomCamAeState *ae, uint32_t avg_luma10,
                           uint32_t *out_lines, uint32_t *out_gain_q8);
@@ -567,6 +576,10 @@ int      qcom_cam_af_step(QcomCamAfState *af, uint64_t score, uint16_t *out_next
 /* Advance 6-state Hybrid PDAF -> CDAF fine-verify FSM by one frame. */
 int      qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
                                  uint64_t cdaf_score, uint32_t avg_luma10, uint16_t *out_next_dac);
+/* Direct hardware IFE 780 CAF10 (WM[16]) sharpness hook into Hybrid PDAF / CDAF AF FSM. */
+int      qcom_cam_af_step_from_hw_caf(QcomCamAfState *af, uint64_t hw_caf_score,
+                                      const QcomCamPdafResult *opt_pd, uint32_t avg_luma10,
+                                      uint16_t *out_next_dac);
 
 #ifdef __cplusplus
 }

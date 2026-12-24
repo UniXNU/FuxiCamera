@@ -1769,6 +1769,19 @@ static void ae_seed_pending(QcomCamAeState *ae)
     ae->applied_isp_dgain_q8    = ae->cur_isp_dgain_q8;
 }
 
+void qcom_cam_ae_compute_band_steps(uint64_t pixel_clk_hz, uint32_t line_length_pclk,
+                                    uint32_t *out_50hz, uint32_t *out_60hz)
+{
+    uint32_t b50 = 0U, b60 = 0U;
+    if (pixel_clk_hz > 0ULL && line_length_pclk > 0U) {
+        const uint64_t llp = (uint64_t)line_length_pclk;
+        b50 = (uint32_t)((pixel_clk_hz + 50ULL * llp) / (100ULL * llp));
+        b60 = (uint32_t)((pixel_clk_hz + 60ULL * llp) / (120ULL * llp));
+    }
+    if (out_50hz) *out_50hz = b50;
+    if (out_60hz) *out_60hz = b60;
+}
+
 void qcom_cam_ae_init(QcomCamAeState *ae, QcomCamSensorId id, QcomCamModeId mode,
                       QcomCamAntibandingMode antiband)
 {
@@ -1809,9 +1822,15 @@ void qcom_cam_ae_init(QcomCamAeState *ae, QcomCamSensorId id, QcomCamModeId mode
     ae->min_lines = d->min_exposure_lines ? d->min_exposure_lines : 4U;
     ae->max_lines = (m->frame_length_lines > d->exposure_margin)
                         ? (m->frame_length_lines - d->exposure_margin) : ae->min_lines;
-    const uint32_t lps = m->frame_length_lines * m->max_fps;
-    ae->band_step_50hz = (lps + 50U) / 100U;
-    ae->band_step_60hz = (lps + 60U) / 120U;
+    /* Exact FLL-invariant half-mains-period line steps from sensor pixel clock (afd_eis_fd_spec.md §1.5). */
+    if (m->pixel_clk_hz > 0ULL && m->line_length_pclk > 0U) {
+        qcom_cam_ae_compute_band_steps(m->pixel_clk_hz, m->line_length_pclk,
+                                       &ae->band_step_50hz, &ae->band_step_60hz);
+    } else {
+        const uint32_t lps = m->frame_length_lines * m->max_fps;
+        ae->band_step_50hz = (lps + 50U) / 100U;
+        ae->band_step_60hz = (lps + 60U) / 120U;
+    }
     uint32_t mg = qcom_cam_sensor_max_gain_q8(id);
     if (mg > 16U * 256U) mg = 16U * 256U;
     ae->max_gain_q8 = mg;
@@ -1824,11 +1843,32 @@ void qcom_cam_ae_init(QcomCamAeState *ae, QcomCamSensorId id, QcomCamModeId mode
     ae_seed_pending(ae);
 }
 
+void qcom_cam_ae_update_dynamic_fll(QcomCamAeState *ae, uint32_t new_frame_length_lines)
+{
+    if (!ae || new_frame_length_lines == 0U) return;
+    const QcomCamSensorDesc *d = qcom_cam_sensor_desc(ae->sensor_id);
+    const uint32_t margin = d ? (uint32_t)d->exposure_margin : 8U;
+    const uint32_t new_max = (new_frame_length_lines > margin)
+                                 ? (new_frame_length_lines - margin) : ae->min_lines;
+    ae->max_lines = (new_max >= ae->min_lines) ? new_max : ae->min_lines;
+    /* band_step_50hz and band_step_60hz depend ONLY on pixel_clk_hz / line_length_pclk
+     * and stay strictly invariant across dynamic FPS / VBLANK extension! */
+}
+
 void qcom_cam_ae_set_antibanding(QcomCamAeState *ae, QcomCamAntibandingMode antiband)
 {
     if (!ae) return;
     ae->antiband = antiband;
     ae->settled  = 0U;
+}
+
+void qcom_cam_ae_apply_hw_afd(QcomCamAeState *ae, QcomCamAntibandingMode detected_mode)
+{
+    if (!ae) return;
+    if (ae->antiband != detected_mode) {
+        ae->antiband = detected_mode;
+        ae->settled  = 0U;
+    }
 }
 
 void qcom_cam_ae_set_auto(QcomCamAeState *ae, int auto_enable)
@@ -2270,6 +2310,15 @@ int qcom_cam_ae_step_unified(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256
         out_dec->measured_luma8     = y_w;
     }
     return hw_changed;
+}
+
+int qcom_cam_ae_step_from_hw_be(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256],
+                                uint32_t p05_luma8, uint32_t p98_luma8,
+                                uint32_t sat_ratio_q10, uint32_t frame_seq,
+                                QcomCamAeDecision *out_dec)
+{
+    return qcom_cam_ae_step_unified(ae, ae_grid_luma8, p05_luma8, p98_luma8,
+                                    sat_ratio_q10, frame_seq, out_dec);
 }
 
 int qcom_cam_ae_step(QcomCamAeState *ae, uint32_t avg_luma10,
@@ -3472,4 +3521,15 @@ int qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
         }
     }
     return 0;
+}
+
+int qcom_cam_af_step_from_hw_caf(QcomCamAfState *af, uint64_t hw_caf_score,
+                                 const QcomCamPdafResult *opt_pd, uint32_t avg_luma10,
+                                 uint16_t *out_next_dac)
+{
+    if (!af) return 0;
+    if (opt_pd) {
+        return qcom_cam_af_step_hybrid(af, opt_pd, hw_caf_score, avg_luma10, out_next_dac);
+    }
+    return qcom_cam_af_step(af, hw_caf_score, out_next_dac);
 }
