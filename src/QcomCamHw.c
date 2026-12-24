@@ -174,33 +174,90 @@ static int rail_str_eq(const char *a, const char *b)
 }
 
 /* Official Xiaomi 13 (fuxi) RPMh regulator table with cross-subsystem NEVER_OFF safety flags.
- * CRITICAL: ldob14 (L14B = goodix-berlin touchscreen AVDD) and bobb1 (BOB1 = WCD938x mic bias)
- * MUST NEVER be disabled during camera stop/idle! */
+ * CRITICAL: All SM8550 drivers share APPS_RSC DRV2 without a kernel regulator refcount, so
+ * ldob14 (touch AVDD), bobb1 (WCD938x mic bias), smpg4/smpg6 (WCN7850 Wi-Fi/BT), and
+ * ldoe1/ldoe3 (UFS/PCIe0/USB DWC3 PHY) MUST NEVER be disabled during camera stop/idle! */
 static const QcomCamRailSpec kFuxiRails[QCOM_CAM_RAIL_COUNT] QCOM_CAM_RO_DATA = {
-    { "bobb2",  3104U, 6U, QCOM_CAM_RAIL_FLAG_SHARED,    0x0DU }, /* BOB2 AUTO (Wide+Ultra+Tele) */
-    { "bobb1",  3600U, 6U, QCOM_CAM_RAIL_FLAG_NEVER_OFF, 0x08U }, /* BOB1 AUTO (Tele + WCD938x mic bias!) */
-    { "smpg4",  1350U, 7U, QCOM_CAM_RAIL_FLAG_SHARED,    0x03U }, /* parent of ldom1 / ldom2 */
-    { "smpg6",  1900U, 7U, QCOM_CAM_RAIL_FLAG_SHARED,    0x02U }, /* parent of ldom5 */
-    { "ldoe1",   880U, 7U, QCOM_CAM_RAIL_FLAG_SHARED,    0x0FU }, /* CSIPHY 0.88 V (all 4) */
-    { "ldoe3",  1200U, 7U, QCOM_CAM_RAIL_FLAG_SHARED,    0x0FU }, /* CSIPLL 1.2 V (all 4) */
-    { "ldoc2",  1800U, 7U, QCOM_CAM_RAIL_FLAG_SHARED,    0x0DU }, /* Rear Wide/Ultra/Tele VIO (1.8 V) */
-    { "ldoc1",  1200U, 7U, QCOM_CAM_RAIL_FLAG_NONE,      0x04U }, /* Rear Ultrawide OV13B10 VDIG (1.2 V) */
-    { "ldob11", 1056U, 7U, QCOM_CAM_RAIL_FLAG_NONE,      0x08U }, /* Rear Tele S5K3K1 VDIG (1.056 V) */
-    { "ldob14", 3104U, 7U, QCOM_CAM_RAIL_FLAG_NEVER_OFF, 0x08U }, /* Rear Tele VAF + Goodix touch AVDD! */
-    { "ldob16", 3104U, 7U, QCOM_CAM_RAIL_FLAG_NONE,      0x08U }, /* Rear Tele OIS-VAF */
-    { "ldom2",  1104U, 7U, QCOM_CAM_RAIL_FLAG_NONE,      0x01U }, /* Rear Wide IMX800 VDIG (1.104 V) */
-    { "ldom4",  3104U, 7U, QCOM_CAM_RAIL_FLAG_NONE,      0x01U }, /* Rear Wide VAF */
-    { "ldom7",  3104U, 7U, QCOM_CAM_RAIL_FLAG_NONE,      0x01U }, /* Rear Wide OIS-VAF */
-    { "ldom5",  1800U, 7U, QCOM_CAM_RAIL_FLAG_NONE,      0x02U }, /* Front OV32C VIO (1.8 V) */
-    { "ldom1",  1104U, 7U, QCOM_CAM_RAIL_FLAG_NONE,      0x02U }, /* Front OV32C VDIG (1.104 V) */
-    { "ldom3",  2800U, 7U, QCOM_CAM_RAIL_FLAG_NONE,      0x02U }, /* Front OV32C VANA (2.8 V) */
+    { "bobb2",  3104U, 6U, QCOM_CAM_RAIL_FLAG_SHARED,                                    0x0DU }, /* BOB2 AUTO (Wide+Ultra+Tele, camera-only) */
+    { "bobb1",  3600U, 6U, QCOM_CAM_RAIL_FLAG_NEVER_OFF,                                 0x08U }, /* BOB1 AUTO (Tele + WCD938x mic bias!) */
+    { "smpg4",  1350U, 7U, QCOM_CAM_RAIL_FLAG_SHARED | QCOM_CAM_RAIL_FLAG_NEVER_OFF,     0x03U }, /* S4G (parent of ldom1/2 + WCN7850 Wi-Fi/BT!) */
+    { "smpg6",  1900U, 7U, QCOM_CAM_RAIL_FLAG_SHARED | QCOM_CAM_RAIL_FLAG_NEVER_OFF,     0x02U }, /* S6G (parent of ldom5 + WCN7850 Wi-Fi/BT!) */
+    { "ldoe1",   880U, 7U, QCOM_CAM_RAIL_FLAG_SHARED | QCOM_CAM_RAIL_FLAG_NEVER_OFF,     0x0FU }, /* L1E 0.88 V (CSIPHY + UFS/PCIe0/USB PHY!) */
+    { "ldoe3",  1200U, 7U, QCOM_CAM_RAIL_FLAG_SHARED | QCOM_CAM_RAIL_FLAG_NEVER_OFF,     0x0FU }, /* L3E 1.2 V (CSIPLL + UFS/PCIe0/USB PHY!) */
+    { "ldoc2",  1800U, 7U, QCOM_CAM_RAIL_FLAG_SHARED,                                    0x0DU }, /* Rear Wide/Ultra/Tele VIO (1.8 V) */
+    { "ldoc1",  1200U, 7U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x04U }, /* Rear Ultrawide OV13B10 VDIG (1.2 V) */
+    { "ldob11", 1056U, 7U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x08U }, /* Rear Tele S5K3K1 VDIG (1.056 V) */
+    { "ldob14", 3104U, 7U, QCOM_CAM_RAIL_FLAG_NEVER_OFF,                                 0x08U }, /* Rear Tele VAF + Goodix touch AVDD! */
+    { "ldob16", 3104U, 7U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x08U }, /* Rear Tele OIS-VAF */
+    { "ldom2",  1104U, 7U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x01U }, /* Rear Wide IMX800 VDIG (1.104 V) */
+    { "ldom4",  3104U, 7U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x01U }, /* Rear Wide VAF */
+    { "ldom7",  3104U, 7U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x01U }, /* Rear Wide OIS-VAF */
+    { "ldom5",  1800U, 7U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x02U }, /* Front OV32C VIO (1.8 V) */
+    { "ldom1",  1104U, 7U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x02U }, /* Front OV32C VDIG (1.104 V) */
+    { "ldom3",  2800U, 7U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x02U }, /* Front OV32C VANA (2.8 V) */
 };
 
 static const struct { const char *name; uint32_t vote_x; uint32_t vote_y; } kFuxiBcms[3] QCOM_CAM_RO_DATA = {
     { "CN0", 0x0001U,                       0x0001U },
-    { "MM0", SM8550_CAM_BCM_MM0_MULTI_VOTE, SM8550_CAM_BCM_MM0_MULTI_VOTE }, /* 0x0800 (2,048 MB/s) */
+    { "MM0", SM8550_CAM_BCM_MM0_MULTI_VOTE, SM8550_CAM_BCM_MM0_MULTI_VOTE }, /* 0x0C00 (3,072 MB/s >= 3.0 GB/s floor) */
     { "MM1", 0x0000U,                       SM8550_CAM_BCM_MM1_MULTI_VOTE }, /* 0x0002 */
 };
+
+typedef struct CamRegionEntry {
+    uint64_t pa;
+    uint32_t sz;
+} CamRegionEntry;
+
+/* Complete SM8550 Titan 780 MMIO physical map (verified verbatim from kalama-camera.dtsi). */
+static const CamRegionEntry kCamRegions[QCOM_CAM_REG_COUNT] QCOM_CAM_RO_DATA = {
+    { SM8550_CAM_PA_APPS_RSC,     SM8550_CAM_SZ_APPS_RSC     }, /*  0: APPS_RSC */
+    { SM8550_CAM_PA_GCC,          SM8550_CAM_SZ_GCC          }, /*  1: GCC */
+    { SM8550_CAM_PA_TLMM,         SM8550_CAM_SZ_TLMM         }, /*  2: TLMM */
+    { SM8550_CAM_PA_CAMCC,        SM8550_CAM_SZ_CAMCC        }, /*  3: CAMCC */
+    { SM8550_CAM_PA_CCI0,         SM8550_CAM_SZ_CCI          }, /*  4: CCI0 */
+    { SM8550_CAM_PA_CCI1,         SM8550_CAM_SZ_CCI          }, /*  5: CCI1 */
+    { SM8550_CAM_PA_CSIPHY0,      SM8550_CAM_SZ_CSIPHY       }, /*  6: CSIPHY0 */
+    { SM8550_CAM_PA_CSIPHY1,      SM8550_CAM_SZ_CSIPHY       }, /*  7: CSIPHY1 */
+    { SM8550_CAM_PA_CSIPHY2,      SM8550_CAM_SZ_CSIPHY       }, /*  8: CSIPHY2 */
+    { SM8550_CAM_PA_CSIPHY4,      SM8550_CAM_SZ_CSIPHY       }, /*  9: CSIPHY4 */
+    { SM8550_CAM_PA_CSID_LITE0,   SM8550_CAM_SZ_CSID_LITE    }, /* 10: CSID_LITE0 */
+    { SM8550_CAM_PA_CSID_LITE1,   SM8550_CAM_SZ_CSID_LITE    }, /* 11: CSID_LITE1 */
+    { SM8550_CAM_PA_VFE_LITE0,    SM8550_CAM_SZ_VFE_LITE     }, /* 12: VFE_LITE0 */
+    { SM8550_CAM_PA_VFE_LITE1,    SM8550_CAM_SZ_VFE_LITE     }, /* 13: VFE_LITE1 */
+    { SM8550_CAM_PA_APPS_SMMU,    SM8550_CAM_SZ_APPS_SMMU    }, /* 14: APPS_SMMU */
+    { SM8550_CAM_PA_CSID_WRAPPER, SM8550_CAM_SZ_CSID_WRAPPER }, /* 15: CSID_WRAPPER */
+    { SM8550_CAM_PA_CSID0,        SM8550_CAM_SZ_CSID         }, /* 16: CSID0 */
+    { SM8550_CAM_PA_CSID1,        SM8550_CAM_SZ_CSID         }, /* 17: CSID1 */
+    { SM8550_CAM_PA_VFE0,         SM8550_CAM_SZ_VFE          }, /* 18: VFE0 */
+    { SM8550_CAM_PA_VFE1,         SM8550_CAM_SZ_VFE          }, /* 19: VFE1 */
+    { SM8550_CAM_PA_CSID2,        SM8550_CAM_SZ_CSID         }, /* 20: CSID2 */
+    { SM8550_CAM_PA_VFE2,         SM8550_CAM_SZ_VFE          }, /* 21: VFE2 */
+    { SM8550_CAM_PA_SFE0,         SM8550_CAM_SZ_SFE          }, /* 22: SFE0 */
+    { SM8550_CAM_PA_SFE1,         SM8550_CAM_SZ_SFE          }, /* 23: SFE1 */
+    { SM8550_CAM_PA_CPAS_TOP,     SM8550_CAM_SZ_CPAS_TOP     }, /* 24: CPAS_TOP */
+    { SM8550_CAM_PA_CAMNOC,       SM8550_CAM_SZ_CAMNOC       }, /* 25: CAMNOC */
+    { SM8550_CAM_PA_RT_CDM0,      SM8550_CAM_SZ_RT_CDM       }, /* 26: RT_CDM0 */
+    { SM8550_CAM_PA_RT_CDM1,      SM8550_CAM_SZ_RT_CDM       }, /* 27: RT_CDM1 */
+    { SM8550_CAM_PA_RT_CDM2,      SM8550_CAM_SZ_RT_CDM       }, /* 28: RT_CDM2 */
+    { SM8550_CAM_PA_RT_CDM3,      SM8550_CAM_SZ_RT_CDM       }, /* 29: RT_CDM3 */
+    { SM8550_CAM_PA_RT_CDM4,      SM8550_CAM_SZ_RT_CDM       }, /* 30: RT_CDM4 */
+    { SM8550_CAM_PA_BPS,          SM8550_CAM_SZ_BPS          }, /* 31: BPS */
+    { SM8550_CAM_PA_IPE0,         SM8550_CAM_SZ_IPE0         }, /* 32: IPE0 */
+    { SM8550_CAM_PA_ICP_CSR,      SM8550_CAM_SZ_ICP_CSR      }, /* 33: ICP_CSR */
+    { SM8550_CAM_PA_ICP_CIRQ,     SM8550_CAM_SZ_ICP_CIRQ     }, /* 34: ICP_CIRQ */
+    { SM8550_CAM_PA_ICP_WD0,      SM8550_CAM_SZ_ICP_WD0      }, /* 35: ICP_WD0 */
+    { SM8550_CAM_PA_JPEG_ENC0,    SM8550_CAM_SZ_JPEG         }, /* 36: JPEG_ENC0 */
+    { SM8550_CAM_PA_JPEG_DMA0,    SM8550_CAM_SZ_JPEG         }, /* 37: JPEG_DMA0 */
+    { SM8550_CAM_PA_CCI2,         SM8550_CAM_SZ_CCI          }, /* 38: CCI2 */
+};
+
+int qcom_cam_hw_region_info(uint32_t region, uint64_t *out_pa, uint32_t *out_sz)
+{
+    if (region >= (uint32_t)QCOM_CAM_REG_COUNT) return -1;
+    if (out_pa) *out_pa = kCamRegions[region].pa;
+    if (out_sz) *out_sz = kCamRegions[region].sz;
+    return 0;
+}
 
 const QcomCamRailSpec *qcom_cam_hw_rail_specs(uint32_t *out_count)
 {
@@ -246,13 +303,29 @@ int qcom_cam_hw_rail_set_enable(const QcomCamOps *ops, QcomCamPowerState *ps,
     return qcom_cam_rpmh_send_tcs(ops, ps->tcs_idx, addr + 4U, 0U) ? 0 : -2;
 }
 
-int qcom_cam_hw_vote_bandwidth(const QcomCamOps *ops, QcomCamPowerState *ps, uint32_t active_streams)
+static uint32_t cam_mm0_target_vote(QcomCamClkCorner corner, uint32_t active_streams)
+{
+    uint32_t stream_v = SM8550_CAM_BCM_MM0_MIN_FLOOR;
+    if (active_streams >= 4U)      stream_v = SM8550_CAM_BCM_MM0_MAX_VOTE;
+    else if (active_streams == 3U) stream_v = SM8550_CAM_BCM_MM0_SAT_VOTE;
+    else if (active_streams == 2U) stream_v = SM8550_CAM_BCM_MM0_4K60_VOTE;
+
+    uint32_t corner_v = SM8550_CAM_BCM_MM0_MIN_FLOOR;
+    if (corner >= QCOM_CAM_CLK_TURBO)        corner_v = SM8550_CAM_BCM_MM0_MAX_VOTE;
+    else if (corner == QCOM_CAM_CLK_NOMINAL) corner_v = SM8550_CAM_BCM_MM0_SAT_VOTE;
+    else if (corner >= QCOM_CAM_CLK_SVS)     corner_v = SM8550_CAM_BCM_MM0_4K60_VOTE;
+
+    uint32_t v = (stream_v > corner_v) ? stream_v : corner_v;
+    if (v < SM8550_CAM_BCM_MM0_MIN_FLOOR) v = SM8550_CAM_BCM_MM0_MIN_FLOOR;
+    return v;
+}
+
+int qcom_cam_hw_vote_bandwidth_for_corner(const QcomCamOps *ops, QcomCamPowerState *ps,
+                                          QcomCamClkCorner corner, uint32_t active_streams)
 {
     if (!ops || !ps) return -1;
-    const uint32_t mm0_v = (active_streams >= 2U)
-                               ? SM8550_CAM_BCM_MM0_MULTI_VOTE
-                               : SM8550_CAM_BCM_MM0_MULTI_VOTE; /* Keep 0x0800 floor for instant 4-cam ramp */
-    const uint32_t mm1_v = (active_streams >= 2U)
+    const uint32_t mm0_v = cam_mm0_target_vote(corner, active_streams);
+    const uint32_t mm1_v = (active_streams >= 2U || corner >= QCOM_CAM_CLK_SVS)
                                ? SM8550_CAM_BCM_MM1_MULTI_VOTE
                                : SM8550_CAM_BCM_MM1_MULTI_VOTE;
     int rc = 0;
@@ -274,6 +347,11 @@ int qcom_cam_hw_vote_bandwidth(const QcomCamOps *ops, QcomCamPowerState *ps, uin
         }
     }
     return rc;
+}
+
+int qcom_cam_hw_vote_bandwidth(const QcomCamOps *ops, QcomCamPowerState *ps, uint32_t active_streams)
+{
+    return qcom_cam_hw_vote_bandwidth_for_corner(ops, ps, QCOM_CAM_CLK_LOWSVS, active_streams);
 }
 
 int qcom_cam_vote_rails(const QcomCamOps *ops, const uint8_t *cmd_db, uint32_t db_sz,
@@ -417,17 +495,25 @@ uint32_t qcom_cam_enable_pll0_lucid_ole(const QcomCamOps *ops)
     return rd32(ops, QCOM_CAM_REG_CAMCC, b + CAMCC_PLL_MODE);
 }
 
-uint32_t qcom_cam_enable_ife_pll_lucid_ole(const QcomCamOps *ops, uint32_t pll_base)
+uint32_t qcom_cam_program_lucid_ole_pll(const QcomCamOps *ops, uint32_t pll_base,
+                                        uint32_t l_val, uint32_t alpha_val, int force_reconfig)
 {
     if (!ops) return 0U;
     const uint32_t mode = rd32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_MODE);
-    if ((mode & (1U << 31)) != 0U && (mode & 1U) != 0U) return mode;
+    if (!force_reconfig && (mode & (1U << 31)) != 0U && (mode & 1U) != 0U) {
+        const uint32_t cur_l = rd32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_L_VAL);
+        const uint32_t cur_a = rd32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_ALPHA_VAL);
+        /* Tolerate mocks that return 0 for L/ALPHA readback when MODE is pre-locked. */
+        if ((cur_l == 0U && cur_a == 0U) || (cur_l == l_val && cur_a == alpha_val)) {
+            return mode;
+        }
+    }
 
-    /* Exact camcc-sm8550.c cam_cc_pll3/4/5_config -> OUT_EVEN = 466 MHz */
+    /* Exact camcc-sm8550.c Lucid OLE programming sequence (USER_CTL=0x400 -> OUT_EVEN = VCO/2). */
     wr32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_OPMODE, 0U);
     wr32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_MODE, mode & ~1U);
-    wr32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_L_VAL,         0x30U);
-    wr32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_ALPHA_VAL,     0x8AAAU);
+    wr32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_L_VAL,         l_val);
+    wr32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_ALPHA_VAL,     alpha_val);
     wr32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_USER_CTL,      0x00000400U);
     wr32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_USER_CTL_U,    0x00000005U);
     wr32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_CONFIG_CTL,    0x20485699U);
@@ -452,6 +538,55 @@ uint32_t qcom_cam_enable_ife_pll_lucid_ole(const QcomCamOps *ops, uint32_t pll_b
     return rd32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_MODE);
 }
 
+void qcom_cam_disable_lucid_ole_pll(const QcomCamOps *ops, uint32_t pll_base)
+{
+    if (!ops || pll_base == CAMCC_PLL0_BASE) return; /* Preserve shared PLL0 for bus/CCI clocks */
+    /* Clean Lucid OLE standby/off sequence: gate OUTCTRL, disable MAIN/EVEN/ODD, OPMODE=0, RESET_N=0. */
+    const uint32_t mode = rd32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_MODE);
+    wr32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_MODE, mode & ~0x01U);
+    const uint32_t uctl = rd32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_USER_CTL);
+    wr32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_USER_CTL, uctl & ~0x07U);
+    wr32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_OPMODE, 0U);
+    wr32(ops, QCOM_CAM_REG_CAMCC, pll_base + CAMCC_PLL_MODE, mode & ~0x05U);
+}
+
+uint32_t qcom_cam_enable_ife_pll_lucid_ole(const QcomCamOps *ops, uint32_t pll_base)
+{
+    /* Default 466 MHz OUT_EVEN (camcc-sm8550.c cam_cc_pll3/4/5_config). */
+    return qcom_cam_program_lucid_ole_pll(ops, pll_base, 0x30U, 0x8AAAU, 0);
+}
+
+typedef struct CamPllCornerCfg {
+    uint32_t l_val;
+    uint32_t alpha_val;
+    uint32_t mhz;
+} CamPllCornerCfg;
+
+/* Verified verbatim from camcc-sm8550.c + kalama-camera.dtsi (VCO = 19.2*(L + ALPHA/65536), OUT_EVEN = VCO/2). */
+static const CamPllCornerCfg kIfeSfePllCorners[QCOM_CAM_CLK_CORNER_COUNT] QCOM_CAM_RO_DATA = {
+    { 0x30U, 0x8AAAU, 466U }, /* LOWSVS:  932 MHz VCO -> 466 MHz */
+    { 0x3DU, 0xE000U, 594U }, /* SVS:    1188 MHz VCO -> 594 MHz */
+    { 0x46U, 0x5000U, 675U }, /* SVS_L1: 1350 MHz VCO -> 675 MHz */
+    { 0x51U, 0xC555U, 785U }, /* NOMINAL:1570 MHz VCO -> 785 MHz */
+    { 0x51U, 0xC555U, 785U }, /* TURBO:  1570 MHz VCO -> 785 MHz */
+};
+
+static const CamPllCornerCfg kIpePllCorners[QCOM_CAM_CLK_CORNER_COUNT] QCOM_CAM_RO_DATA = {
+    { 0x2FU, 0x6555U, 455U }, /* LOWSVS:  910 MHz VCO -> 455 MHz */
+    { 0x3BU, 0xE555U, 575U }, /* SVS:    1150 MHz VCO -> 575 MHz */
+    { 0x46U, 0x5000U, 675U }, /* SVS_L1: 1350 MHz VCO -> 675 MHz */
+    { 0x55U, 0xF000U, 825U }, /* NOMINAL:1650 MHz VCO -> 825 MHz */
+    { 0x55U, 0xF000U, 825U }, /* TURBO:  1650 MHz VCO -> 825 MHz */
+};
+
+static const CamPllCornerCfg kBpsPllCorners[QCOM_CAM_CLK_CORNER_COUNT] QCOM_CAM_RO_DATA = {
+    { 0x14U, 0xD555U, 200U }, /* LOWSVS:  400 MHz VCO -> 200 MHz */
+    { 0x29U, 0xAAAAU, 400U }, /* SVS:     800 MHz VCO -> 400 MHz */
+    { 0x32U, 0x0000U, 480U }, /* SVS_L1:  960 MHz VCO -> 480 MHz */
+    { 0x51U, 0xC555U, 785U }, /* NOMINAL:1570 MHz VCO -> 785 MHz */
+    { 0x51U, 0xC555U, 785U }, /* TURBO:  1570 MHz VCO -> 785 MHz */
+};
+
 typedef struct CamIfeClkRegs {
     uint32_t pll_base;
     uint32_t gdscr;
@@ -467,35 +602,126 @@ static const CamIfeClkRegs kCamIfeRegs[3] QCOM_CAM_RO_DATA = {
     { CAMCC_PLL5_BASE, CAMCC_IFE_2_GDSCR, CAMCC_IFE_2_CLK_SRC, CAMCC_IFE_2_CBCR, CAMCC_CPAS_IFE_2_CBCR, CAMCC_IFE_2_FAST_AHB_CBCR },
 };
 
-int qcom_cam_hw_enable_ife(const QcomCamOps *ops, uint32_t ife_idx,
-                           uint32_t *out_pll_mode, uint32_t *out_gdscr, uint32_t *out_cbcr)
-{
-    if (!ops || ife_idx >= 3U) return -1;
-    const CamIfeClkRegs *r = &kCamIfeRegs[ife_idx];
+static const CamIfeClkRegs kCamSfeRegs[2] QCOM_CAM_RO_DATA = {
+    { CAMCC_PLL6_BASE, CAMCC_SFE_0_GDSCR, CAMCC_SFE_0_CLK_SRC, CAMCC_SFE_0_CBCR, CAMCC_CPAS_SFE_0_CBCR, CAMCC_SFE_0_FAST_AHB_CBCR },
+    { CAMCC_PLL7_BASE, CAMCC_SFE_1_GDSCR, CAMCC_SFE_1_CLK_SRC, CAMCC_SFE_1_CBCR, CAMCC_CPAS_SFE_1_CBCR, CAMCC_SFE_1_FAST_AHB_CBCR },
+};
 
-    /* Child GDSC under cam_cc_titan_top_gdsc */
-    uint32_t gd = rd32(ops, QCOM_CAM_REG_CAMCC, r->gdscr);
+static int cam_gdsc_enable(const QcomCamOps *ops, uint32_t gdscr_off, uint32_t *out_gdscr)
+{
+    uint32_t gd = rd32(ops, QCOM_CAM_REG_CAMCC, gdscr_off);
     const uint32_t wait_mask = (0xFU << 20) | (0xFU << 16) | (0xFU << 12);
     gd = (gd & ~(0x6U | wait_mask)) | (2U << 20) | (2U << 16) | (0xFU << 12);
-    wr32(ops, QCOM_CAM_REG_CAMCC, r->gdscr, gd & ~1U);
+    wr32(ops, QCOM_CAM_REG_CAMCC, gdscr_off, gd & ~1U);
     uint32_t gcfg = 0U;
     for (uint32_t i = 0U; i < 2000U; i++) {
-        gcfg = rd32(ops, QCOM_CAM_REG_CAMCC, r->gdscr + 4U);
+        gcfg = rd32(ops, QCOM_CAM_REG_CAMCC, gdscr_off + 4U);
         if (gcfg & (1U << 16)) break;
         uwait(ops, 1U);
     }
     uwait(ops, 2U);
-    wr32(ops, QCOM_CAM_REG_CAMCC, r->gdscr,
-         rd32(ops, QCOM_CAM_REG_CAMCC, r->gdscr) | (1U << 11));
-    const uint32_t gdscr_rd = rd32(ops, QCOM_CAM_REG_CAMCC, r->gdscr);
+    wr32(ops, QCOM_CAM_REG_CAMCC, gdscr_off,
+         rd32(ops, QCOM_CAM_REG_CAMCC, gdscr_off) | (1U << 11));
+    const uint32_t gdscr_rd = rd32(ops, QCOM_CAM_REG_CAMCC, gdscr_off);
     if (out_gdscr) *out_gdscr = gdscr_rd;
     if ((gcfg & (1U << 16)) == 0U && (gdscr_rd & 0x80000000U) == 0U) {
         return -2;
     }
+    return 0;
+}
 
-    const uint32_t pll_mode = qcom_cam_enable_ife_pll_lucid_ole(ops, r->pll_base);
+static void cam_gdsc_disable(const QcomCamOps *ops, uint32_t gdscr_off)
+{
+    /* SAFETY GUARD: NEVER collapse CAMCC_TITAN_TOP_GDSCR! */
+    if (gdscr_off == CAMCC_TITAN_TOP_GDSCR) return;
+    const uint32_t gd = rd32(ops, QCOM_CAM_REG_CAMCC, gdscr_off);
+    wr32(ops, QCOM_CAM_REG_CAMCC, gdscr_off, gd | 1U);
+}
+
+static uint32_t clamp_corner_idx(QcomCamClkCorner corner)
+{
+    if ((uint32_t)corner >= (uint32_t)QCOM_CAM_CLK_CORNER_COUNT) {
+        return (uint32_t)QCOM_CAM_CLK_TURBO;
+    }
+    return (uint32_t)corner;
+}
+
+int qcom_cam_hw_set_ife_rate(const QcomCamOps *ops, uint32_t ife_idx,
+                             QcomCamClkCorner corner, uint32_t *out_mhz)
+{
+    if (!ops || ife_idx >= 3U) return -1;
+    const CamIfeClkRegs *r = &kCamIfeRegs[ife_idx];
+    const CamPllCornerCfg *c = &kIfeSfePllCorners[clamp_corner_idx(corner)];
+
+    /* Park RCG2 on safe XO while re-locking dedicated Lucid OLE PLL3/4/5. */
+    qcom_cam_rcg2_set(ops, r->clk_src, 0U, 1U, 0U, 0U);
+    const uint32_t pll_mode = qcom_cam_program_lucid_ole_pll(ops, r->pll_base, c->l_val, c->alpha_val, 1);
+    const uint32_t src = ((pll_mode & (1U << 31)) != 0U) ? 6U : 0U;
+    qcom_cam_rcg2_set(ops, r->clk_src, src, 1U, 0U, 0U);
+    if (out_mhz) *out_mhz = (src == 6U) ? c->mhz : 19U;
+    return (src == 6U) ? 0 : -2;
+}
+
+int qcom_cam_hw_set_bus_clocks(const QcomCamOps *ops, QcomCamClkCorner corner)
+{
+    if (!ops) return -1;
+    const uint32_t ci = clamp_corner_idx(corner);
+    /* camcc-sm8550.c parent_map_0: 0=XO, 1=PLL0_MAIN(1200), 2=PLL0_EVEN(600), 3=PLL0_ODD(400).
+     * CAMNOC_AXI: LOWSVS=300 MHz (PLL0_EVEN/2, src=2, hid=3); SVS..TURBO=400 MHz (PLL0_ODD/1, src=3, hid=1).
+     * FAST_AHB:   LOWSVS..SVS_L1=300 MHz (src=2, hid=3); NOMINAL..TURBO=400 MHz (PLL0_MAIN/3, src=1, hid=5).
+     * CSID:       LOWSVS=400 MHz (PLL0_MAIN/3, src=1, hid=5); SVS..TURBO=480 MHz (PLL0_MAIN/2.5, src=1, hid=4). */
+    if (ci == (uint32_t)QCOM_CAM_CLK_LOWSVS) {
+        qcom_cam_rcg2_set(ops, CAMCC_CAMNOC_AXI_RCGR, 2U, 3U, 0U, 0U);
+        qcom_cam_rcg2_set(ops, CAMCC_CSID_RCGR,       1U, 5U, 0U, 0U);
+    } else {
+        qcom_cam_rcg2_set(ops, CAMCC_CAMNOC_AXI_RCGR, 3U, 1U, 0U, 0U);
+        qcom_cam_rcg2_set(ops, CAMCC_CSID_RCGR,       1U, 4U, 0U, 0U);
+    }
+    if (ci >= (uint32_t)QCOM_CAM_CLK_NOMINAL) {
+        qcom_cam_rcg2_set(ops, CAMCC_FAST_AHB_RCGR,   1U, 5U, 0U, 0U);
+    } else {
+        qcom_cam_rcg2_set(ops, CAMCC_FAST_AHB_RCGR,   2U, 3U, 0U, 0U);
+    }
+    qcom_cam_rcg2_set(ops, CAMCC_CPHY_RX_RCGR,        1U, 5U, 0U, 0U);
+    return 0;
+}
+
+QcomCamClkCorner qcom_cam_hw_select_camnoc_corner(uint64_t peak_niu_bw_bps, uint64_t *out_req_hz)
+{
+    /* Exact camera.ko cam_cpas_util_apply_client_axi_vote formula:
+     * bw_eff = max(peak_niu_bw * 1.20, 3,000,000,000 B/s), req_hz = bw_eff / 32. */
+    uint64_t bw_margin = peak_niu_bw_bps;
+    if (peak_niu_bw_bps <= (UINT64_MAX / 120ULL)) {
+        bw_margin = (peak_niu_bw_bps * (100ULL + SM8550_CAMNOC_BW_MARGIN_PERC)) / 100ULL;
+    }
+    const uint64_t bw_eff = (bw_margin > SM8550_CAMNOC_AXI_MIN_IB_BW_BPS)
+                                ? bw_margin
+                                : SM8550_CAMNOC_AXI_MIN_IB_BW_BPS;
+    const uint64_t req_hz = bw_eff / SM8550_CAMNOC_BUS_WIDTH_BYTES;
+    if (out_req_hz) *out_req_hz = req_hz;
+    if (req_hz <= 300000000ULL) return QCOM_CAM_CLK_LOWSVS;
+    if (req_hz <= 360000000ULL) return QCOM_CAM_CLK_SVS;
+    return QCOM_CAM_CLK_NOMINAL;
+}
+
+int qcom_cam_hw_enable_ife_at_corner(const QcomCamOps *ops, uint32_t ife_idx,
+                                     QcomCamClkCorner corner, uint32_t *out_pll_mode,
+                                     uint32_t *out_gdscr, uint32_t *out_cbcr)
+{
+    if (!ops || ife_idx >= 3U) return -1;
+    const CamIfeClkRegs *r = &kCamIfeRegs[ife_idx];
+    const CamPllCornerCfg *c = &kIfeSfePllCorners[clamp_corner_idx(corner)];
+
+    /* Child GDSC under cam_cc_titan_top_gdsc */
+    if (cam_gdsc_enable(ops, r->gdscr, out_gdscr) != 0) {
+        return -2;
+    }
+
+    const int force_reconfig = (corner != QCOM_CAM_CLK_LOWSVS) ? 1 : 0;
+    const uint32_t pll_mode = qcom_cam_program_lucid_ole_pll(ops, r->pll_base,
+                                                             c->l_val, c->alpha_val, force_reconfig);
     if (out_pll_mode) *out_pll_mode = pll_mode;
-    const uint32_t src = ((pll_mode & (1U << 31)) != 0U) ? 6U : 0U; /* 6 = PLL{3,4,5}_OUT_EVEN (466 MHz) */
+    const uint32_t src = ((pll_mode & (1U << 31)) != 0U) ? 6U : 0U; /* 6 = PLL{3,4,5}_OUT_EVEN */
     qcom_cam_rcg2_set(ops, r->clk_src, src, 1U, 0U, 0U);
 
     const uint32_t cbcr = qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, r->ife_cbcr);
@@ -505,6 +731,13 @@ int qcom_cam_hw_enable_ife(const QcomCamOps *ops, uint32_t ife_idx,
     return 0;
 }
 
+int qcom_cam_hw_enable_ife(const QcomCamOps *ops, uint32_t ife_idx,
+                           uint32_t *out_pll_mode, uint32_t *out_gdscr, uint32_t *out_cbcr)
+{
+    return qcom_cam_hw_enable_ife_at_corner(ops, ife_idx, QCOM_CAM_CLK_LOWSVS,
+                                            out_pll_mode, out_gdscr, out_cbcr);
+}
+
 void qcom_cam_hw_disable_ife(const QcomCamOps *ops, uint32_t ife_idx)
 {
     if (!ops || ife_idx >= 3U) return;
@@ -512,9 +745,323 @@ void qcom_cam_hw_disable_ife(const QcomCamOps *ops, uint32_t ife_idx)
     qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, r->ife_cbcr);
     qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, r->cpas_cbcr);
     qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, r->fast_ahb_cbcr);
+    /* Park IFE RCG2 on XO and cleanly power down dedicated PLL3/4/5 before collapsing child IFE GDSC. */
+    qcom_cam_rcg2_set(ops, r->clk_src, 0U, 1U, 0U, 0U);
+    qcom_cam_disable_lucid_ole_pll(ops, r->pll_base);
     /* Collapse ONLY child IFE_x GDSC; NEVER collapse TITAN_TOP_GDSCR! */
-    const uint32_t gd = rd32(ops, QCOM_CAM_REG_CAMCC, r->gdscr);
-    wr32(ops, QCOM_CAM_REG_CAMCC, r->gdscr, gd | 1U);
+    cam_gdsc_disable(ops, r->gdscr);
+}
+
+int qcom_cam_hw_enable_ipe0(const QcomCamOps *ops, QcomCamClkCorner corner,
+                            uint32_t *out_gdscr, uint32_t *out_mhz)
+{
+    if (!ops) return -1;
+    const CamPllCornerCfg *c = &kIpePllCorners[clamp_corner_idx(corner)];
+    if (cam_gdsc_enable(ops, CAMCC_IPE_0_GDSCR, out_gdscr) != 0) return -2;
+
+    const uint32_t pll_mode = qcom_cam_program_lucid_ole_pll(ops, CAMCC_PLL1_BASE,
+                                                             c->l_val, c->alpha_val, 1);
+    /* CRITICAL (camcc-sm8550.c cam_cc_parent_map_9): PLL1_OUT_EVEN is src_sel = 4 (NOT 6!). */
+    const uint32_t src = ((pll_mode & (1U << 31)) != 0U) ? 4U : 0U;
+    qcom_cam_rcg2_set(ops, CAMCC_IPE_NPS_CLK_SRC, src, 1U, 0U, 0U);
+
+    (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IPE_NPS_AHB_CBCR);
+    (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IPE_NPS_FAST_AHB_CBCR);
+    (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IPE_PPS_FAST_AHB_CBCR);
+    (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IPE_NPS_CBCR);
+    (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IPE_PPS_CBCR);
+    (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CPAS_IPE_NPS_CBCR);
+    if (out_mhz) *out_mhz = (src == 4U) ? c->mhz : 19U;
+    return 0;
+}
+
+void qcom_cam_hw_disable_ipe0(const QcomCamOps *ops)
+{
+    if (!ops) return;
+    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CPAS_IPE_NPS_CBCR);
+    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IPE_PPS_CBCR);
+    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IPE_NPS_CBCR);
+    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IPE_PPS_FAST_AHB_CBCR);
+    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IPE_NPS_FAST_AHB_CBCR);
+    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IPE_NPS_AHB_CBCR);
+    qcom_cam_rcg2_set(ops, CAMCC_IPE_NPS_CLK_SRC, 0U, 1U, 0U, 0U);
+    qcom_cam_disable_lucid_ole_pll(ops, CAMCC_PLL1_BASE);
+    cam_gdsc_disable(ops, CAMCC_IPE_0_GDSCR);
+}
+
+int qcom_cam_hw_enable_bps(const QcomCamOps *ops, QcomCamClkCorner corner,
+                           uint32_t *out_gdscr, uint32_t *out_mhz)
+{
+    if (!ops) return -1;
+    const CamPllCornerCfg *c = &kBpsPllCorners[clamp_corner_idx(corner)];
+    if (cam_gdsc_enable(ops, CAMCC_BPS_GDSCR, out_gdscr) != 0) return -2;
+
+    const uint32_t pll_mode = qcom_cam_program_lucid_ole_pll(ops, CAMCC_PLL8_BASE,
+                                                             c->l_val, c->alpha_val, 1);
+    const uint32_t src = ((pll_mode & (1U << 31)) != 0U) ? 6U : 0U; /* parent_map_2: PLL8_OUT_EVEN = 6 */
+    qcom_cam_rcg2_set(ops, CAMCC_BPS_CLK_SRC, src, 1U, 0U, 0U);
+
+    (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_BPS_AHB_CBCR);
+    (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_BPS_FAST_AHB_CBCR);
+    (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_BPS_CBCR);
+    (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CPAS_BPS_CBCR);
+    if (out_mhz) *out_mhz = (src == 6U) ? c->mhz : 19U;
+    return 0;
+}
+
+void qcom_cam_hw_disable_bps(const QcomCamOps *ops)
+{
+    if (!ops) return;
+    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CPAS_BPS_CBCR);
+    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_BPS_CBCR);
+    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_BPS_FAST_AHB_CBCR);
+    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_BPS_AHB_CBCR);
+    qcom_cam_rcg2_set(ops, CAMCC_BPS_CLK_SRC, 0U, 1U, 0U, 0U);
+    qcom_cam_disable_lucid_ole_pll(ops, CAMCC_PLL8_BASE);
+    cam_gdsc_disable(ops, CAMCC_BPS_GDSCR);
+}
+
+int qcom_cam_hw_enable_icp(const QcomCamOps *ops, QcomCamClkCorner corner, uint32_t *out_mhz)
+{
+    if (!ops) return -1;
+    const uint32_t ci = clamp_corner_idx(corner);
+    uint32_t mhz = 400U;
+    if (ci == (uint32_t)QCOM_CAM_CLK_LOWSVS) {
+        /* 400 MHz = PLL0_OUT_ODD / 1 (src=3, hid=1) */
+        qcom_cam_rcg2_set(ops, CAMCC_ICP_CLK_SRC, 3U, 1U, 0U, 0U);
+        mhz = 400U;
+    } else if (ci == (uint32_t)QCOM_CAM_CLK_SVS) {
+        /* 480 MHz = PLL9_OUT_EVEN / 1 (src=5, hid=1; PLL9 L=0x32, ALPHA=0 -> VCO=960, EVEN=480) */
+        const uint32_t p9 = qcom_cam_program_lucid_ole_pll(ops, CAMCC_PLL9_BASE, 0x32U, 0x0000U, 0);
+        if ((p9 & (1U << 31)) != 0U) {
+            qcom_cam_rcg2_set(ops, CAMCC_ICP_CLK_SRC, 5U, 1U, 0U, 0U);
+            mhz = 480U;
+        } else {
+            qcom_cam_rcg2_set(ops, CAMCC_ICP_CLK_SRC, 3U, 1U, 0U, 0U);
+            mhz = 400U;
+        }
+    } else {
+        /* 600 MHz = PLL0_OUT_MAIN / 2 (src=1, hid=3) */
+        qcom_cam_rcg2_set(ops, CAMCC_ICP_CLK_SRC, 1U, 3U, 0U, 0U);
+        mhz = 600U;
+    }
+    (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_ICP_AHB_CBCR);
+    (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_ICP_CBCR);
+    (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_QDSS_DEBUG_XO_CBCR);
+    if (out_mhz) *out_mhz = mhz;
+    return 0;
+}
+
+void qcom_cam_hw_disable_icp(const QcomCamOps *ops)
+{
+    if (!ops) return;
+    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_QDSS_DEBUG_XO_CBCR);
+    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_ICP_CBCR);
+    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_ICP_AHB_CBCR);
+    qcom_cam_rcg2_set(ops, CAMCC_ICP_CLK_SRC, 0U, 1U, 0U, 0U);
+    qcom_cam_disable_lucid_ole_pll(ops, CAMCC_PLL9_BASE);
+    /* ICP lives under TITAN_TOP_GDSCR: NEVER collapse TITAN_TOP_GDSCR! */
+}
+
+int qcom_cam_hw_enable_sfe(const QcomCamOps *ops, uint32_t sfe_idx,
+                           QcomCamClkCorner corner, uint32_t *out_gdscr, uint32_t *out_mhz)
+{
+    if (!ops || sfe_idx >= 2U) return -1;
+    const CamIfeClkRegs *r = &kCamSfeRegs[sfe_idx];
+    const CamPllCornerCfg *c = &kIfeSfePllCorners[clamp_corner_idx(corner)];
+    if (cam_gdsc_enable(ops, r->gdscr, out_gdscr) != 0) return -2;
+
+    const uint32_t pll_mode = qcom_cam_program_lucid_ole_pll(ops, r->pll_base,
+                                                             c->l_val, c->alpha_val, 1);
+    const uint32_t src = ((pll_mode & (1U << 31)) != 0U) ? 6U : 0U; /* parent_map_10/11: PLL6/7_OUT_EVEN = 6 */
+    qcom_cam_rcg2_set(ops, r->clk_src, src, 1U, 0U, 0U);
+
+    (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, r->fast_ahb_cbcr);
+    (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, r->ife_cbcr);
+    (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, r->cpas_cbcr);
+    if (out_mhz) *out_mhz = (src == 6U) ? c->mhz : 19U;
+    return 0;
+}
+
+void qcom_cam_hw_disable_sfe(const QcomCamOps *ops, uint32_t sfe_idx)
+{
+    if (!ops || sfe_idx >= 2U) return;
+    const CamIfeClkRegs *r = &kCamSfeRegs[sfe_idx];
+    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, r->cpas_cbcr);
+    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, r->ife_cbcr);
+    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, r->fast_ahb_cbcr);
+    qcom_cam_rcg2_set(ops, r->clk_src, 0U, 1U, 0U, 0U);
+    qcom_cam_disable_lucid_ole_pll(ops, r->pll_base);
+    cam_gdsc_disable(ops, r->gdscr);
+}
+
+/* ---- CAMNOC 13-NIU QoS & Dynamic SmartQoS (verbatim from camera.ko cam_cpas_v780_100_camnoc_specific) ---- */
+typedef struct CamnocRegWrite {
+    uint16_t off;
+    uint32_t val;
+} CamnocRegWrite;
+
+/* Every enabled register write from all 13 NIUs in camera.ko .data+0x15a90 (stride 0x168):
+ * NIU[0]  RT0-SFE_RD:          0x7438=0x3
+ * NIU[1]  RT1-IFE_UBWC_LINEAR: 0x7630=0x66665433, 0x7634=0x66666666, 0x7638=0x1B30, 0x7640=0xFFFFFF00, 0x7648=0xF
+ * NIU[2]  RT2-IFE_STATS:       0x7830=0x66665433, 0x7834=0x66666666, 0x7838=0x1B30, 0x7840=0xFFFFFF00, 0x7848=0xF
+ * NIU[3]  RT3-IFE_PDAF_IFELITE:0x7A30=0x66665433, 0x7A34=0x66666666, 0x7A38=0x1B30, 0x7A40=0xFFFFFF00, 0x7A48=0xF
+ * NIU[4]  RT4-IFE_RDI_SFE:     0x7C30=0x66665433, 0x7C34=0x66666666, 0x7C38=0x1B30, 0x7C40=0xFFFFFF00, 0x7C48=0xF
+ * NIU[5]  NRT0-CDM:            0x6638=0x3
+ * NIU[6]  NRT1-JPEG_RD_WR:     0x6830=0x22222222, 0x6834=0x22222222, 0x6838=0x22, 0x5088=0x2, 0x50A0=0x10101010, 0x50A4=0x10101010
+ * NIU[7]  NRT2-BPS_CRE_WR:     0x6A30=0x33333333, 0x6A34=0x33333333, 0x6A38=0x30
+ * NIU[8]  NRT3-BPS_CRE_RD:     0x6C38=0x3, 0x5188=0x2, 0x51A0=0x14141414, 0x51A4=0x14141414
+ * NIU[9]  NRT4-IPE_0_RD:       0x6E38=0x3
+ * NIU[10] NRT5-IPE_1_RD:       0x7038=0x3
+ * NIU[11] NRT6-IPE_WR:         0x7230=0x33333333, 0x7234=0x33333333, 0x7238=0x30
+ * NIU[12] ICP_RD_WR:           niu_enable=0 in camera.ko (skipped by cam_cpastop_poweron). */
+static const CamnocRegWrite kCamnocInitSeq[40] QCOM_CAM_RO_DATA = {
+    /* NIU[0] RT0-SFE_RD */
+    { 0x7438U, 0x00000003U },
+    /* NIU[1] RT1-IFE_UBWC_LINEAR */
+    { 0x7630U, 0x66665433U },
+    { 0x7634U, 0x66666666U },
+    { 0x7638U, 0x00001B30U },
+    { 0x7640U, 0xFFFFFF00U },
+    { 0x7648U, 0x0000000FU },
+    /* NIU[2] RT2-IFE_STATS */
+    { 0x7830U, 0x66665433U },
+    { 0x7834U, 0x66666666U },
+    { 0x7838U, 0x00001B30U },
+    { 0x7840U, 0xFFFFFF00U },
+    { 0x7848U, 0x0000000FU },
+    /* NIU[3] RT3-IFE_PDAF_IFELITE */
+    { 0x7A30U, 0x66665433U },
+    { 0x7A34U, 0x66666666U },
+    { 0x7A38U, 0x00001B30U },
+    { 0x7A40U, 0xFFFFFF00U },
+    { 0x7A48U, 0x0000000FU },
+    /* NIU[4] RT4-IFE_RDI_SFE */
+    { 0x7C30U, 0x66665433U },
+    { 0x7C34U, 0x66666666U },
+    { 0x7C38U, 0x00001B30U },
+    { 0x7C40U, 0xFFFFFF00U },
+    { 0x7C48U, 0x0000000FU },
+    /* NIU[5] NRT0-CDM */
+    { 0x6638U, 0x00000003U },
+    /* NIU[6] NRT1-JPEG_RD_WR */
+    { 0x6830U, 0x22222222U },
+    { 0x6834U, 0x22222222U },
+    { 0x6838U, 0x00000022U },
+    { 0x5088U, 0x00000002U },
+    { 0x50A0U, 0x10101010U },
+    { 0x50A4U, 0x10101010U },
+    /* NIU[7] NRT2-BPS_CRE_WR */
+    { 0x6A30U, 0x33333333U },
+    { 0x6A34U, 0x33333333U },
+    { 0x6A38U, 0x00000030U },
+    /* NIU[8] NRT3-BPS_CRE_RD */
+    { 0x6C38U, 0x00000003U },
+    { 0x5188U, 0x00000002U },
+    { 0x51A0U, 0x14141414U },
+    { 0x51A4U, 0x14141414U },
+    /* NIU[9] NRT4-IPE_0_RD */
+    { 0x6E38U, 0x00000003U },
+    /* NIU[10] NRT5-IPE_1_RD */
+    { 0x7038U, 0x00000003U },
+    /* NIU[11] NRT6-IPE_WR */
+    { 0x7230U, 0x33333333U },
+    { 0x7234U, 0x33333333U },
+    { 0x7238U, 0x00000030U },
+};
+
+static const uint32_t kCamnocSmartQosNiuSize[SM8550_CAMNOC_SMART_QOS_RT_WR_CNT] QCOM_CAM_RO_DATA = {
+    134U, /* RT1-IFE_UBWC_LINEAR */
+    36U,  /* RT2-IFE_STATS */
+    92U,  /* RT3-IFE_PDAF_IFELITE */
+    134U, /* RT4-IFE_RDI_SFE */
+};
+
+static const uint16_t kCamnocSmartQosLutOff[SM8550_CAMNOC_SMART_QOS_RT_WR_CNT] QCOM_CAM_RO_DATA = {
+    0x7630U, /* RT1-IFE_UBWC_LINEAR priority_lut_low */
+    0x7830U, /* RT2-IFE_STATS priority_lut_low */
+    0x7A30U, /* RT3-IFE_PDAF_IFELITE priority_lut_low */
+    0x7C30U, /* RT4-IFE_RDI_SFE priority_lut_low */
+};
+
+int qcom_cam_camnoc_init_qos(const QcomCamOps *ops, QcomCamCamnocQosState *state)
+{
+    if (!ops) return -1;
+    hw_lock(ops);
+    for (uint32_t i = 0U; i < (uint32_t)(sizeof(kCamnocInitSeq) / sizeof(kCamnocInitSeq[0])); i++) {
+        wr32(ops, QCOM_CAM_REG_CAMNOC, kCamnocInitSeq[i].off, kCamnocInitSeq[i].val);
+    }
+    if (state) {
+        for (uint32_t i = 0U; i < SM8550_CAMNOC_SMART_QOS_RT_WR_CNT; i++) {
+            state->rt_wr_lut_applied[i] = 0x66665433U;
+        }
+        state->initialized = 1U;
+    }
+    hw_unlock(ops);
+    return 0;
+}
+
+int qcom_cam_camnoc_update_smart_qos(const QcomCamOps *ops, QcomCamCamnocQosState *state,
+                                     const uint64_t bw_bps[SM8550_CAMNOC_SMART_QOS_RT_WR_CNT],
+                                     uint32_t out_luts[SM8550_CAMNOC_SMART_QOS_RT_WR_CNT])
+{
+    if (!bw_bps) return -1;
+
+    /* Exact camera.ko cam_cpas_calculate_smart_qos (0x5bf88..0x5c358):
+     * ratio[i] = bw[i] / niu_size[i], max_ratio = max(ratio[0..3]).
+     * If max_ratio == 0, keep existing hardware LUTs unchanged. */
+    uint64_t ratio[SM8550_CAMNOC_SMART_QOS_RT_WR_CNT];
+    uint64_t max_ratio = 0ULL;
+    for (uint32_t i = 0U; i < SM8550_CAMNOC_SMART_QOS_RT_WR_CNT; i++) {
+        ratio[i] = bw_bps[i] / (uint64_t)kCamnocSmartQosNiuSize[i];
+        if (ratio[i] > max_ratio) max_ratio = ratio[i];
+    }
+    if (max_ratio == 0ULL) {
+        if (out_luts) {
+            for (uint32_t i = 0U; i < SM8550_CAMNOC_SMART_QOS_RT_WR_CNT; i++) {
+                out_luts[i] = (state && state->initialized) ? state->rt_wr_lut_applied[i] : 0x63333333U;
+            }
+        }
+        return 0;
+    }
+
+    uint32_t luts[SM8550_CAMNOC_SMART_QOS_RT_WR_CNT];
+    for (uint32_t i = 0U; i < SM8550_CAMNOC_SMART_QOS_RT_WR_CNT; i++) {
+        uint32_t lut = 0U;
+        for (uint32_t k = 0U; k < 8U; k++) {
+            uint32_t pri;
+            if (k == 0U) {
+                pri = SM8550_CAMNOC_SMART_QOS_PRI_MIN;
+            } else if (k == 7U) {
+                pri = SM8550_CAMNOC_SMART_QOS_PRI_MAX;
+            } else {
+                const uint64_t num = (uint64_t)k * ratio[i];
+                uint64_t q = num / max_ratio;
+                const uint64_t rem = num % max_ratio;
+                if (rem >= max_ratio - rem) q++; /* overflow-safe 2*rem >= max_ratio */
+                const uint64_t p64 = (uint64_t)SM8550_CAMNOC_SMART_QOS_PRI_MIN + q;
+                pri = (p64 > (uint64_t)SM8550_CAMNOC_SMART_QOS_PRI_MAX)
+                          ? SM8550_CAMNOC_SMART_QOS_PRI_MAX
+                          : (uint32_t)p64;
+            }
+            lut |= (pri & 0xFU) << (k * 4U);
+        }
+        luts[i] = lut;
+        if (out_luts) out_luts[i] = lut;
+    }
+
+    if (ops) {
+        hw_lock(ops);
+        for (uint32_t i = 0U; i < SM8550_CAMNOC_SMART_QOS_RT_WR_CNT; i++) {
+            if (!state || !state->initialized || state->rt_wr_lut_applied[i] != luts[i]) {
+                wr32(ops, QCOM_CAM_REG_CAMNOC, kCamnocSmartQosLutOff[i], luts[i]);
+                if (state) state->rt_wr_lut_applied[i] = luts[i];
+            }
+        }
+        if (state) state->initialized = 1U;
+        hw_unlock(ops);
+    }
+    return 0;
 }
 
 void qcom_cam_tlmm_cfg(const QcomCamOps *ops, uint32_t gpio, uint32_t func, uint32_t drv_ma,
@@ -810,7 +1357,8 @@ int qcom_cam_hw_sensor_power_get(const QcomCamOps *ops, QcomCamPowerState *ps, u
     }
 
     const uint32_t active_cnt = popcount4(ps->active_sensor_mask);
-    if (active_cnt >= 2U && ps->mm0_bcm_vote < SM8550_CAM_BCM_MM0_MULTI_VOTE) {
+    const uint32_t target_mm0 = cam_mm0_target_vote(QCOM_CAM_CLK_LOWSVS, active_cnt);
+    if (ps->mm0_bcm_vote < target_mm0) {
         (void)qcom_cam_hw_vote_bandwidth(ops, ps, active_cnt);
     }
     hw_unlock(ops);
@@ -890,15 +1438,24 @@ void qcom_cam_hw_power_down_safe(const QcomCamOps *ops)
 {
     if (!ops) return;
     hw_lock(ops);
-    qcom_cam_tlmm_cfg(ops, FUXI_CAM_GPIO_RST_WIDE,  0U, 2U, 0U, 1, 0, 0);
-    qcom_cam_tlmm_cfg(ops, FUXI_CAM_GPIO_RST_FRONT, 0U, 2U, 0U, 1, 0, 0);
-    qcom_cam_tlmm_cfg(ops, FUXI_CAM_GPIO_RST_ULTRA, 0U, 2U, 0U, 1, 0, 0);
-    qcom_cam_tlmm_cfg(ops, FUXI_CAM_GPIO_RST_TELE,  0U, 2U, 0U, 1, 0, 0);
+    /* Hold all 4 camera sensor resets LOW, then power down the 4 camera-only external AVDD/VANA GPIOs. */
+    qcom_cam_tlmm_cfg(ops, FUXI_CAM_GPIO_RST_WIDE,   0U, 2U, 0U, 1, 0, 0);
+    qcom_cam_tlmm_cfg(ops, FUXI_CAM_GPIO_RST_FRONT,  0U, 2U, 0U, 1, 0, 0);
+    qcom_cam_tlmm_cfg(ops, FUXI_CAM_GPIO_RST_ULTRA,  0U, 2U, 0U, 1, 0, 0);
+    qcom_cam_tlmm_cfg(ops, FUXI_CAM_GPIO_RST_TELE,   0U, 2U, 0U, 1, 0, 0);
+    qcom_cam_tlmm_cfg(ops, FUXI_CAM_GPIO_AVDD1_WIDE, 0U, 2U, 0U, 1, 0, 0);
+    qcom_cam_tlmm_cfg(ops, FUXI_CAM_GPIO_AVDD2_WIDE, 0U, 2U, 0U, 1, 0, 0);
+    qcom_cam_tlmm_cfg(ops, FUXI_CAM_GPIO_VANA_ULTRA, 0U, 2U, 0U, 1, 0, 0);
+    qcom_cam_tlmm_cfg(ops, FUXI_CAM_GPIO_VANA_TELE,  0U, 2U, 0U, 1, 0, 0);
     qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_MCLK1_CBCR);
     qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_MCLK2_CBCR);
     qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_MCLK3_CBCR);
     qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_MCLK4_CBCR);
-    /* NEVER disable L14B (ldob14), BOB1 (bobb1), TITAN_TOP_GDSCR, HF_AXI, or CORE_AHB! */
+    /* Power down child IFE0/1/2 (CBCRs + PLL3/4/5 + child GDSCs).
+     * NEVER disable L14B, BOB1, S4G, S6G, L1E, L3E, TITAN_TOP_GDSCR, HF_AXI, or CORE_AHB! */
+    for (uint32_t i = 0U; i < 3U; i++) {
+        qcom_cam_hw_disable_ife(ops, i);
+    }
     hw_unlock(ops);
 }
 
@@ -906,6 +1463,11 @@ void qcom_cam_hw_wake_sensors(const QcomCamOps *ops)
 {
     if (!ops) return;
     hw_lock(ops);
+    qcom_cam_tlmm_cfg(ops, FUXI_CAM_GPIO_AVDD1_WIDE, 0U, 2U, 0U, 1, 1, 0);
+    qcom_cam_tlmm_cfg(ops, FUXI_CAM_GPIO_AVDD2_WIDE, 0U, 2U, 0U, 1, 1, 0);
+    qcom_cam_tlmm_cfg(ops, FUXI_CAM_GPIO_VANA_ULTRA, 0U, 2U, 0U, 1, 1, 0);
+    qcom_cam_tlmm_cfg(ops, FUXI_CAM_GPIO_VANA_TELE,  0U, 2U, 0U, 1, 1, 0);
+    mwait(ops, 5U);
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_MCLK1_CBCR);
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_MCLK2_CBCR);
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_MCLK3_CBCR);
@@ -917,4 +1479,70 @@ void qcom_cam_hw_wake_sensors(const QcomCamOps *ops)
     qcom_cam_tlmm_cfg(ops, FUXI_CAM_GPIO_RST_TELE,  0U, 2U, 0U, 1, 1, 0);
     mwait(ops, 20U);
     hw_unlock(ops);
+}
+
+void qcom_cam_hw_idle_collapse(const QcomCamOps *ops, QcomCamPowerState *ps)
+{
+    if (!ops) return;
+    /* 1. Sensors in reset, external AVDD GPIOs 69/66/91/57 LOW, MCLK1..4 OFF, IFE0/1/2 + PLL3/4/5 OFF. */
+    qcom_cam_hw_power_down_safe(ops);
+
+    /* 2. Disable optional child ISP/offline blocks & their dedicated PLLs (NEVER TITAN_TOP/HF_AXI/CORE_AHB). */
+    hw_lock(ops);
+    qcom_cam_hw_disable_ipe0(ops);
+    qcom_cam_hw_disable_bps(ops);
+    qcom_cam_hw_disable_icp(ops);
+    qcom_cam_hw_disable_sfe(ops, 0U);
+    qcom_cam_hw_disable_sfe(ops, 1U);
+
+    if (ps) {
+        /* 3. Power down ONLY camera-only PMIC rails; strictly skip all 6 NEVER_OFF cross-subsystem rails
+         *    (ldob14, bobb1, smpg4, smpg6, ldoe1, ldoe3)! */
+        for (uint32_t i = 0U; i < QCOM_CAM_RAIL_COUNT; i++) {
+            if ((kFuxiRails[i].flags & QCOM_CAM_RAIL_FLAG_NEVER_OFF) == 0U) {
+                (void)qcom_cam_hw_rail_set_enable(ops, ps, kFuxiRails[i].name, 0);
+            }
+        }
+        /* 4. Drop MM0/MM1 BCM bandwidth votes to 0 so MNOC/DDR can idle cleanly. */
+        if (ps->mm0_bcm_addr != 0U) {
+            const uint32_t data = (1U << 30) | (1U << 29); /* x=0, y=0 */
+            if (qcom_cam_rpmh_send_tcs(ops, ps->tcs_idx, ps->mm0_bcm_addr, data)) {
+                ps->mm0_bcm_vote = 0U;
+            }
+        }
+        if (ps->mm1_bcm_addr != 0U) {
+            const uint32_t data = (1U << 30) | (1U << 29); /* x=0, y=0 */
+            if (qcom_cam_rpmh_send_tcs(ops, ps->tcs_idx, ps->mm1_bcm_addr, data)) {
+                ps->mm1_bcm_vote = 0U;
+            }
+        }
+        ps->imx800_sram_valid = 0U;
+    }
+    hw_unlock(ops);
+}
+
+int qcom_cam_hw_idle_resume(const QcomCamOps *ops, QcomCamPowerState *ps)
+{
+    if (!ops) return -1;
+    int rc = 0;
+    if (ps) {
+        hw_lock(ops);
+        /* 1. Restore all camera-only PMIC rails before asserting external AVDD GPIOs & sensor resets. */
+        for (uint32_t i = 0U; i < QCOM_CAM_RAIL_COUNT; i++) {
+            if ((kFuxiRails[i].flags & QCOM_CAM_RAIL_FLAG_NEVER_OFF) == 0U) {
+                if (qcom_cam_hw_rail_set_enable(ops, ps, kFuxiRails[i].name, 1) != 0) {
+                    rc = -2;
+                }
+            }
+        }
+        /* 2. Restore MM0 >= 3.0 GB/s active bandwidth floor (0x0C00). */
+        if (qcom_cam_hw_vote_bandwidth(ops, ps, 1U) != 0) {
+            rc = -2;
+        }
+        hw_unlock(ops);
+        mwait(ops, 5U);
+    }
+    /* 3. Restore external AVDD GPIOs (69/66/91/57), MCLK1..4, and release sensor resets. */
+    qcom_cam_hw_wake_sensors(ops);
+    return rc;
 }

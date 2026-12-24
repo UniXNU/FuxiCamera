@@ -36,7 +36,42 @@ extern "C" {
 
 #define SM8550_CAM_PA_CCI0           0x0AC15000ULL
 #define SM8550_CAM_PA_CCI1           0x0AC16000ULL
+#define SM8550_CAM_PA_CCI2           0x0AC17000ULL
 #define SM8550_CAM_SZ_CCI            0x00001000U
+
+#define SM8550_CAM_PA_CPAS_TOP       0x0AC13000ULL
+#define SM8550_CAM_SZ_CPAS_TOP       0x00001000U
+#define SM8550_CAM_PA_CAMNOC         0x0AC19000ULL
+#define SM8550_CAM_SZ_CAMNOC         0x0000A080U
+#define SM8550_CAM_PA_CAM_RPMH       0x0BBF0000ULL
+#define SM8550_CAM_SZ_CAM_RPMH       0x00001F00U
+
+#define SM8550_CAM_PA_RT_CDM0        0x0AC25000ULL
+#define SM8550_CAM_PA_RT_CDM1        0x0AC26000ULL
+#define SM8550_CAM_PA_RT_CDM2        0x0AC27000ULL
+#define SM8550_CAM_PA_RT_CDM3        0x0AC28000ULL
+#define SM8550_CAM_PA_RT_CDM4        0x0AC29000ULL
+#define SM8550_CAM_SZ_RT_CDM         0x00000400U
+
+#define SM8550_CAM_PA_JPEG_ENC0      0x0AC2A000ULL
+#define SM8550_CAM_PA_JPEG_DMA0      0x0AC2B000ULL
+#define SM8550_CAM_SZ_JPEG           0x00001000U
+
+#define SM8550_CAM_PA_BPS            0x0AC2C000ULL
+#define SM8550_CAM_SZ_BPS            0x0000B000U
+#define SM8550_CAM_PA_IPE0           0x0AC42000ULL
+#define SM8550_CAM_SZ_IPE0           0x00018000U
+
+#define SM8550_CAM_PA_SFE0           0x0AC9E000ULL
+#define SM8550_CAM_PA_SFE1           0x0ACA6000ULL
+#define SM8550_CAM_SZ_SFE            0x00008000U
+
+#define SM8550_CAM_PA_ICP_CSR        0x0AC01000ULL
+#define SM8550_CAM_SZ_ICP_CSR        0x00000400U
+#define SM8550_CAM_PA_ICP_CIRQ       0x0AC01800ULL
+#define SM8550_CAM_SZ_ICP_CIRQ       0x00000400U
+#define SM8550_CAM_PA_ICP_WD0        0x0AC04000ULL
+#define SM8550_CAM_SZ_ICP_WD0        0x00001000U
 
 #define SM8550_CAM_PA_CSID_WRAPPER   0x0ACB6000ULL
 #define SM8550_CAM_SZ_CSID_WRAPPER   0x00001000U
@@ -65,6 +100,18 @@ extern "C" {
 /* ---- GIC SPI numbers (SM8550) ---- */
 #define SM8550_CAM_SPI_CCI0          426U
 #define SM8550_CAM_SPI_CCI1          427U
+#define SM8550_CAM_SPI_CCI2          428U
+#define SM8550_CAM_SPI_CPAS          459U
+#define SM8550_CAM_SPI_ICP           463U
+#define SM8550_CAM_SPI_RT_CDM0       456U
+#define SM8550_CAM_SPI_RT_CDM1       663U
+#define SM8550_CAM_SPI_RT_CDM2       701U
+#define SM8550_CAM_SPI_RT_CDM3       348U
+#define SM8550_CAM_SPI_RT_CDM4       349U
+#define SM8550_CAM_SPI_JPEG_ENC0     372U
+#define SM8550_CAM_SPI_JPEG_DMA0     475U
+#define SM8550_CAM_SPI_SFE0          436U
+#define SM8550_CAM_SPI_SFE1          433U
 #define SM8550_CAM_SPI_CSID0         601U
 #define SM8550_CAM_SPI_VFE0          602U
 #define SM8550_CAM_SPI_CSID1         603U
@@ -80,11 +127,30 @@ extern "C" {
 #define SM8550_CAM_SPI_CSIPHY2       479U
 #define SM8550_CAM_SPI_CSIPHY4       122U
 
-/* ---- RPMh BCM bandwidth votes (SM8550 CAMNOC multi-camera) ---- */
-#define SM8550_CAM_BCM_MM0_SINGLE_VOTE 0x0200U /* 512 MB/s single-stream baseline */
-#define SM8550_CAM_BCM_MM0_MULTI_VOTE  0x0800U /* 2,048 MB/s 3-4 cam SAT + dual PDAF */
+/* ---- RPMh BCM bandwidth votes (SM8550 CAMNOC; kalama-camera.dtsi:1380 min >= 3.0 GB/s) ---- */
+#define SM8550_CAM_BCM_MM0_MIN_FLOOR   0x0C00U /* 3,072 MB/s (>= 3.0 GB/s camnoc-axi-min-ib-bw floor) */
+#define SM8550_CAM_BCM_MM0_SINGLE_VOTE 0x0C00U /* 3,072 MB/s single-stream active floor */
+#define SM8550_CAM_BCM_MM0_MULTI_VOTE  0x0C00U /* 3,072 MB/s baseline active floor */
+#define SM8550_CAM_BCM_MM0_4K60_VOTE   0x1200U /* 4,608 MB/s 4K@60 / 1080p@240 HFR */
+#define SM8550_CAM_BCM_MM0_SAT_VOTE    0x1400U /* 5,120 MB/s 2-3 cam SAT + dual PDAF */
+#define SM8550_CAM_BCM_MM0_MAX_VOTE    0x1800U /* 6,144 MB/s 8K / 4-cam / 50MP ZSL burst */
 #define SM8550_CAM_BCM_MM1_SINGLE_VOTE 0x0001U
 #define SM8550_CAM_BCM_MM1_MULTI_VOTE  0x0002U
+
+/* ---- CAMNOC bus width & SmartQoS constants (kalama-camera.dtsi + camera.ko) ---- */
+#define SM8550_CAMNOC_BUS_WIDTH_BYTES      32ULL
+#define SM8550_CAMNOC_BW_MARGIN_PERC       20ULL
+#define SM8550_CAMNOC_AXI_MIN_IB_BW_BPS    3000000000ULL
+#define SM8550_CAMNOC_NIU_COUNT            13U
+#define SM8550_CAMNOC_SMART_QOS_RT_WR_CNT  4U
+#define SM8550_CAMNOC_SMART_QOS_PRI_MIN    3U
+#define SM8550_CAMNOC_SMART_QOS_PRI_MAX    6U
+
+/* ---- CPAS TOP power-control offsets (0x0AC13000 + off, icp_hfi_spec.md) ---- */
+#define SM8550_CPAS_TOP_IPE0_PWR_STATUS    0x003CU
+#define SM8550_CPAS_TOP_IPE0_PWR_CTRL      0x0040U
+#define SM8550_CPAS_TOP_BPS_PWR_STATUS     0x0044U
+#define SM8550_CPAS_TOP_BPS_PWR_CTRL       0x0048U
 
 /* ---- APPS SMMU stream ID & mask ---- */
 #define SM8550_CAM_SMMU_SID          0x0800U
@@ -99,24 +165,48 @@ extern "C" {
 #define SM8550_GCC_CAM_SF_AXI_CBCR   0x2601CU
 #define SM8550_GCC_CAM_XO_CBCR       0x26028U
 
-/* ---- CAM_CC register offsets ---- */
+/* ---- CAM_CC register offsets (verified verbatim from Linux camcc-sm8550.c) ---- */
 #define CAMCC_PLL0_BASE              0x00000U  /* Lucid OLE (1200 / 600 / 400 MHz) */
-#define CAMCC_PLL3_BASE              0x03000U  /* Lucid OLE (IFE0, 466 MHz OUT_EVEN) */
-#define CAMCC_PLL4_BASE              0x04000U  /* Lucid OLE (IFE1, 466 MHz OUT_EVEN) */
-#define CAMCC_PLL5_BASE              0x05000U  /* Lucid OLE (IFE2 spare, 466 MHz OUT_EVEN) */
+#define CAMCC_PLL1_BASE              0x01000U  /* Lucid OLE (IPE0 NPS/PPS: 455/575/675/825 MHz OUT_EVEN) */
+#define CAMCC_PLL3_BASE              0x03000U  /* Lucid OLE (IFE0: 466/594/675/785 MHz OUT_EVEN) */
+#define CAMCC_PLL4_BASE              0x04000U  /* Lucid OLE (IFE1: 466/594/675/785 MHz OUT_EVEN) */
+#define CAMCC_PLL5_BASE              0x05000U  /* Lucid OLE (IFE2: 466/594/675/785 MHz OUT_EVEN) */
+#define CAMCC_PLL6_BASE              0x06000U  /* Lucid OLE (SFE0: 466/594/675/785 MHz OUT_EVEN) */
+#define CAMCC_PLL7_BASE              0x07000U  /* Lucid OLE (SFE1: 466/594/675/785 MHz OUT_EVEN) */
+#define CAMCC_PLL8_BASE              0x08000U  /* Lucid OLE (BPS:  200/400/480/785 MHz OUT_EVEN) */
+#define CAMCC_PLL9_BASE              0x09000U  /* Lucid OLE (ICP/JPEG/CRE: 480 MHz OUT_EVEN) */
+#define CAMCC_BPS_BCR                0x10000U
+#define CAMCC_BPS_GDSCR              0x10004U
 #define CAMCC_FAST_AHB_RCGR          0x10018U
+#define CAMCC_BPS_FAST_AHB_CBCR      0x10144U
 #define CAMCC_SLOW_AHB_RCGR          0x10148U
+#define CAMCC_BPS_AHB_CBCR           0x10274U
+#define CAMCC_BPS_CLK_SRC            0x10278U
+#define CAMCC_BPS_CBCR               0x103A4U
+#define CAMCC_CPAS_BPS_CBCR          0x103B0U
+#define CAMCC_IPE_0_BCR              0x103B4U
+#define CAMCC_IPE_0_GDSCR            0x103B8U
+#define CAMCC_IPE_NPS_CLK_SRC        0x103CCU
+#define CAMCC_IPE_NPS_CBCR           0x104F8U
+#define CAMCC_CPAS_IPE_NPS_CBCR      0x10504U
+#define CAMCC_IPE_PPS_CBCR           0x10508U
+#define CAMCC_IPE_NPS_AHB_CBCR       0x1051CU
+#define CAMCC_IPE_NPS_FAST_AHB_CBCR  0x10520U
+#define CAMCC_IPE_PPS_FAST_AHB_CBCR  0x10524U
+#define CAMCC_IFE_0_BCR              0x11000U
 #define CAMCC_IFE_0_GDSCR            0x11004U
 #define CAMCC_IFE_0_CLK_SRC          0x11018U
 #define CAMCC_IFE_0_CBCR             0x11144U
 #define CAMCC_CPAS_IFE_0_CBCR        0x11150U
 #define CAMCC_IFE_0_FAST_AHB_CBCR    0x1128CU
 #define CAMCC_CPHY_RX_RCGR           0x11290U
+#define CAMCC_IFE_1_BCR              0x12000U
 #define CAMCC_IFE_1_GDSCR            0x12004U
 #define CAMCC_IFE_1_CLK_SRC          0x12018U
 #define CAMCC_IFE_1_CBCR             0x12144U
 #define CAMCC_CPAS_IFE_1_CBCR        0x12150U
 #define CAMCC_IFE_1_FAST_AHB_CBCR    0x1228CU
+#define CAMCC_IFE_2_BCR              0x12290U
 #define CAMCC_IFE_2_GDSCR            0x12294U
 #define CAMCC_IFE_2_CLK_SRC          0x122A8U
 #define CAMCC_IFE_2_CBCR             0x123D4U
@@ -129,10 +219,31 @@ extern "C" {
 #define CAMCC_IFE_LITE_CSID_CBCR     0x13268U
 #define CAMCC_IFE_LITE_CPHY_RX_CBCR  0x13274U
 #define CAMCC_IFE_LITE_AHB_CBCR      0x13278U
+#define CAMCC_SFE_0_BCR              0x1327CU
+#define CAMCC_SFE_0_GDSCR            0x13280U
+#define CAMCC_SFE_0_CLK_SRC          0x13294U
+#define CAMCC_SFE_0_CBCR             0x133C0U
+#define CAMCC_CPAS_SFE_0_CBCR        0x133CCU
+#define CAMCC_SFE_0_FAST_AHB_CBCR    0x133D8U
+#define CAMCC_SFE_1_BCR              0x133DCU
+#define CAMCC_SFE_1_GDSCR            0x133E0U
+#define CAMCC_SFE_1_CLK_SRC          0x133F4U
+#define CAMCC_SFE_1_CBCR             0x13520U
+#define CAMCC_CPAS_SFE_1_CBCR        0x1352CU
+#define CAMCC_SFE_1_FAST_AHB_CBCR    0x13538U
+#define CAMCC_JPEG_CLK_SRC           0x13674U
+#define CAMCC_JPEG_CBCR              0x137A0U
+#define CAMCC_JPEG_1_CBCR            0x137ACU
+#define CAMCC_ICP_BCR                0x137C0U
+#define CAMCC_ICP_CLK_SRC            0x137C4U
+#define CAMCC_ICP_CBCR               0x138F0U
+#define CAMCC_ICP_AHB_CBCR           0x138FCU
 #define CAMCC_CCI0_RCGR              0x13900U
 #define CAMCC_CCI0_CBCR              0x13A2CU
 #define CAMCC_CCI1_RCGR              0x13A30U
 #define CAMCC_CCI1_CBCR              0x13B5CU
+#define CAMCC_CCI2_RCGR              0x13B60U
+#define CAMCC_CCI2_CBCR              0x13C8CU
 #define CAMCC_CPAS_AHB_CBCR          0x13C90U
 #define CAMCC_CPAS_FAST_AHB_CBCR     0x13C9CU
 #define CAMCC_CSID_RCGR              0x13CA8U
@@ -141,11 +252,15 @@ extern "C" {
 #define CAMCC_CAMNOC_AXI_CBCR        0x13F0CU
 #define CAMCC_CAMNOC_DCD_XO_CBCR     0x13F18U
 #define CAMCC_CAMNOC_XO_CBCR         0x13F1CU
+#define CAMCC_QDSS_DEBUG_XO_CBCR     0x14054U
 #define CAMCC_TITAN_TOP_GDSCR        0x14058U
 #define CAMCC_CORE_AHB_CBCR          0x1406CU
 #define CAMCC_XO_RCGR                0x14070U
 #define CAMCC_GDSC_CLK_CBCR          0x1419CU
 #define CAMCC_SLEEP_CLK_CBCR         0x142CCU
+#define CAMCC_DRV_BCR                0x142D0U
+#define CAMCC_DRV_XO_CBCR            0x142D4U
+#define CAMCC_DRV_AHB_CBCR           0x142D8U
 #define CAMCC_MCLK1_RCGR             0x15130U
 #define CAMCC_MCLK1_CBCR             0x1525CU
 #define CAMCC_MCLK2_RCGR             0x15260U
@@ -242,14 +357,50 @@ enum QcomCamRegion {
     QCOM_CAM_REG_CSID1        = 17,
     QCOM_CAM_REG_VFE0         = 18,
     QCOM_CAM_REG_VFE1         = 19,
-    QCOM_CAM_REG_COUNT        = 20
+    QCOM_CAM_REG_CSID2        = 20,
+    QCOM_CAM_REG_VFE2         = 21,
+    QCOM_CAM_REG_SFE0         = 22,
+    QCOM_CAM_REG_SFE1         = 23,
+    QCOM_CAM_REG_CPAS_TOP     = 24,
+    QCOM_CAM_REG_CAMNOC       = 25,
+    QCOM_CAM_REG_RT_CDM0      = 26,
+    QCOM_CAM_REG_RT_CDM1      = 27,
+    QCOM_CAM_REG_RT_CDM2      = 28,
+    QCOM_CAM_REG_RT_CDM3      = 29,
+    QCOM_CAM_REG_RT_CDM4      = 30,
+    QCOM_CAM_REG_BPS          = 31,
+    QCOM_CAM_REG_IPE0         = 32,
+    QCOM_CAM_REG_ICP_CSR      = 33,
+    QCOM_CAM_REG_ICP_CIRQ     = 34,
+    QCOM_CAM_REG_ICP_WD0      = 35,
+    QCOM_CAM_REG_JPEG_ENC0    = 36,
+    QCOM_CAM_REG_JPEG_DMA0    = 37,
+    QCOM_CAM_REG_CCI2         = 38,
+    QCOM_CAM_REG_COUNT        = 39
 };
+
+/* ---- SM8550 CAM_CC voltage/frequency corners (kalama-camera.dtsi) ---- */
+typedef enum QcomCamClkCorner {
+    QCOM_CAM_CLK_LOWSVS  = 0,
+    QCOM_CAM_CLK_SVS     = 1,
+    QCOM_CAM_CLK_SVS_L1  = 2,
+    QCOM_CAM_CLK_NOMINAL = 3,
+    QCOM_CAM_CLK_TURBO   = 4,
+    QCOM_CAM_CLK_CORNER_COUNT = 5
+} QcomCamClkCorner;
+
+/* ---- CAMNOC SmartQoS state (4 real-time write NIUs) ---- */
+typedef struct QcomCamCamnocQosState {
+    uint32_t rt_wr_lut_applied[SM8550_CAMNOC_SMART_QOS_RT_WR_CNT];
+    uint8_t  initialized;
+    uint8_t  pad[3];
+} QcomCamCamnocQosState;
 
 /* ---- RPMh regulator table & cross-subsystem rail safety flags ---- */
 #define QCOM_CAM_RAIL_COUNT          17U
 #define QCOM_CAM_RAIL_FLAG_NONE      0U
 #define QCOM_CAM_RAIL_FLAG_SHARED    (1U << 0) /* Shared across multiple camera sensors */
-#define QCOM_CAM_RAIL_FLAG_NEVER_OFF (1U << 1) /* Cross-subsystem rail (L14B touch / BOB1 audio): NEVER turn off! */
+#define QCOM_CAM_RAIL_FLAG_NEVER_OFF (1U << 1) /* Cross-subsystem shared rails (L14B touch, BOB1 audio, S4G/S6G Wi-Fi/BT, L1E/L3E UFS/PCIe0/USB): NEVER turn off! */
 
 typedef struct QcomCamRailSpec {
     const char *name;
@@ -281,10 +432,13 @@ typedef struct QcomCamBringupState {
     uint32_t pll0_mode;
     uint32_t pll3_mode;
     uint32_t pll4_mode;
+    uint32_t pll5_mode;
     uint32_t ife0_gdscr;
     uint32_t ife1_gdscr;
+    uint32_t ife2_gdscr;
     uint32_t ife0_cbcr;
     uint32_t ife1_cbcr;
+    uint32_t ife2_cbcr;
     uint32_t cpas_ahb;
     uint32_t camnoc_axi;
     uint32_t cci0_cbcr;
@@ -316,7 +470,7 @@ typedef struct QcomCamPowerState {
     uint32_t sensor_ref[4];        /* Per-sensor active refcount (0=Wide, 1=Front, 2=Ultra, 3=Tele) */
     uint32_t active_sensor_mask;   /* Bitmask of currently powered sensors */
     uint32_t ref_titan_top_gdsc;   /* Shared across all 4 streams (never collapsed) */
-    uint32_t ref_ife_gdsc[2];      /* [0]=IFE0 (Wide), [1]=IFE1 (Tele) */
+    uint32_t ref_ife_gdsc[3];      /* [0]=IFE0, [1]=IFE1, [2]=IFE2 */
     uint32_t ref_ife_lite_clks;    /* Shared by Ultra (LITE0) + Front (LITE1) */
     uint32_t ref_csid_clks;        /* Shared by Wide (CSID0) + Tele (CSID1) */
     uint32_t ref_csiphy_ldoe;      /* L1E / L3E shared across all 4 CSIPHYs */
@@ -344,6 +498,9 @@ int      qcom_cam_hw_rail_can_disable(const char *name);
 int      qcom_cam_hw_rail_set_enable(const QcomCamOps *ops, QcomCamPowerState *ps,
                                      const char *name, int enable);
 int      qcom_cam_hw_vote_bandwidth(const QcomCamOps *ops, QcomCamPowerState *ps, uint32_t active_streams);
+int      qcom_cam_hw_vote_bandwidth_for_corner(const QcomCamOps *ops, QcomCamPowerState *ps,
+                                               QcomCamClkCorner corner, uint32_t active_streams);
+int      qcom_cam_hw_region_info(uint32_t region, uint64_t *out_pa, uint32_t *out_sz);
 
 int      qcom_cam_vote_rails(const QcomCamOps *ops, const uint8_t *cmd_db, uint32_t db_sz,
                              uint32_t tcs_idx, QcomCamBringupState *st);
@@ -353,10 +510,37 @@ void     qcom_cam_disable_cbcr(const QcomCamOps *ops, uint32_t region, uint32_t 
 void     qcom_cam_rcg2_set(const QcomCamOps *ops, uint32_t cmd_off, uint32_t src,
                            uint32_t hid, uint32_t m, uint32_t n);
 uint32_t qcom_cam_enable_pll0_lucid_ole(const QcomCamOps *ops);
+uint32_t qcom_cam_program_lucid_ole_pll(const QcomCamOps *ops, uint32_t pll_base,
+                                        uint32_t l_val, uint32_t alpha_val, int force_reconfig);
+void     qcom_cam_disable_lucid_ole_pll(const QcomCamOps *ops, uint32_t pll_base);
 uint32_t qcom_cam_enable_ife_pll_lucid_ole(const QcomCamOps *ops, uint32_t pll_base);
+int      qcom_cam_hw_set_ife_rate(const QcomCamOps *ops, uint32_t ife_idx,
+                                  QcomCamClkCorner corner, uint32_t *out_mhz);
+int      qcom_cam_hw_set_bus_clocks(const QcomCamOps *ops, QcomCamClkCorner corner);
+QcomCamClkCorner qcom_cam_hw_select_camnoc_corner(uint64_t peak_niu_bw_bps, uint64_t *out_req_hz);
 int      qcom_cam_hw_enable_ife(const QcomCamOps *ops, uint32_t ife_idx,
                                 uint32_t *out_pll_mode, uint32_t *out_gdscr, uint32_t *out_cbcr);
+int      qcom_cam_hw_enable_ife_at_corner(const QcomCamOps *ops, uint32_t ife_idx,
+                                          QcomCamClkCorner corner, uint32_t *out_pll_mode,
+                                          uint32_t *out_gdscr, uint32_t *out_cbcr);
 void     qcom_cam_hw_disable_ife(const QcomCamOps *ops, uint32_t ife_idx);
+int      qcom_cam_hw_enable_ipe0(const QcomCamOps *ops, QcomCamClkCorner corner,
+                                 uint32_t *out_gdscr, uint32_t *out_mhz);
+void     qcom_cam_hw_disable_ipe0(const QcomCamOps *ops);
+int      qcom_cam_hw_enable_bps(const QcomCamOps *ops, QcomCamClkCorner corner,
+                                uint32_t *out_gdscr, uint32_t *out_mhz);
+void     qcom_cam_hw_disable_bps(const QcomCamOps *ops);
+int      qcom_cam_hw_enable_icp(const QcomCamOps *ops, QcomCamClkCorner corner, uint32_t *out_mhz);
+void     qcom_cam_hw_disable_icp(const QcomCamOps *ops);
+int      qcom_cam_hw_enable_sfe(const QcomCamOps *ops, uint32_t sfe_idx,
+                                QcomCamClkCorner corner, uint32_t *out_gdscr, uint32_t *out_mhz);
+void     qcom_cam_hw_disable_sfe(const QcomCamOps *ops, uint32_t sfe_idx);
+
+/* ---- CAMNOC 13-NIU QoS & Dynamic SmartQoS (camera.ko cam_cpas_v780_100_camnoc_specific) ---- */
+int      qcom_cam_camnoc_init_qos(const QcomCamOps *ops, QcomCamCamnocQosState *state);
+int      qcom_cam_camnoc_update_smart_qos(const QcomCamOps *ops, QcomCamCamnocQosState *state,
+                                          const uint64_t bw_bps[SM8550_CAMNOC_SMART_QOS_RT_WR_CNT],
+                                          uint32_t out_luts[SM8550_CAMNOC_SMART_QOS_RT_WR_CNT]);
 void     qcom_cam_tlmm_cfg(const QcomCamOps *ops, uint32_t gpio, uint32_t func, uint32_t drv_ma,
                            uint32_t pull, int is_out, int out_val, int i2c_pull);
 
@@ -367,6 +551,8 @@ int      qcom_cam_hw_sensor_power_get(const QcomCamOps *ops, QcomCamPowerState *
 void     qcom_cam_hw_sensor_power_put(const QcomCamOps *ops, QcomCamPowerState *ps, uint32_t sensor_id);
 void     qcom_cam_hw_power_down_safe(const QcomCamOps *ops);
 void     qcom_cam_hw_wake_sensors(const QcomCamOps *ops);
+void     qcom_cam_hw_idle_collapse(const QcomCamOps *ops, QcomCamPowerState *ps);
+int      qcom_cam_hw_idle_resume(const QcomCamOps *ops, QcomCamPowerState *ps);
 
 #ifdef __cplusplus
 }
