@@ -440,6 +440,12 @@ int main()
 
     QcomCamEepromCal ecal{};
     assert(qcom_camera_get_eeprom(QCOM_CAM_REAR_MAIN, &ecal) == 0);
+    QcomCamOisInfo oinfo{};
+    assert(qcom_camera_get_ois_info(QCOM_CAM_REAR_MAIN, &oinfo) == 0);
+    assert(qcom_camera_get_ois_info(QCOM_CAM_SENSOR_COUNT, &oinfo) == -1);
+    QcomCamOisHallBatch ohb{};
+    assert(qcom_camera_read_ois_hall(QCOM_CAM_ACTIVE_STREAMS, 1000ull, &ohb) == -1);
+    assert(qcom_camera_set_ois_gyro_role(QCOM_CAM_ACTIVE_STREAMS, 1) == -1);
 
     /* Start Front OV32C (idx=1) */
     assert(qcom_camera_start(1u) == 0);

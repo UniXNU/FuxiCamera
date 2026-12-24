@@ -114,6 +114,9 @@ int      qcom_camera_set_focus_dac(uint32_t idx, uint16_t dac);
 uint16_t qcom_camera_get_focus_dac(uint32_t idx);
 int      qcom_camera_trigger_af(uint32_t idx);
 int      qcom_camera_set_ois_mode(uint32_t idx, QcomCamOisMode mode);
+int      qcom_camera_set_ois_gyro_role(uint32_t idx, int is_master);
+int      qcom_camera_get_ois_info(QcomCamSensorId id, QcomCamOisInfo *out);
+int      qcom_camera_read_ois_hall(uint32_t idx, uint64_t qtime_ns, QcomCamOisHallBatch *out_samples);
 int      qcom_camera_get_eeprom(QcomCamSensorId id, QcomCamEepromCal *out);
 
 /* Synchronized QcomPmicFlash hooks (weak extern "C" link, safe when QcomPmicFlash absent) */

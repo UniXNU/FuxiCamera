@@ -103,11 +103,17 @@ uint32_t qcom_cam_cci_write(const QcomCamOps *ops, uint32_t region, uint32_t mas
                             uint8_t addr7, const uint8_t *buf, uint32_t len);
 uint32_t qcom_cam_cci_read(const QcomCamOps *ops, uint32_t region, uint32_t master,
                            uint8_t addr7, uint8_t *out, uint32_t len);
+/* Burst read (1..128 bytes) in a single CCI v2 Q1 transaction (e.g. 52B OIS Hall FIFO) */
+uint32_t qcom_cam_cci_read_burst(const QcomCamOps *ops, uint32_t region, uint32_t master,
+                                 uint8_t addr7, uint8_t *out, uint32_t len);
 
 /* Convenience 8/16-bit register access helpers */
 uint32_t qcom_cam_cci_read_reg(const QcomCamOps *ops, uint32_t region, uint32_t master,
                                uint8_t addr7, uint16_t reg, uint8_t reg_bytes,
                                uint8_t *out, uint32_t nbytes);
+uint32_t qcom_cam_cci_read_reg_burst(const QcomCamOps *ops, uint32_t region, uint32_t master,
+                                     uint8_t addr7, uint16_t reg, uint8_t reg_bytes,
+                                     uint8_t *out, uint32_t nbytes);
 uint32_t qcom_cam_cci_write_reg(const QcomCamOps *ops, uint32_t region, uint32_t master,
                                 uint8_t addr7, uint16_t reg, uint16_t val, uint8_t nbytes);
 
