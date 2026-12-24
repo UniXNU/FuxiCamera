@@ -66,27 +66,12 @@ int main()
 {
     initTitan780HardwareMocks();
 
-    /* 1. Probe: 4-CB SMMU, 5x RT-CDM, 13-NIU CAMNOC, TZ PIL ICP v2, and ALL 14 GIC SPIs! */
+    /* 1. Probe: 4-CB SMMU (bottom-up), 5x RT-CDM, 13-NIU CAMNOC; ICP PIL & all 14 SPIs DEFERRED until stream wake! */
     assert(qcom_camera_probe() == 0);
     assert(native_camera_stats[0] == 2);
-    assert(gIrqAttachedCnt == 14);
-    assert(gIrqHandlers[32U + SM8550_CAM_SPI_CSID0] != nullptr);
-    assert(gIrqHandlers[32U + SM8550_CAM_SPI_CSID1] != nullptr);
-    assert(gIrqHandlers[32U + SM8550_CAM_SPI_CSID2] != nullptr);
-    assert(gIrqHandlers[32U + SM8550_CAM_SPI_CSID_LITE0] != nullptr);
-    assert(gIrqHandlers[32U + SM8550_CAM_SPI_CSID_LITE1] != nullptr);
-    assert(gIrqHandlers[32U + SM8550_CAM_SPI_VFE0] != nullptr);
-    assert(gIrqHandlers[32U + SM8550_CAM_SPI_VFE1] != nullptr);
-    assert(gIrqHandlers[32U + SM8550_CAM_SPI_VFE2] != nullptr);
-    assert(gIrqHandlers[32U + SM8550_CAM_SPI_RT_CDM0] != nullptr);
-    assert(gIrqHandlers[32U + SM8550_CAM_SPI_RT_CDM1] != nullptr);
-    assert(gIrqHandlers[32U + SM8550_CAM_SPI_RT_CDM2] != nullptr);
-    assert(gIrqHandlers[32U + SM8550_CAM_SPI_RT_CDM3] != nullptr);
-    assert(gIrqHandlers[32U + SM8550_CAM_SPI_RT_CDM4] != nullptr);
-    assert(gIrqHandlers[32U + SM8550_CAM_SPI_ICP] != nullptr);
-
-    assert(gMockPilLoadCalls == 1U);
-    assert(qcom_camera_total_dma_bytes() == QCOM_CAM_SMMU_ICP_FW_SIZE); /* Only HLOS HFI slab; 0 stream DMA! */
+    assert(gIrqAttachedCnt == 0);
+    assert(gMockPilLoadCalls == 0U);
+    assert(qcom_camera_total_dma_bytes() == 0U); /* ZERO early DMA before first stream wake! */
 
     /* Verify legacy CPU SWAR pixel APIs are permanently retired (-3 = ENOTSUP) */
     uint8_t dummyPx[64]{};
@@ -119,7 +104,7 @@ int main()
     QcomCameraInfo info{};
     qcom_camera_get_info(&info);
     assert(info.powered_up == 1U && info.smmu_ready == 1U);
-    assert(info.smmu_cb < 69U); /* Allocated Stage-1 translating CB (NOT CB 69 bypass!) */
+    assert(info.smmu_cb == 1U); /* Bottom-up virgin bank 1 (skips CB 0, DPU 3, Video 6, USB 66, TZ 67..69!) */
     assert(info.cci0_ver == 0x01020000U && info.cci1_ver == 0x01020000U);
 
     qcom_camera_set_completion_cb(onTestHwDone, &gDone);
@@ -148,9 +133,24 @@ int main()
     assert(surfIova >= QCOM_CAM_SMMU_ICP_IO32_BASE && (surfIova & 4095ULL) == 0ULL);
     assert(mappedBytes >= surfBytes);
 
-    /* 3. PATH A: Start Wide IMX800 (30 fps) -> Full IFE0 -> UBWC TP10 -> IPE 680 -> Zero-Copy IOSurface */
+    /* 3. PATH A: Start Wide IMX800 (30 fps) -> 0->1 wake lazily boots ICP PIL & attaches ALL 14 EDGE SPIs! */
     assert(qcom_camera_set_eis_enable(0U, 1) == 0);
     assert(qcom_camera_start_stream(0U, QCOM_CAM_MODE_VIDEO_16_9_30) == 0);
+    assert(gMockPilLoadCalls == 1U);
+    assert(gIrqAttachedCnt == 14);
+    const uint32_t allSpis[14] = {
+        SM8550_CAM_SPI_CSID0, SM8550_CAM_SPI_CSID1, SM8550_CAM_SPI_CSID2,
+        SM8550_CAM_SPI_CSID_LITE0, SM8550_CAM_SPI_CSID_LITE1,
+        SM8550_CAM_SPI_VFE0, SM8550_CAM_SPI_VFE1, SM8550_CAM_SPI_VFE2,
+        SM8550_CAM_SPI_RT_CDM0, SM8550_CAM_SPI_RT_CDM1, SM8550_CAM_SPI_RT_CDM2,
+        SM8550_CAM_SPI_RT_CDM3, SM8550_CAM_SPI_RT_CDM4, SM8550_CAM_SPI_ICP,
+    };
+    for (uint32_t spi : allSpis) {
+        const uint32_t id = 32U + spi;
+        assert(gIrqHandlers[id] != nullptr);
+        assert(gIrqEdge[id] == true);     /* ALL 14 Titan 780 camera SPIs are IRQ_TYPE_EDGE_RISING! */
+        assert(gIrqMasked[id] == false);
+    }
     assert(gMockMmRailGetCnt == 1U && gMockMmRailPutCnt == 0U);
     assert(gMockGyroOnCalls == 1U && gMockGyroEnabled == 1);
 
@@ -260,8 +260,27 @@ int main()
     /* 6. PATH B: 1080p@120 Slow-Mo Direct IFE DISPLAY_FULL WM[4..5] -> Zero-Copy IOSurface! */
     qcom_camera_stop_stream(0U);
     assert(gMockMmRailPutCnt == 1U && gMockGyroEnabled == 0); /* 1 -> 0 Idle collapse balanced! */
+    /* Verify all 14 SPIs masked while idle AND spurious ISR while unpowered performs ZERO MMIO reads/clears! */
+    for (uint32_t spi : allSpis) {
+        assert(gIrqMasked[32U + spi] == true);
+    }
+    *regWord(SM8550_CAM_PA_RT_CDM0, QCOM_CAM_CDM_IRQ_CONTEXT_STATUS) = 1U;
+    *regWord(SM8550_CAM_PA_RT_CDM0, QCOM_CAM_CDM_IRQ_STATUS(0U))     = QCOM_CAM_CDM_IRQ_INLINE_IRQ;
+    *regWord(SM8550_CAM_PA_ICP_CIRQ, QCOM_CAM_ICP_CIRQ_OB_IRQ_STATUS) = QCOM_CAM_ICP_OB_IRQ_HFI_MSG;
+    gIrqHandlers[32U + SM8550_CAM_SPI_RT_CDM0](gIrqCtx[32U + SM8550_CAM_SPI_RT_CDM0]);
+    gIrqHandlers[32U + SM8550_CAM_SPI_ICP](gIrqCtx[32U + SM8550_CAM_SPI_ICP]);
+    /* Status bits MUST remain untouched because camSpiIsr() returned immediately when hwPowered == 0! */
+    assert(*regWord(SM8550_CAM_PA_RT_CDM0, QCOM_CAM_CDM_IRQ_STATUS(0U)) == QCOM_CAM_CDM_IRQ_INLINE_IRQ);
+    assert(*regWord(SM8550_CAM_PA_ICP_CIRQ, QCOM_CAM_ICP_CIRQ_OB_IRQ_STATUS) == QCOM_CAM_ICP_OB_IRQ_HFI_MSG);
+    *regWord(SM8550_CAM_PA_RT_CDM0, QCOM_CAM_CDM_IRQ_CONTEXT_STATUS) = 0U;
+    *regWord(SM8550_CAM_PA_RT_CDM0, QCOM_CAM_CDM_IRQ_STATUS(0U))     = QCOM_CAM_CDM_IRQ_RST_DONE;
+    *regWord(SM8550_CAM_PA_ICP_CIRQ, QCOM_CAM_ICP_CIRQ_OB_IRQ_STATUS) = 0U;
 
     assert(qcom_camera_start_stream(0U, QCOM_CAM_MODE_VIDEO_1080P_120) == 0);
+    assert(gIrqAttachedCnt == 14); /* Attached once, unmasked on wake! */
+    for (uint32_t spi : allSpis) {
+        assert(gIrqMasked[32U + spi] == false);
+    }
     assert(gMockMmRailGetCnt == 2U && gMockGyroEnabled == 1); /* 0 -> 1 Wake balanced! */
     qcom_camera_get_hw_telemetry(&hw);
     assert(hw.hw_mode == static_cast<uint32_t>(QCOM_CAM_HW_PATH_B_IFE_DIR));

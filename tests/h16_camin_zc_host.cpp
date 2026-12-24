@@ -48,8 +48,6 @@ void proc_selfname(char *buf, int size) { snprintf(buf, static_cast<size_t>(size
 int  PE_parse_boot_argn(const char *, void *, int) { return 0; }
 }
 
-void IOLog(const char *, ...) {}
-
 const IORegistryPlane *const gIODTPlane = reinterpret_cast<const IORegistryPlane *>(1);
 
 static OSBoolean gTrueBoolObj;

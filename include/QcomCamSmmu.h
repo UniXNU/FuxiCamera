@@ -29,10 +29,14 @@ extern "C" {
 #define QCOM_CAM_SMMU_GR0_S2CR(n)       (0x0C00U + 4U * (n))
 
 #define QCOM_CAM_SMMU_SCR0_CLIENTPD     (1U << 0)
+#define QCOM_CAM_SMMU_SCR0_USFCFG       (1U << 10)
+#define QCOM_CAM_SMMU_IDR0_EXIDS        (1U << 8)
 #define QCOM_CAM_SMMU_IDR0_SMS          (1U << 27)
 #define QCOM_CAM_SMMU_IDR0_S1TS         (1U << 30)
 #define QCOM_CAM_SMMU_IDR1_PAGESIZE_64K (1U << 31)
 #define QCOM_CAM_SMMU_IDR2_PTFS_4KB     (1U << 12)
+#define QCOM_CAM_SMMU_FSR_FAULT_MASK    0xC00001FEU
+#define QCOM_CAM_SMMU_TCR2_TBI_MASK     0x00000060U
 
 #define QCOM_CAM_SMMU_SMR_VALID         (1U << 31)
 #define QCOM_CAM_SMMU_SMR_ID_MASK       0x00007FFFU
@@ -82,7 +86,7 @@ extern "C" {
 #define QCOM_CAM_SMMU_SCTLR_CFCFG       (1U << 7)  /* 0 = terminate (stall-disable) */
 #define QCOM_CAM_SMMU_SCTLR_HUPCF       (1U << 8)  /* 1 = continue after fault (non-fatal) */
 #define QCOM_CAM_SMMU_SCTLR_ASIDPNE     (1U << 12)
-#define QCOM_CAM_SMMU_SCTLR_ENABLE      0x00001167U /* M|TRE|AFE|CFRE|CFIE|HUPCF|ASIDPNE, CFCFG=0 */
+#define QCOM_CAM_SMMU_SCTLR_ENABLE      0x00001127U /* M|TRE|AFE|CFRE|HUPCF|ASIDPNE, CFIE=0 (no CB fault SPIs), CFCFG=0 */
 #define QCOM_CAM_SMMU_SCTLR_VERIFY_MASK 0x000001E7U /* Tolerates MMU-500 ASIDPNE readback=0 */
 
 #define QCOM_CAM_SMMU_MAIR0_VALUE       0x0000FF44U /* idx0=0x44 Normal NC, idx1=0xFF Normal WB-RWA */

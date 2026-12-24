@@ -61,6 +61,7 @@ typedef struct FakeSmmuHw {
     uint32_t pt_cleans_at_last_tlbi;
     uint64_t next_pt_pa;
     int      simulate_asidpne_zero;
+    int      simulate_tbi_one;
 } FakeSmmuHw;
 
 static uint32_t smmu_mock_rd(void *ctx, uint32_t region, uint32_t off)
@@ -84,7 +85,8 @@ static uint32_t smmu_mock_rd(void *ctx, uint32_t region, uint32_t off)
         switch (reg) {
         case QCOM_CAM_SMMU_CB_SCTLR:
             return f->simulate_asidpne_zero ? (f->cb_sctlr[cb] & ~QCOM_CAM_SMMU_SCTLR_ASIDPNE) : f->cb_sctlr[cb];
-        case QCOM_CAM_SMMU_CB_TCR2:     return f->cb_tcr2[cb];
+        case QCOM_CAM_SMMU_CB_TCR2:
+            return f->simulate_tbi_one ? (f->cb_tcr2[cb] | QCOM_CAM_SMMU_TCR2_TBI_MASK) : f->cb_tcr2[cb];
         case QCOM_CAM_SMMU_CB_TTBR0_LO: return (uint32_t)(f->cb_ttbr0[cb] & 0xFFFFFFFFULL);
         case QCOM_CAM_SMMU_CB_TTBR0_HI: return (uint32_t)(f->cb_ttbr0[cb] >> 32);
         case QCOM_CAM_SMMU_CB_TTBR1_LO: return (uint32_t)(f->cb_ttbr1[cb] & 0xFFFFFFFFULL);
@@ -200,23 +202,39 @@ static void reset_fake_smmu(FakeSmmuHw *f)
 {
     memset(f, 0, sizeof(*f));
     for (uint32_t i = 0U; i < 128U; i++) f->s2cr[i] = 0x00020000U; /* FAULT */
-    f->scr0 = 0x002F0406U; /* CLIENTPD=0 */
-    f->idr0 = 0x4C017E69U; /* S1TS=1, SMS=1, num_smr=105 */
+    f->scr0 = 0x002F0406U; /* CLIENTPD=0, USFCFG=1 */
+    f->idr0 = 0x4C017E69U; /* S1TS=1, SMS=1, EXIDS=0, num_smr=105 */
     f->idr1 = 0x60000046U; /* 4K pages, num_page=128, num_cb=70 */
-    f->idr2 = 0x00005122U; /* PTFSv8_4K=1, IAS=40b(2), OAS=40b(2) */
+    f->idr2 = 0x00005222U; /* PTFSv8_4K=1, UBS=40b(2), OAS=40b(2), IAS=40b(2) */
     f->next_pt_pa = 0x0000000880000000ULL;
-    f->simulate_asidpne_zero = 1; /* Verify MMU-500 ASIDPNE readback quirk tolerance */
+    f->simulate_asidpne_zero = 1; /* Verify MMU-500 ASIDPNE 1->0 readback tolerance */
+    f->simulate_tbi_one      = 1; /* Verify MMU-500 TCR2.TBI0/1 0->1 readback tolerance */
 
-    /* Pre-existing board entries to preserve:
-     * - CB 69 = shared pass-through bank (num_cb - 1) referenced by SMR 104 & 103
-     * - CB 68 = active DPU/Video CB referenced by SMR 100
-     * - CB 67 = active SCTLR.M=1 CB with ASID 0x0142 (to test ASID collision avoidance!) */
+    /* Pre-existing board entries to preserve (realistic Xiaomi 13 SM8550 apps_smmu state):
+     * - CB 0   = reserved
+     * - CB 1   = TZ/UEFI bank with CBAR!=0 and SCTLR.M=0 (MUST skip!)
+     * - CB 2   = firmware bank with CBA2R!=0 and SCTLR.M=0 (MUST skip!)
+     * - CB 3   = faulted bank with FSR!=0 and SCTLR.M=0 (MUST skip!)
+     * - CB 4   = active DPU CB referenced by SMR 0, ASID=1 in TTBR0_HI
+     * - CB 5   = active Video CB referenced by SMR 2, ASID=2 in TTBR1_HI (tests BOTH TTBR0 & TTBR1 scan!)
+     * - CB 66  = USB QcomDwc3 M=0 coherent override (CBAR=0x1F300, CBA2R=1, SCTLR=0x0A5F00E0)
+     * - CB 67, 68 = high TZ/HYP banks (MUST NEVER be touched!)
+     * - CB 69  = shared pass-through bank (num_cb - 1) referenced by SMR 104 & 103 */
+    f->smr[0]   = 0x80002200U; f->s2cr[0]   = 4U;
+    f->smr[2]   = 0x80001940U; f->s2cr[2]   = 5U;
     f->smr[104] = 0x80000060U; f->s2cr[104] = 69U;
     f->smr[103] = 0x80001401U; f->s2cr[103] = 69U;
-    f->smr[100] = 0x80002200U; f->s2cr[100] = 68U;
+    f->cbar[1] = 0x00010000U;
+    f->cba2r[2] = 1U;
+    f->cb_fsr[3] = 0x40000002U;
+    f->cb_sctlr[4] = 1U; f->cbar[4] = 0x0001F300U; f->cba2r[4] = 1U;
+    f->cb_ttbr0[4] = ((uint64_t)1U << 48) | 0x80000000ULL;
+    f->cb_sctlr[5] = 1U; f->cbar[5] = 0x0001F300U; f->cba2r[5] = 1U;
+    f->cb_ttbr1[5] = ((uint64_t)2U << 48);
+    f->cb_sctlr[66] = 0x0A5F00E0U; f->cbar[66] = 0x0001F300U; f->cba2r[66] = 1U;
+    f->cbar[67] = 0x00010000U; f->cba2r[67] = 1U;
+    f->cbar[68] = 0x00010000U; f->cba2r[68] = 1U;
     f->cb_sctlr[69] = 0U; f->cbar[69] = 0x00010000U; f->cba2r[69] = 1U;
-    f->cb_sctlr[68] = 1U; f->cb_ttbr0[68] = ((uint64_t)0x0144U << 48) | 0x80000000ULL;
-    f->cb_sctlr[67] = 1U; f->cb_ttbr0[67] = ((uint64_t)0x0142U << 48) | 0x80010000ULL; /* 0x100 + 66 = 0x142! */
 }
 
 static void test_smmu_4cb_driver(void)
@@ -237,43 +255,55 @@ static void test_smmu_4cb_driver(void)
     const QcomCamSmmuMemOps bad_mem = { &hw, smmu_mock_alloc_pt, smmu_mock_free_pt, NULL };
     assert(qcom_cam_smmu_init(smmu, &ops, &bad_mem) == QCOM_CAM_SMMU_ERR_ARG);
 
-    /* 2. Reject global bypass & SID conflict */
+    /* 2. Reject global bypass, missing USFCFG, & SID conflict */
     reset_fake_smmu(&hw);
     hw.scr0 = 1U;
     assert(qcom_cam_smmu_init(smmu, &ops, &mem) == QCOM_CAM_SMMU_ERR_GLOBAL_BYPASS);
 
     reset_fake_smmu(&hw);
+    hw.scr0 = 0U; /* USFCFG=0 rejected (matches QcomIpaSmmu.c) */
+    assert(qcom_cam_smmu_init(smmu, &ops, &mem) == QCOM_CAM_SMMU_ERR_CAPS);
+
+    reset_fake_smmu(&hw);
     hw.smr[10] = 0x80001860U; /* Conflict on RT-CDM SID 0x1860 */
     assert(qcom_cam_smmu_init(smmu, &ops, &mem) == QCOM_CAM_SMMU_ERR_SID_CONFLICT);
 
-    /* 3. Full 4-CB dynamic top-down discovery & activation */
+    /* 3. Full 4-CB dynamic BOTTOM-UP discovery & activation (verbatim QcomIpaSmmu.c / ArmSmmu4KProgram.c) */
     reset_fake_smmu(&hw);
     hw.tlbstatus_busy_polls = 2U;
     assert(qcom_cam_smmu_init(smmu, &ops, &mem) == QCOM_CAM_SMMU_OK);
     assert(smmu->initialized == 1U);
 
-    /* Preserves CB 69 (num_cb-1), CB 68 (S2CR in-use), CB 67 (SCTLR.M=1) -> picks 66, 65, 64, 63! */
-    assert(smmu->domains[QCOM_CAM_SMMU_CB_IFE].cb_idx  == 66U);
-    assert(smmu->domains[QCOM_CAM_SMMU_CB_ICP].cb_idx  == 65U);
-    assert(smmu->domains[QCOM_CAM_SMMU_CB_CDM].cb_idx  == 64U);
-    assert(smmu->domains[QCOM_CAM_SMMU_CB_JPEG].cb_idx == 63U);
+    /* Skips CB 0 (reserved), CB 1 (CBAR!=0), CB 2 (CBA2R!=0), CB 3 (FSR!=0), CB 4/5 (S2CR/SCTLR.M=1)
+     * -> picks virgin bottom-up CBs 6, 7, 8, 9 (NEVER touches USB CB 66 or TZ/HYP CB 67/68/69!) */
+    assert(smmu->domains[QCOM_CAM_SMMU_CB_IFE].cb_idx  == 6U);
+    assert(smmu->domains[QCOM_CAM_SMMU_CB_ICP].cb_idx  == 7U);
+    assert(smmu->domains[QCOM_CAM_SMMU_CB_CDM].cb_idx  == 8U);
+    assert(smmu->domains[QCOM_CAM_SMMU_CB_JPEG].cb_idx == 9U);
 
-    /* ASID collision avoidance: CB 67 already held ASID 0x0142, so CB 66 skips 0x0142 -> 0x0143! */
-    assert(smmu->domains[QCOM_CAM_SMMU_CB_IFE].asid == 0x0143U);
-    assert(smmu->domains[QCOM_CAM_SMMU_CB_ICP].asid == 0x0141U);
-    assert(smmu->domains[QCOM_CAM_SMMU_CB_CDM].asid == 0x0140U);
-    assert(smmu->domains[QCOM_CAM_SMMU_CB_JPEG].asid == 0x013FU);
+    /* 8-bit ASID collision avoidance: CB 4 holds ASID 1 (TTBR0_HI), CB 5 holds ASID 2 (TTBR1_HI) -> picks 3,4,5,6! */
+    assert(smmu->domains[QCOM_CAM_SMMU_CB_IFE].asid  == 3U);
+    assert(smmu->domains[QCOM_CAM_SMMU_CB_ICP].asid  == 4U);
+    assert(smmu->domains[QCOM_CAM_SMMU_CB_CDM].asid  == 5U);
+    assert(smmu->domains[QCOM_CAM_SMMU_CB_JPEG].asid == 6U);
 
-    /* Preserves num_cb - 1 (CB 69) and pre-existing valid SMRs (104, 103, 100) untouched! */
+    /* Preserves CB 1..5, USB CB 66, TZ CB 67/68, shared bypass CB 69, and pre-existing valid SMRs untouched! */
+    assert(hw.cbar[1] == 0x00010000U && hw.cb_sctlr[1] == 0U);
+    assert(hw.cba2r[2] == 1U && hw.cb_sctlr[2] == 0U);
+    assert(hw.cb_fsr[3] == 0x40000002U && hw.cb_sctlr[3] == 0U);
+    assert(hw.cb_sctlr[66] == 0x0A5F00E0U && hw.cbar[66] == 0x0001F300U);
+    assert(hw.cbar[67] == 0x00010000U && hw.cba2r[67] == 1U);
+    assert(hw.cbar[68] == 0x00010000U && hw.cba2r[68] == 1U);
     assert(hw.cb_sctlr[69] == 0U && hw.cbar[69] == 0x00010000U);
+    assert(hw.smr[0] == 0x80002200U && hw.s2cr[0] == 4U);
+    assert(hw.smr[2] == 0x80001940U && hw.s2cr[2] == 5U);
     assert(hw.smr[104] == 0x80000060U && hw.s2cr[104] == 69U);
     assert(hw.smr[103] == 0x80001401U && hw.s2cr[103] == 69U);
-    assert(hw.smr[100] == 0x80002200U && hw.s2cr[100] == 68U);
 
-    /* All 9 exact unmasked SIDs placed in free top-down SMRs: 102, 101, 99, 98, 97, 96, 95, 94, 93 */
+    /* All 9 exact unmasked SIDs placed in free BOTTOM-UP SMRs: 1, 3, 4, 5, 6, 7, 8, 9, 10 */
     const uint16_t exp_sids[9] = { 0x0800U, 0x0820U, 0x1800U, 0x1820U, 0x1840U, 0x1880U, 0x18C0U, 0x1860U, 0x18A0U };
-    const uint8_t  exp_cbs[9]  = { 66U, 66U, 65U, 65U, 65U, 65U, 65U, 64U, 63U };
-    const uint16_t exp_slots[9] = { 102U, 101U, 99U, 98U, 97U, 96U, 95U, 94U, 93U };
+    const uint8_t  exp_cbs[9]  = { 6U, 6U, 7U, 7U, 7U, 7U, 7U, 8U, 9U };
+    const uint16_t exp_slots[9] = { 1U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 10U };
     for (uint32_t k = 0U; k < 9U; k++) {
         assert(smmu->sid_smr_slot[k] == exp_slots[k]);
         assert(hw.smr[exp_slots[k]] == (0x80000000U | exp_sids[k]));
@@ -284,14 +314,17 @@ static void test_smmu_4cb_driver(void)
     assert(hw.pt_cleans_at_first_sctlr_enable == 4U);
     assert(hw.pt_allocs == 4U);
 
-    /* Exact register settings per CB */
+    /* Exact register settings per CB (including TTBR1 = asid<<48 and SCTLR CFIE=0!) */
     for (uint32_t d = 0U; d < 4U; d++) {
         const uint32_t cb = smmu->domains[d].cb_idx;
         assert(hw.cba2r[cb] == 1U);
         assert(hw.cbar[cb] == 0x0001F300U);
         assert(hw.cb_mair0[cb] == 0x0000FF44U);
         assert(hw.cb_mair1[cb] == 0U);
+        assert(hw.cb_ttbr1[cb] == ((uint64_t)smmu->domains[d].asid << 48));
         assert(hw.cb_sctlr[cb] == QCOM_CAM_SMMU_SCTLR_ENABLE);
+        assert(hw.cb_sctlr[cb] == 0x00001127U);
+        assert((hw.cb_sctlr[cb] & QCOM_CAM_SMMU_SCTLR_CFIE) == 0U);  /* CFIE cleared (no CB fault SPIs) */
         assert((hw.cb_sctlr[cb] & QCOM_CAM_SMMU_SCTLR_CFCFG) == 0U); /* Non-stall */
         assert((hw.cb_sctlr[cb] & QCOM_CAM_SMMU_SCTLR_HUPCF) != 0U); /* Non-fatal */
         const uint32_t exp_tcr = (d < 2U) ? QCOM_CAM_SMMU_TCR_36BIT_NC : QCOM_CAM_SMMU_TCR_32BIT_NC;
@@ -418,13 +451,16 @@ static void test_smmu_4cb_driver(void)
     assert(fi.fsynr0 == 0x10U && fi.fsynr1 == 0x800U && fi.cb_idx == cb_ife);
     assert(hw.cb_fsr[cb_ife] == 0U); /* Cleared by W1C */
 
-    /* 10. Clean teardown: 0 leaked PT pages, pre-existing SMRs & num_cb-1 intact! */
+    /* 10. Clean teardown: 0 leaked PT pages, released CBAR/CBA2R zeroed, pre-existing SMRs & CBs intact! */
     qcom_cam_smmu_teardown(smmu);
     assert(smmu->initialized == 0U);
     assert(hw.pt_allocs == hw.pt_frees);
     assert(hw.lock_calls == hw.unlock_calls);
-    assert(hw.cb_sctlr[cb_ife] == 0U && hw.cb_sctlr[cb_icp] == 0U);
-    assert(hw.smr[104] == 0x80000060U && hw.smr[103] == 0x80001401U && hw.smr[100] == 0x80002200U);
+    assert(hw.cb_sctlr[cb_ife] == 0U && hw.cbar[cb_ife] == 0U && hw.cba2r[cb_ife] == 0U);
+    assert(hw.cb_sctlr[cb_icp] == 0U && hw.cbar[cb_icp] == 0U && hw.cba2r[cb_icp] == 0U);
+    assert(hw.smr[0] == 0x80002200U && hw.smr[2] == 0x80001940U);
+    assert(hw.smr[104] == 0x80000060U && hw.smr[103] == 0x80001401U);
+    assert(hw.cb_sctlr[66] == 0x0A5F00E0U && hw.cbar[67] == 0x00010000U && hw.cbar[69] == 0x00010000U);
     for (uint32_t k = 0U; k < 9U; k++) {
         assert(hw.smr[exp_slots[k]] == 0U);
         assert(hw.s2cr[exp_slots[k]] == (2U << 16));
@@ -711,6 +747,7 @@ typedef struct FakeCamnocHw {
     uint32_t titan_gdscr_writes;
     uint32_t core_ahb_disable_cnt;
     uint32_t gcc_hf_axi_disable_cnt;
+    uint32_t camcc_wr_cnt;
 } FakeCamnocHw;
 
 static uint32_t camnoc_mock_rd(void *ctx, uint32_t region, uint32_t off)
@@ -718,10 +755,12 @@ static uint32_t camnoc_mock_rd(void *ctx, uint32_t region, uint32_t off)
     FakeCamnocHw *f = (FakeCamnocHw *)ctx;
     if (region == QCOM_CAM_REG_CAMNOC && off < 0xA080U) return f->camnoc_regs[off / 4U];
     if (region == QCOM_CAM_REG_CAMCC && off < 0x20000U) {
+        if (off == CAMCC_TITAN_TOP_GDSCR + 4U) return (1U << 16);
         if (off == CAMCC_IFE_0_GDSCR + 4U || off == CAMCC_IFE_1_GDSCR + 4U || off == CAMCC_IFE_2_GDSCR + 4U ||
             off == CAMCC_IPE_0_GDSCR + 4U || off == CAMCC_BPS_GDSCR + 4U ||
             off == CAMCC_SFE_0_GDSCR + 4U || off == CAMCC_SFE_1_GDSCR + 4U) {
-            return (1U << 16);
+            const uint32_t gdscr = f->camcc_regs[(off - 4U) / 4U];
+            return ((gdscr & 1U) == 0U) ? (1U << 16) : 0U;
         }
         if ((off & 0xFFFU) == CAMCC_PLL_MODE && off < 0x10000U) {
             /* Return locked only when OPMODE == 1 */
@@ -730,6 +769,7 @@ static uint32_t camnoc_mock_rd(void *ctx, uint32_t region, uint32_t off)
         }
         return f->camcc_regs[off / 4U];
     }
+    if (region == QCOM_CAM_REG_GCC) return 1U;
     if (region == QCOM_CAM_REG_TLMM) {
         const uint32_t gpio = off / 0x1000U;
         if (gpio < 256U && (off & 0xFFFU) == 4U) return f->tlmm_io[gpio];
@@ -750,6 +790,7 @@ static void camnoc_mock_wr(void *ctx, uint32_t region, uint32_t off, uint32_t va
         const uint32_t gpio = off / 0x1000U;
         if (gpio < 256U && (off & 0xFFFU) == 4U) f->tlmm_io[gpio] = val;
     } else if (region == QCOM_CAM_REG_CAMCC && off < 0x20000U) {
+        f->camcc_wr_cnt++;
         if (off == CAMCC_TITAN_TOP_GDSCR) f->titan_gdscr_writes++;
         if (off == CAMCC_CORE_AHB_CBCR && (val & 1U) == 0U) f->core_ahb_disable_cnt++;
         /* Auto-clear RCG2 UPDATE bit on write */
@@ -781,10 +822,54 @@ static void test_camnoc_qos_clocks_and_mm0(void)
 {
     FakeCamnocHw *hw = (FakeCamnocHw *)calloc(1U, sizeof(*hw));
     assert(hw != NULL);
+    /* Realistic cold-boot reset state: child GDSCs collapsed (SW_COLLAPSE=1). */
+    hw->camcc_regs[CAMCC_IFE_0_GDSCR / 4U] = 1U;
+    hw->camcc_regs[CAMCC_IFE_1_GDSCR / 4U] = 1U;
+    hw->camcc_regs[CAMCC_IFE_2_GDSCR / 4U] = 1U;
+    hw->camcc_regs[CAMCC_IPE_0_GDSCR / 4U] = 1U;
+    hw->camcc_regs[CAMCC_BPS_GDSCR / 4U]   = 1U;
+    hw->camcc_regs[CAMCC_SFE_0_GDSCR / 4U] = 1U;
+    hw->camcc_regs[CAMCC_SFE_1_GDSCR / 4U] = 1U;
     const QcomCamOps ops = {
         hw, camnoc_mock_rd, camnoc_mock_wr, smmu_mock_udelay, NULL, NULL, camnoc_mock_rpmh,
         NULL, NULL, NULL, NULL, NULL, NULL
     };
+
+    /* 0. Cold-block guard: disabling unenabled IFE/IPE0/BPS/ICP/SFE MUST perform ZERO CAMCC writes! */
+    const uint32_t cold_wr_before = hw->camcc_wr_cnt;
+    qcom_cam_hw_disable_ife(&ops, 0U);
+    qcom_cam_hw_disable_ife(&ops, 1U);
+    qcom_cam_hw_disable_ife(&ops, 2U);
+    qcom_cam_hw_disable_ipe0(&ops);
+    qcom_cam_hw_disable_bps(&ops);
+    qcom_cam_hw_disable_icp(&ops);
+    qcom_cam_hw_disable_sfe(&ops, 0U);
+    qcom_cam_hw_disable_sfe(&ops, 1U);
+    assert(hw->camcc_wr_cnt == cold_wr_before);
+
+    /* 0b. qcom_cam_hw_power_up enables ALL kalama-camera.dtsi CPAS clocks including DRV_XO & DRV_AHB! */
+    uint8_t fake_db[0x1000];
+    memset(fake_db, 0, sizeof(fake_db));
+    fake_db[4] = 0xDBU; fake_db[5] = 0x30U; fake_db[6] = 0x03U; fake_db[7] = 0x0CU;
+    fake_db[8] = 1U; fake_db[12] = 0x00U; fake_db[13] = 0x04U; fake_db[14] = 3U;
+    const char *min_names[3] = { "xo.lvl", "mxc.lvl", "mmcx.lvl" };
+    for (uint32_t i = 0U; i < 3U; i++) {
+        uint8_t *e = fake_db + 144U + 24U * i;
+        memcpy(e, min_names[i], strlen(min_names[i]));
+        e[16] = (uint8_t)(i + 1U); e[18] = 3U;
+        e[20] = 6U; e[22] = (uint8_t)(8U * i);
+        uint8_t *d = fake_db + 144U + 0x400U + 8U * i;
+        d[0] = 0x40U; d[2] = 0x80U; d[5] = 1U;
+    }
+    QcomCamBringupState bst;
+    assert(qcom_cam_hw_power_up(&ops, fake_db, sizeof(fake_db), 2U, &bst) == 0);
+    assert((hw->camcc_regs[CAMCC_CORE_AHB_CBCR / 4U] & 1U) == 1U);
+    assert((hw->camcc_regs[CAMCC_DRV_XO_CBCR / 4U] & 1U) == 1U);
+    assert((hw->camcc_regs[CAMCC_DRV_AHB_CBCR / 4U] & 1U) == 1U);
+    assert((hw->camcc_regs[CAMCC_CPAS_AHB_CBCR / 4U] & 1U) == 1U);
+    assert((hw->camcc_regs[CAMCC_CPAS_FAST_AHB_CBCR / 4U] & 1U) == 1U);
+    assert((hw->camcc_regs[CAMCC_CAMNOC_AXI_CBCR / 4U] & 1U) == 1U);
+    hw->titan_gdscr_writes = 0U;
 
     /* 1. Region info lookup across all 39 regions */
     uint64_t pa = 0ULL;
@@ -967,7 +1052,8 @@ static void test_camnoc_qos_clocks_and_mm0(void)
     hw->tlmm_io[FUXI_CAM_GPIO_VANA_TELE]  = 2U;
 
     qcom_cam_hw_idle_collapse(&ops, &ps);
-    assert(ps.mm0_bcm_vote == 0U && ps.mm1_bcm_vote == 0U);
+    /* MM0 drops to 0; MM1 is preserved because UniXNU-fuxi FuxiMmRails refcounts MM1 between Video and Camera! */
+    assert(ps.mm0_bcm_vote == 0U && ps.mm1_bcm_vote == SM8550_CAM_BCM_MM1_MULTI_VOTE);
     assert(hw->tlmm_io[FUXI_CAM_GPIO_AVDD1_WIDE] == 0U);
     assert(hw->tlmm_io[FUXI_CAM_GPIO_AVDD2_WIDE] == 0U);
     assert(hw->tlmm_io[FUXI_CAM_GPIO_VANA_ULTRA] == 0U);

@@ -386,6 +386,15 @@ int  qcom_cam_pipeline_select_rear(QcomCamPipeline *p, QcomCamSensorId sensor_id
 int  qcom_cam_pipeline_set_mode(QcomCamPipeline *p, uint32_t idx, QcomCamModeId mode);
 
 /* ---- Pure-Hardware Titan 780 Zero-Copy Pipeline APIs ---- */
+typedef void (*QcomCamHwInitStageFn)(void *ctx, int stage);
+
+int  qcom_cam_pipeline_init_hw_zero_copy_ex(QcomCamPipeline *p,
+                                            const QcomCamSmmuMemOps *smmu_mem,
+                                            const QcomCamIcpPilOps *icp_pil,
+                                            const QcomCamIcpMemMap *icp_mem,
+                                            QcomCamGyroWindowFn gyro_fn, void *gyro_ctx,
+                                            QcomCamHwDoneFn done_fn, void *done_ctx,
+                                            QcomCamHwInitStageFn stage_fn, void *stage_ctx);
 int  qcom_cam_pipeline_init_hw_zero_copy(QcomCamPipeline *p,
                                          const QcomCamSmmuMemOps *smmu_mem,
                                          const QcomCamIcpPilOps *icp_pil,
