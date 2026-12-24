@@ -332,8 +332,8 @@ class AppleH16CamIn : public IOService {
     uint32_t  fLogSelCount = 0U;
     uint32_t  fLogBufCount = 0U;
 
-    PreMappedSurface fPreMapped[kPreMapCap]{};
-    QueuedBuffer     fQueue[kPendingBufCap]{};
+    PreMappedSurface *fPreMapped = nullptr;
+    QueuedBuffer     *fQueue = nullptr;
     uint32_t         fQueueHead = 0U;
     uint32_t         fQueueTail = 0U;
     uint32_t         fQueueCount = 0U;
@@ -636,12 +636,33 @@ class AppleH16CamIn : public IOService {
     }
 
 public:
+    void free() override {
+        if (fPreMapped) {
+            IOFree(fPreMapped, kPreMapCap * sizeof(PreMappedSurface));
+            fPreMapped = nullptr;
+        }
+        if (fQueue) {
+            IOFree(fQueue, kPendingBufCap * sizeof(QueuedBuffer));
+            fQueue = nullptr;
+        }
+        OSSafeReleaseNULL(fSurfaceRoot);
+        if (fLock) {
+            IOLockFree(fLock);
+            fLock = nullptr;
+        }
+        IOService::free();
+    }
+
     bool startH16Service(IORegistryEntry *ispNub) {
         fLock = IOLockAlloc();
-        if (!fLock) {
+        fPreMapped = static_cast<PreMappedSurface *>(IOMalloc(kPreMapCap * sizeof(PreMappedSurface)));
+        fQueue = static_cast<QueuedBuffer *>(IOMalloc(kPendingBufCap * sizeof(QueuedBuffer)));
+        if (!fLock || !fPreMapped || !fQueue) {
             native_h16_stats[0] = -2;
             return false;
         }
+        memset(fPreMapped, 0, kPreMapCap * sizeof(PreMappedSurface));
+        memset(fQueue, 0, kPendingBufCap * sizeof(QueuedBuffer));
 
         unsigned plat_arg = FUXI_H16_PLATFORM_V57;
         if (PE_parse_boot_argn("h16-plat", &plat_arg, sizeof(plat_arg)) ||
@@ -1421,6 +1442,8 @@ public:
 
 OSDefineMetaClassAndStructors(AppleH16CamIn, IOService)
 OSDefineMetaClassAndStructors(AppleH16CamInUserClient, IOUserClient)
+static_assert(sizeof(AppleH16CamIn) <= 4096U, "AppleH16CamIn instance must fit well below 16 KiB OSMetaClass limit");
+static_assert(sizeof(AppleH16CamInUserClient) <= 4096U, "AppleH16CamInUserClient instance must fit well below 16 KiB OSMetaClass limit");
 
 extern "C" void fuxi_apple_h16_camin_start(void)
 {
