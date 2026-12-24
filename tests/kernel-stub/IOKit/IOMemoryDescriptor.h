@@ -19,6 +19,15 @@ public:
     virtual IOByteCount getLength() const { return 0U; }
     virtual IOReturn prepare(IOOptionBits = 0U) { return kIOReturnSuccess; }
     virtual IOReturn complete(IOOptionBits = 0U) { return kIOReturnSuccess; }
+    virtual addr64_t getPhysicalSegment(IOByteCount offset, IOByteCount *length, IOOptionBits options = 0U) {
+        (void)offset; (void)options;
+        if (length) *length = 0U;
+        return 0ULL;
+    }
+    virtual IOReturn performOperation(IOOptionBits options, IOByteCount offset, IOByteCount length) {
+        (void)options; (void)offset; (void)length;
+        return kIOReturnSuccess;
+    }
     virtual IOByteCount readBytes(IOByteCount offset, void *bytes, IOByteCount length) {
         (void)offset; (void)bytes; (void)length; return 0U;
     }
@@ -26,6 +35,7 @@ public:
         (void)offset; (void)bytes; (void)length; return 0U;
     }
     virtual IOMemoryMap *map(IOOptionBits = 0U) { return nullptr; }
+    virtual void retain() const {}
     virtual void release() {}
 };
 #endif

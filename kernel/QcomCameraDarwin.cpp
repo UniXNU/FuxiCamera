@@ -1,12 +1,16 @@
 /*
- * QcomCameraDarwin.cpp - XNU/IOKit kernel bridge for Xiaomi 13 (fuxi) SM8550 4-camera stack.
+ * QcomCameraDarwin.cpp - 100% Pure-Hardware Zero-Copy XNU/IOKit Kernel Bridge for
+ * Xiaomi 13 (fuxi) SM8550 Titan 780 4-Camera Stack.
  *
- * Lock hierarchy (strictly outer -> inner, zero locks in ISR):
- *   Level 1: gCam.streamLock[0..3]  (per-stream lifecycle, DMA pool, AF/AE/ISP)
- *   Level 2: gCam.hwLock            (CAM_CC, TLMM, CSID_WRAPPER, RPMh, refcounts)
+ * ZERO CPU pixel computation / ZERO SWAR ISP worker pool in the live camera path!
+ *
+ * Strict Lock Hierarchy (outer -> inner; ZERO IOLock / smmu_lock inside hard ISRs!):
+ *   Level 1: gCam.streamLock[0..3]  (per-stream lifecycle, workspace, 3A/AF/OIS)
+ *   Level 1.5: gCam.boardLock       (0->1 wake / 1->0 idle collapse, MM rail, ICP boot, gyro demand)
+ *   Level 2: gCam.hwLock            (CAM_CC, TLMM, CAMNOC, RPMh via ops->hw_lock)
  *   Level 3: gCam.cciLock[0..1]     (independent CCI0 & CCI1 controller locks)
  *   Level 4: sm8550_apps_smmu_lock  (APPS SMMU & RPMh TCS leaf lock)
- *   Level 5: Lock-free atomic 3-slot RAW/PD mailbox in CSID0/LITE1/LITE0/CSID1 ISRs
+ *   Level 5: gCam.irqLock           (IOSimpleLock, ISR-safe metadata / target FIFO)
  */
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -25,6 +29,20 @@ bool sm8550_apps_smmu_lock(void) __attribute__((weak_import));
 void sm8550_apps_smmu_unlock(void) __attribute__((weak_import));
 int  armcpu_spi_attach(uint32_t spi, bool level, void (*handler)(void *), void *ctx,
                        uint32_t *out_intid, uint64_t *out_flags) __attribute__((weak_import));
+
+/* Weak kernel-to-kernel hooks resolved automatically by UniXNU-fuxi board package:
+ *   - fuxi_cam_load_icp_pil: loads & authenticates CAMERA_ICP.mbn (PAS_ID=0x21) into
+ *     TZ-protected &camera_mem (camera_region@9b300000, 8 MiB), returning its PA/size.
+ *   - HLOS fw_uncached (7 MiB at CB_ICP 0xC000_0000) holds SECHEAP/QTBL/Q0/Q1/Q2/SFR. */
+int      fuxi_cam_load_icp_pil(uint64_t *out_fw_pa, uint32_t *out_fw_bytes) __attribute__((weak_import));
+void     fuxi_cam_shutdown_icp_pil(void) __attribute__((weak_import));
+int      fuxi_mm_rail_get(uint32_t client_bit) __attribute__((weak_import));
+void     fuxi_mm_rail_put(uint32_t client_bit) __attribute__((weak_import));
+/* Exact merged QcomQshSensors ABI (interval_us, batch_us, enable) */
+int      qcom_qsh_gyro_camera_demand(uint32_t interval_us, uint32_t batch_us, int enable) __attribute__((weak_import));
+uint32_t qcom_qsh_gyro_read_window(uint64_t t_start, uint64_t t_end,
+                                   void *out_samples, uint32_t max_samples) __attribute__((weak_import));
+
 /* Optional weak hooks into UniXNU/QcomPmicFlash (PM8550B dual-LED flash/torch driver) */
 bool qcom_pmic_flash_available(void) __attribute__((weak_import));
 int  qcom_pmic_flash_set_torch(uint32_t level_milli) __attribute__((weak_import));
@@ -34,32 +52,58 @@ int  qcom_pmic_flash_strobe(uint32_t per_chan_ma, uint32_t duration_ms) __attrib
 int  qcom_pmic_flash_strobe_cct(uint32_t total_ma, uint32_t warm_permille, uint32_t duration_ms) __attribute__((weak_import));
 int  qcom_pmic_flash_strobe_end(bool restore_torch) __attribute__((weak_import));
 int  qcom_pmic_flash_off(void) __attribute__((weak_import));
+
 volatile int32_t native_camera_stats[16];
+volatile int32_t native_camera_hw_stats[12];
 }
 
 namespace {
 
-constexpr size_t   kMaxTotalCamDmaBytes = 192u * 1024u * 1024u; /* 192 MiB bounded cap (8/12 GB SKU safe) */
-constexpr uint64_t kDmaMask40           = 0x000000FFFFFFFF00ull; /* 40-bit PA, 256 B aligned */
+constexpr size_t   kMaxTotalCamDmaBytes = 256u * 1024u * 1024u;
+constexpr uint64_t kDmaMask40Page       = 0x000000FFFFFFF000ull; /* 40-bit PA, 4 KiB aligned */
 constexpr uint32_t kDefaultTcsIdx       = 2u;
-/* Official Xiaomi 13 camxoverridesettings.txt flash/torch currents:
- * overrideFlashTorchCurrent=90, overrideFlashPreviewLightCurrent=90, overrideFlashSnapshotLightCurrent=400 */
+constexpr uint32_t kMmRailClientCamBit  = 1u;
+constexpr uint32_t kGyroInterval400HzUs = 2500u;
+constexpr uint32_t kCdmBufBytes         = 16384u; /* 4,096 words per ping-pong RT-CDM buffer */
+constexpr uint32_t kMaxSmmuPtSlots      = QCOM_CAM_SMMU_MAX_PT_PAGES * QCOM_CAM_SMMU_CB_COUNT;
+constexpr uint32_t kCamSpiCount         = 14u;
+
+/* Official Xiaomi 13 camxoverridesettings.txt flash/torch currents */
 constexpr uint32_t kTorchMaPerChan     = 90u;
 constexpr uint32_t kPreFlashMaPerChan  = 90u;
 constexpr uint32_t kMainFlashMaPerChan = 400u;
 constexpr uint32_t kMainFlashMs        = 200u;
-constexpr uint32_t kMinParallelRows    = 128u; /* Use 4 Gold-core workers for >= 128-row frames */
 
-struct IspWorkerPool {
-    volatile int32_t  started       = 0;
-    volatile int32_t  stopRequested = 0;
-    volatile int32_t  aliveCount    = 0;
-    volatile int32_t  busy          = 0;
-    volatile uint32_t jobGen        = 0u;
-    volatile uint32_t activeBands   = 0u;
-    volatile int32_t  remaining     = 0;
-    uint32_t          workerIds[QCOM_CAM_ISP_WORKERS]{};
-    QcomCamIspJob     job{};
+enum SpiKind : uint8_t {
+    kSpiCsid = 0u,
+    kSpiVfe  = 1u,
+    kSpiCdm  = 2u,
+    kSpiIcp  = 3u,
+};
+
+struct SpiAttachSpec {
+    uint16_t spi;
+    uint8_t  level;
+    uint8_t  kind;
+    uint32_t hwIdx; /* Region ID for CSID/VFE, CDM engine index 0..4 for RT_CDM, 0 for ICP */
+};
+
+/* Pure-integer RO table placed in __DATA,__firmware (0 B in __TEXT,__const & __DATA_CONST!) */
+static const SpiAttachSpec kCamSpis[kCamSpiCount] QCOM_CAM_RO_DATA = {
+    { SM8550_CAM_SPI_CSID0,      1u, kSpiCsid, QCOM_CAM_REG_CSID0 },
+    { SM8550_CAM_SPI_CSID1,      1u, kSpiCsid, QCOM_CAM_REG_CSID1 },
+    { SM8550_CAM_SPI_CSID2,      1u, kSpiCsid, QCOM_CAM_REG_CSID2 },
+    { SM8550_CAM_SPI_CSID_LITE0, 1u, kSpiCsid, QCOM_CAM_REG_CSID_LITE0 },
+    { SM8550_CAM_SPI_CSID_LITE1, 1u, kSpiCsid, QCOM_CAM_REG_CSID_LITE1 },
+    { SM8550_CAM_SPI_VFE0,       1u, kSpiVfe,  QCOM_CAM_REG_VFE0 },
+    { SM8550_CAM_SPI_VFE1,       1u, kSpiVfe,  QCOM_CAM_REG_VFE1 },
+    { SM8550_CAM_SPI_VFE2,       1u, kSpiVfe,  QCOM_CAM_REG_VFE2 },
+    { SM8550_CAM_SPI_RT_CDM0,    1u, kSpiCdm,  0u },
+    { SM8550_CAM_SPI_RT_CDM1,    1u, kSpiCdm,  1u },
+    { SM8550_CAM_SPI_RT_CDM2,    1u, kSpiCdm,  2u },
+    { SM8550_CAM_SPI_RT_CDM3,    1u, kSpiCdm,  3u },
+    { SM8550_CAM_SPI_RT_CDM4,    1u, kSpiCdm,  4u },
+    { SM8550_CAM_SPI_ICP,        0u, kSpiIcp,  0u }, /* GIC_SPI 463 edge-rising */
 };
 
 struct MmioRegion {
@@ -69,11 +113,34 @@ struct MmioRegion {
 };
 
 struct DmaBuf {
-    IOBufferMemoryDescriptor *desc  = nullptr;
-    IOMemoryMap              *map   = nullptr;
-    uint8_t                  *va    = nullptr;
-    uint64_t                  pa    = 0;
-    size_t                    bytes = 0;
+    IOBufferMemoryDescriptor *desc      = nullptr;
+    IOMemoryMap              *map       = nullptr;
+    uint8_t                  *va        = nullptr;
+    uint64_t                  pa        = 0;
+    uint64_t                  iova      = 0;
+    uint64_t                  iovaBytes = 0;
+    uint32_t                  cbMask    = 0;
+    uint32_t                  poolId    = 0;
+    size_t                    bytes     = 0;
+};
+
+struct SmmuPtSlot {
+    IOBufferMemoryDescriptor *desc = nullptr;
+    IOMemoryMap              *map  = nullptr;
+    void                     *va   = nullptr;
+    uint64_t                  pa   = 0;
+    bool                      used = false;
+};
+
+struct StreamHwWorkspace {
+    DmaBuf   scratch{};
+    DmaBuf   tp10[QCOM_CAM_TP10_RING_SLOTS]{};
+    uint32_t tp10_slots = 0u;
+    DmaBuf   cdm[QCOM_CAM_CDM_PING_PONG]{};
+    DmaBuf   cdm_sec[QCOM_CAM_CDM_PING_PONG]{};
+    DmaBuf   lut{};
+    DmaBuf   stats{};
+    DmaBuf   icp_work{};
 };
 
 struct StreamDmaPool {
@@ -87,28 +154,60 @@ struct StreamDmaPool {
 
 struct CameraBridge {
     IOLock           *streamLock[QCOM_CAM_ACTIVE_STREAMS]{};
+    IOLock           *boardLock = nullptr;
     IOLock           *hwLock = nullptr;
     IOLock           *cciLock[2]{};
+    IOSimpleLock     *irqLock = nullptr;
     MmioRegion        reg[QCOM_CAM_REG_COUNT]{};
     MmioRegion        cmdDb{};
+    DmaBuf            icpHfiUncached{}; /* 7 MiB CB_ICP 0xC000_0000 fw_uncached (SECHEAP/QTBL/Q0/Q1/Q2/SFR) */
+    uint64_t          icpPilPa    = 0ull; /* TZ-loaded &camera_mem PA (0x9B300000 on fuxi) */
+    uint32_t          icpPilBytes = 0u;   /* TZ-loaded &camera_mem size (<= 8 MiB) */
+    QcomCamIcpMemMap  icpMem{};
+    QcomCamIcpPilOps  icpPil{};
+    QcomCamSmmuMemOps smmuMem{};
+    bool              icpHfiMapped = false;
+    bool              mmRailHeld  = false;
+    bool              gyroDemanded = false;
+
+    SmmuPtSlot        ptSlots[kMaxSmmuPtSlots]{};
+    StreamHwWorkspace hwWork[QCOM_CAM_ACTIVE_STREAMS]{};
     StreamDmaPool     streamDma[QCOM_CAM_ACTIVE_STREAMS]{};
     volatile size_t   totalDmaBytes = 0u;
     QcomCamPipeline   pipe{};
-    uint32_t          irqIntid[QCOM_CAM_ACTIVE_STREAMS]{};
-    bool              irqAttached[QCOM_CAM_ACTIVE_STREAMS]{};
+    uint32_t          irqIntid[kCamSpiCount]{};
+    bool              irqAttached[kCamSpiCount]{};
     bool              initialized = false;
     QcomCamFlashMode  flashMode[QCOM_CAM_ACTIVE_STREAMS]{};
     volatile uint32_t frameSeq[QCOM_CAM_ACTIVE_STREAMS]{};
     volatile uint32_t pdSeq[QCOM_CAM_ACTIVE_STREAMS]{};
-    volatile int32_t  inflightIsp[QCOM_CAM_ACTIVE_STREAMS]{};
-    IspWorkerPool     ispPool{};
+
+    /* Single RT hardware completion worker thread (ZERO CPU pixel math!) */
+    volatile int32_t  workerStarted = 0;
+    volatile int32_t  workerStop    = 0;
+    volatile int32_t  workerAlive   = 0;
+    volatile uint32_t workerSeq     = 0u;
+
+    /* External completion callback (e.g. FuxiAppleH16CamIn zero-copy bridge) */
+    QcomCamHwDoneFn   extDoneCb  = nullptr;
+    void             *extDoneCtx = nullptr;
 };
 
 CameraBridge gCam;
 
+inline size_t align4k(size_t n)
+{
+    return (n + 4095u) & ~static_cast<size_t>(4095u);
+}
+
 inline size_t align16k(size_t n)
 {
     return (n + 16383u) & ~static_cast<size_t>(16383u);
+}
+
+inline uint32_t align64(uint32_t n)
+{
+    return (n + 63u) & ~63u;
 }
 
 #if defined(__aarch64__) && !defined(QCOM_CAM_HOST_STUB)
@@ -155,6 +254,24 @@ inline void dcacheInval(const void *addr, size_t len)
 #endif
 }
 
+void dmaWriteBarrier(void *)
+{
+#if defined(__aarch64__) && !defined(QCOM_CAM_HOST_STUB)
+    __asm__ volatile("dsb ishst" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+}
+
+void dmaReadBarrier(void *)
+{
+#if defined(__aarch64__) && !defined(QCOM_CAM_HOST_STUB)
+    __asm__ volatile("dsb ishld" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+}
+
 inline size_t frameInvalBytes(const QcomCamStreamState &s)
 {
     const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s.sensor_id, s.mode_id);
@@ -179,6 +296,10 @@ uint32_t mmioRd32(void *ctx, uint32_t region, uint32_t off)
     return v;
 }
 
+#ifdef QCOM_CAM_HOST_STUB
+extern "C" void qcom_cam_host_mmio_write_hook(uint32_t region, uint32_t off, uint32_t val) __attribute__((weak_import));
+#endif
+
 void mmioWr32(void *ctx, uint32_t region, uint32_t off, uint32_t val)
 {
     auto *b = static_cast<CameraBridge *>(ctx);
@@ -190,6 +311,11 @@ void mmioWr32(void *ctx, uint32_t region, uint32_t off, uint32_t val)
     *reinterpret_cast<volatile uint32_t *>(b->reg[region].va + off) = val;
 #if defined(__aarch64__) && !defined(QCOM_CAM_HOST_STUB)
     __asm__ volatile("dsb sy" ::: "memory");
+#endif
+#ifdef QCOM_CAM_HOST_STUB
+    if (&qcom_cam_host_mmio_write_hook != nullptr) {
+        qcom_cam_host_mmio_write_hook(region, off, val);
+    }
 #endif
 }
 
@@ -241,12 +367,144 @@ void opsHwUnlock(void *ctx)
     }
 }
 
+/* ---- Real QcomCamSmmuMemOps (4 KiB contiguous page-table pages + dc civac + dsb sy) ---- */
+int smmuAllocPtPage(void *, void **out_va, uint64_t *out_pa)
+{
+    if (!out_va || !out_pa) return -1;
+    uint32_t free_idx = kMaxSmmuPtSlots;
+    for (uint32_t i = 0u; i < kMaxSmmuPtSlots; i++) {
+        if (!gCam.ptSlots[i].used) {
+            free_idx = i;
+            break;
+        }
+    }
+    if (free_idx >= kMaxSmmuPtSlots) return -2;
+
+    const IOOptionBits opts = static_cast<IOOptionBits>(kIODirectionInOut) |
+                              static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous);
+    IOBufferMemoryDescriptor *desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+        kernel_task, opts, QCOM_CAM_SMMU_PAGE_SIZE, kDmaMask40Page);
+    if (!desc) return -3;
+    if (desc->prepare() != kIOReturnSuccess) {
+        desc->release();
+        return -4;
+    }
+    IOByteCount segLen = 0u;
+    const addr64_t pa = desc->getPhysicalSegment(0u, &segLen, static_cast<IOOptionBits>(kIOMemoryMapperNone));
+    if (!pa || (pa & QCOM_CAM_SMMU_PAGE_MASK) != 0ull || segLen < QCOM_CAM_SMMU_PAGE_SIZE) {
+        desc->complete();
+        desc->release();
+        return -5;
+    }
+    IOMemoryMap *map = desc->createMappingInTask(kernel_task, 0u, static_cast<IOOptionBits>(kIOMapAnywhere));
+    if (!map) {
+        desc->complete();
+        desc->release();
+        return -6;
+    }
+    void *va = reinterpret_cast<void *>(map->getVirtualAddress());
+    if (!va) {
+        map->release();
+        desc->complete();
+        desc->release();
+        return -7;
+    }
+    memset(va, 0, QCOM_CAM_SMMU_PAGE_SIZE);
+    dcacheCleanInv(va, QCOM_CAM_SMMU_PAGE_SIZE);
+
+    gCam.ptSlots[free_idx].desc = desc;
+    gCam.ptSlots[free_idx].map  = map;
+    gCam.ptSlots[free_idx].va   = va;
+    gCam.ptSlots[free_idx].pa   = static_cast<uint64_t>(pa);
+    gCam.ptSlots[free_idx].used = true;
+    *out_va = va;
+    *out_pa = static_cast<uint64_t>(pa);
+    return 0;
+}
+
+void smmuFreePtPage(void *, void *va, uint64_t pa)
+{
+    for (uint32_t i = 0u; i < kMaxSmmuPtSlots; i++) {
+        if (gCam.ptSlots[i].used && gCam.ptSlots[i].va == va && gCam.ptSlots[i].pa == pa) {
+            if (gCam.ptSlots[i].map) gCam.ptSlots[i].map->release();
+            if (gCam.ptSlots[i].desc) {
+                gCam.ptSlots[i].desc->complete();
+                gCam.ptSlots[i].desc->release();
+            }
+            gCam.ptSlots[i] = SmmuPtSlot{};
+            return;
+        }
+    }
+}
+
+void smmuCleanPtPage(void *, void *va, uint64_t, size_t len)
+{
+    dcacheCleanInv(va, len);
+}
+
+/* ---- ICP v2 TZ PIL Bridge -> UniXNU-fuxi weak hooks (camera_region@9b300000, PAS_ID=0x21) ---- */
+int icpLoadAndAuthPil(void *, uint32_t pas_id, uint64_t, uint32_t)
+{
+    (void)pas_id;
+    if (&fuxi_cam_load_icp_pil == nullptr) return -1;
+    uint64_t fw_pa = 0ull;
+    uint32_t fw_bytes = 0u;
+    const int rc = fuxi_cam_load_icp_pil(&fw_pa, &fw_bytes);
+    if (rc == 0) {
+        gCam.icpPilPa    = fw_pa;
+        gCam.icpPilBytes = fw_bytes;
+    }
+    return rc;
+}
+
+int icpShutdownPil(void *, uint32_t)
+{
+    if (&fuxi_cam_shutdown_icp_pil != nullptr) {
+        fuxi_cam_shutdown_icp_pil();
+    }
+    gCam.icpPilPa    = 0ull;
+    gCam.icpPilBytes = 0u;
+    return 0;
+}
+
+/* ---- 400 Hz QSH Gyro Bridge -> UniXNU-fuxi QcomQshSensors weak hook ---- */
+uint32_t readQshGyroWindow(void *, uint64_t t_start, uint64_t t_end,
+                           QcomCamGyroSample *out_samples, uint32_t max_samples)
+{
+    if (&qcom_qsh_gyro_read_window == nullptr || !out_samples || max_samples == 0u) return 0u;
+    return qcom_qsh_gyro_read_window(t_start, t_end, out_samples, max_samples);
+}
+
+/* ---- Hardware Zero-Copy Completion Dispatch -> FuxiAppleH16CamIn ---- */
+void onPipelineHwDone(void *, uint32_t stream_idx, const QcomCamZeroCopyTarget *target, int status)
+{
+    if (stream_idx < QCOM_CAM_ACTIVE_STREAMS) {
+        __atomic_fetch_add(&gCam.frameSeq[stream_idx], 1u, __ATOMIC_RELEASE);
+        thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.frameSeq[stream_idx])));
+    }
+    QcomCamHwDoneFn cb = nullptr;
+    void *ctx = nullptr;
+    if (gCam.irqLock) {
+        IOInterruptState st = IOSimpleLockLockDisableInterrupt(gCam.irqLock);
+        cb  = gCam.extDoneCb;
+        ctx = gCam.extDoneCtx;
+        IOSimpleLockUnlockEnableInterrupt(gCam.irqLock, st);
+    }
+    if (cb) {
+        cb(ctx, stream_idx, target, status);
+    }
+}
+
 bool allocAllLocks()
 {
+    gCam.boardLock  = IOLockAlloc();
     gCam.hwLock     = IOLockAlloc();
     gCam.cciLock[0] = IOLockAlloc();
     gCam.cciLock[1] = IOLockAlloc();
-    bool ok = (gCam.hwLock != nullptr && gCam.cciLock[0] != nullptr && gCam.cciLock[1] != nullptr);
+    gCam.irqLock    = IOSimpleLockAlloc();
+    bool ok = (gCam.boardLock != nullptr && gCam.hwLock != nullptr &&
+               gCam.cciLock[0] != nullptr && gCam.cciLock[1] != nullptr &&
+               gCam.irqLock != nullptr);
     for (uint32_t i = 0u; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
         gCam.streamLock[i] = IOLockAlloc();
         if (!gCam.streamLock[i]) ok = false;
@@ -268,9 +526,17 @@ void freeAllLocks()
             gCam.cciLock[c] = nullptr;
         }
     }
+    if (gCam.boardLock) {
+        IOLockFree(gCam.boardLock);
+        gCam.boardLock = nullptr;
+    }
     if (gCam.hwLock) {
         IOLockFree(gCam.hwLock);
         gCam.hwLock = nullptr;
+    }
+    if (gCam.irqLock) {
+        IOSimpleLockFree(gCam.irqLock);
+        gCam.irqLock = nullptr;
     }
 }
 
@@ -298,6 +564,23 @@ void unmapRegion(MmioRegion &r)
     r.sz = 0u;
 }
 
+bool mapAllHardware()
+{
+    for (uint32_t r = 0u; r < QCOM_CAM_REG_COUNT; r++) {
+        uint64_t pa = 0ull;
+        uint32_t sz = 0u;
+        if (qcom_cam_hw_region_info(r, &pa, &sz) != 0) return false;
+        if (!mapRegion(gCam.reg[r], pa, sz)) return false;
+    }
+    return mapRegion(gCam.cmdDb, SM8550_CAM_PA_CMD_DB, SM8550_CAM_SZ_CMD_DB);
+}
+
+void unmapAllHardware()
+{
+    for (uint32_t i = 0u; i < QCOM_CAM_REG_COUNT; i++) unmapRegion(gCam.reg[i]);
+    unmapRegion(gCam.cmdDb);
+}
+
 bool tryReserveDmaBudget(size_t bytes)
 {
     size_t cur = __atomic_load_n(&gCam.totalDmaBytes, __ATOMIC_ACQUIRE);
@@ -318,43 +601,43 @@ void releaseDmaBudget(size_t bytes)
     __atomic_sub_fetch(&gCam.totalDmaBytes, bytes, __ATOMIC_RELEASE);
 }
 
-bool allocDmaBuf(DmaBuf &d, size_t bytes)
+bool allocDmaBuf(DmaBuf &d, size_t bytes, uint64_t physMask = kDmaMask40Page)
 {
-    if (bytes == 0u || !tryReserveDmaBudget(bytes)) return false;
+    const size_t sz = align4k(bytes);
+    if (sz == 0u || !tryReserveDmaBudget(sz)) return false;
     const IOOptionBits opts = static_cast<IOOptionBits>(kIODirectionInOut) |
                               static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous);
-    d.desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, opts, bytes, kDmaMask40);
+    d.desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, opts, sz, physMask);
     if (!d.desc) {
-        releaseDmaBudget(bytes);
+        releaseDmaBudget(sz);
         return false;
     }
     if (d.desc->prepare() != kIOReturnSuccess) {
         d.desc->release();
         d.desc = nullptr;
-        releaseDmaBudget(bytes);
+        releaseDmaBudget(sz);
         return false;
     }
     IOByteCount segLen = 0u;
     const addr64_t pa = d.desc->getPhysicalSegment(0u, &segLen, static_cast<IOOptionBits>(kIOMemoryMapperNone));
-    if (!pa || (pa & 0xFFull) != 0ull || segLen < bytes || pa + bytes > VFE780_MAX_PA) {
+    if (!pa || (pa & 0xFFull) != 0ull || segLen < sz || pa + sz > VFE780_MAX_PA) {
         d.desc->complete();
         d.desc->release();
         d.desc = nullptr;
-        releaseDmaBudget(bytes);
+        releaseDmaBudget(sz);
         return false;
     }
-    const IOOptionBits mopts = static_cast<IOOptionBits>(kIOMapAnywhere);
-    d.map = d.desc->createMappingInTask(kernel_task, 0u, mopts);
+    d.map = d.desc->createMappingInTask(kernel_task, 0u, static_cast<IOOptionBits>(kIOMapAnywhere));
     if (!d.map) {
         d.desc->complete();
         d.desc->release();
         d.desc = nullptr;
-        releaseDmaBudget(bytes);
+        releaseDmaBudget(sz);
         return false;
     }
-    d.va = reinterpret_cast<uint8_t *>(d.map->getVirtualAddress());
-    d.pa = static_cast<uint64_t>(pa);
-    d.bytes = bytes;
+    d.va    = reinterpret_cast<uint8_t *>(d.map->getVirtualAddress());
+    d.pa    = static_cast<uint64_t>(pa);
+    d.bytes = sz;
     if (!d.va) {
         d.map->release();
         d.map = nullptr;
@@ -363,16 +646,39 @@ bool allocDmaBuf(DmaBuf &d, size_t bytes)
         d.desc = nullptr;
         d.pa = 0ull;
         d.bytes = 0u;
-        releaseDmaBudget(bytes);
+        releaseDmaBudget(sz);
         return false;
     }
-    memset(d.va, 0, bytes);
-    dcacheCleanInv(d.va, bytes);
+    memset(d.va, 0, sz);
+    dcacheCleanInv(d.va, sz);
+    return true;
+}
+
+bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId, QcomCamSmmuMemAttr attr)
+{
+    if (!allocDmaBuf(d, bytes, kDmaMask40Page)) return false;
+    QcomCamSmmuSgSeg seg{ d.pa, static_cast<uint64_t>(d.bytes) };
+    uint64_t iova = 0ull, mapped = 0ull;
+    if (qcom_cam_smmu_map_sg_shared(&gCam.pipe.smmu, cbMask, poolId, &seg, 1u,
+                                    attr, QCOM_CAM_SMMU_PERM_RW, &iova, &mapped) != QCOM_CAM_SMMU_OK) {
+        if (d.map)  { d.map->release(); d.map = nullptr; }
+        if (d.desc) { d.desc->complete(); d.desc->release(); d.desc = nullptr; }
+        releaseDmaBudget(d.bytes);
+        d = DmaBuf{};
+        return false;
+    }
+    d.iova      = iova;
+    d.iovaBytes = mapped;
+    d.cbMask    = cbMask;
+    d.poolId    = poolId;
     return true;
 }
 
 void freeDmaBuf(DmaBuf &d)
 {
+    if (d.iova != 0ull && d.iovaBytes != 0ull && d.cbMask != 0u && gCam.pipe.smmu_ready) {
+        (void)qcom_cam_smmu_unmap_and_free(&gCam.pipe.smmu, d.cbMask, d.poolId, d.iova, d.iovaBytes);
+    }
     const size_t sz = d.bytes;
     if (d.map) {
         d.map->release();
@@ -383,96 +689,193 @@ void freeDmaBuf(DmaBuf &d)
         d.desc->release();
         d.desc = nullptr;
     }
-    d.va    = nullptr;
-    d.pa    = 0ull;
-    d.bytes = 0u;
+    d = DmaBuf{};
     if (sz > 0u) {
         releaseDmaBudget(sz);
     }
+}
+
+void freeStreamHwWorkspace(uint32_t idx)
+{
+    if (idx >= QCOM_CAM_ACTIVE_STREAMS) return;
+    StreamHwWorkspace &w = gCam.hwWork[idx];
+    freeDmaBuf(w.scratch);
+    for (uint32_t i = 0u; i < QCOM_CAM_TP10_RING_SLOTS; i++) freeDmaBuf(w.tp10[i]);
+    w.tp10_slots = 0u;
+    for (uint32_t i = 0u; i < QCOM_CAM_CDM_PING_PONG; i++) {
+        freeDmaBuf(w.cdm[i]);
+        freeDmaBuf(w.cdm_sec[i]);
+    }
+    freeDmaBuf(w.lut);
+    freeDmaBuf(w.stats);
+    freeDmaBuf(w.icp_work);
+}
+
+bool allocAndAttachHwWorkspace(uint32_t idx, const QcomCamSensorModeDesc *m)
+{
+    if (idx >= QCOM_CAM_ACTIVE_STREAMS || !m || !gCam.pipe.smmu_ready) return false;
+    freeStreamHwWorkspace(idx);
+
+    StreamHwWorkspace &w = gCam.hwWork[idx];
+    QcomCamStreamHwBuffers bufs{};
+
+    /* 1. Reusable scratch sink (WB-IS, CB_IFE | CB_ICP): IFE MNDS23 scales down to <= 1280x720 on empty queue */
+    const uint32_t sw = (m->raw_width > 1280u) ? 1280u : (m->raw_width & ~1u);
+    const uint32_t sh = (m->raw_height > 720u) ? 720u  : (m->raw_height & ~1u);
+    const uint32_t s_str = align64(sw);
+    const size_t y_bytes = static_cast<size_t>(s_str) * static_cast<size_t>(sh);
+    const size_t uv_off  = align4k(y_bytes);
+    const size_t scr_sz  = align16k(uv_off + static_cast<size_t>(s_str) * static_cast<size_t>(sh / 2u));
+    if (!allocMappedDmaBuf(w.scratch, scr_sz,
+                           QCOM_CAM_SMMU_CB_MASK_IFE | QCOM_CAM_SMMU_CB_MASK_ICP,
+                           QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
+        freeStreamHwWorkspace(idx);
+        return false;
+    }
+    bufs.scratch_y_iova  = w.scratch.iova;
+    bufs.scratch_uv_iova = w.scratch.iova + uv_off;
+    bufs.scratch_stride  = s_str;
+    bufs.scratch_w       = sw;
+    bufs.scratch_h       = sh;
+
+    /* 2. Ping-pong RT-CDM 2.1 command buffers (CB_CDM, WB-IS, 32-bit) */
+    const bool need_dual = (m->raw_width > IFE780_SINGLE_LINE_BUF_MAX);
+    for (uint32_t b = 0u; b < QCOM_CAM_CDM_PING_PONG; b++) {
+        if (!allocMappedDmaBuf(w.cdm[b], kCdmBufBytes, QCOM_CAM_SMMU_CB_MASK_CDM,
+                               QCOM_CAM_SMMU_POOL_CDM_IO, QCOM_CAM_SMMU_MEM_WB_IS)) {
+            freeStreamHwWorkspace(idx);
+            return false;
+        }
+        bufs.cdm_va[b]   = reinterpret_cast<uint32_t *>(w.cdm[b].va);
+        bufs.cdm_iova[b] = static_cast<uint32_t>(w.cdm[b].iova);
+        if (need_dual) {
+            if (!allocMappedDmaBuf(w.cdm_sec[b], kCdmBufBytes, QCOM_CAM_SMMU_CB_MASK_CDM,
+                                   QCOM_CAM_SMMU_POOL_CDM_IO, QCOM_CAM_SMMU_MEM_WB_IS)) {
+                freeStreamHwWorkspace(idx);
+                return false;
+            }
+            bufs.cdm_sec_va[b]   = reinterpret_cast<uint32_t *>(w.cdm_sec[b].va);
+            bufs.cdm_sec_iova[b] = static_cast<uint32_t>(w.cdm_sec[b].iova);
+        }
+    }
+    bufs.cdm_cap_words = kCdmBufBytes / 4u;
+
+    /* 3. DMI LUT slab shared across CB_CDM (IFE RT-CDM) and CB_ICP (IPE/BPS embedded CDM) */
+    if (!allocMappedDmaBuf(w.lut, QCOM_CAM_LUT_SLAB_BYTES,
+                           QCOM_CAM_SMMU_CB_MASK_CDM | QCOM_CAM_SMMU_CB_MASK_ICP,
+                           QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
+        freeStreamHwWorkspace(idx);
+        return false;
+    }
+    bufs.lut_va    = reinterpret_cast<uint32_t *>(w.lut.va);
+    bufs.lut_iova  = static_cast<uint32_t>(w.lut.iova);
+    bufs.lut_bytes = QCOM_CAM_LUT_SLAB_BYTES;
+
+    /* 4. Hardware 3A/AFD/CAF10/LTM/FD stats slab shared across CB_IFE and CB_ICP (WB-IS) */
+    if (!allocMappedDmaBuf(w.stats, QCOM_CAM_STATS_SLAB_BYTES,
+                           QCOM_CAM_SMMU_CB_MASK_IFE | QCOM_CAM_SMMU_CB_MASK_ICP,
+                           QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
+        freeStreamHwWorkspace(idx);
+        return false;
+    }
+    bufs.stats_va    = w.stats.va;
+    bufs.stats_iova  = w.stats.iova;
+    bufs.stats_bytes = QCOM_CAM_STATS_SLAB_BYTES;
+
+    /* 5. Path A / Path C: 4-slot UBWC 4.0 TP10 ring + ICP indirect/striping/ICA workspace */
+    if (gCam.pipe.icp_ready && m->max_fps < 120u) {
+        QcomCamIfe780UbwcLayout lay{};
+        if (qcom_cam_ife780_calc_ubwc_planes(IFE780_FMT_UBWC_TP10, m->raw_width, m->raw_height, 0u, &lay) == 0 &&
+            lay.total_bytes > 0u) {
+            const size_t tp_sz = align16k(lay.total_bytes);
+            uint32_t allocated = 0u;
+            for (uint32_t s = 0u; s < QCOM_CAM_TP10_RING_SLOTS; s++) {
+                if (allocMappedDmaBuf(w.tp10[s], tp_sz,
+                                      QCOM_CAM_SMMU_CB_MASK_IFE | QCOM_CAM_SMMU_CB_MASK_ICP,
+                                      QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
+                    bufs.tp10_iova[s] = w.tp10[s].iova;
+                    allocated++;
+                } else {
+                    break;
+                }
+            }
+            w.tp10_slots         = allocated;
+            bufs.tp10_slots      = allocated;
+            bufs.tp10_slot_bytes = static_cast<uint32_t>(tp_sz);
+        }
+
+        if (allocMappedDmaBuf(w.icp_work, QCOM_CAM_ICP_WORK_SLAB_BYTES,
+                              QCOM_CAM_SMMU_CB_MASK_ICP,
+                              QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
+            bufs.icp_work_va    = w.icp_work.va;
+            bufs.icp_work_iova  = static_cast<uint32_t>(w.icp_work.iova);
+            bufs.icp_work_bytes = QCOM_CAM_ICP_WORK_SLAB_BYTES;
+        }
+    }
+
+    if (qcom_cam_pipeline_attach_hw_workspace(&gCam.pipe, idx, &bufs) != 0) {
+        freeStreamHwWorkspace(idx);
+        return false;
+    }
+    return true;
 }
 
 void freeStreamPool(uint32_t idx)
 {
     if (idx >= QCOM_CAM_ACTIVE_STREAMS) return;
     StreamDmaPool &pool = gCam.streamDma[idx];
-    for (uint32_t i = 0u; i < QCOM_CAM_RAW_RING_SLOTS; i++) {
-        freeDmaBuf(pool.raw[i]);
-    }
-    for (uint32_t i = 0u; i < QCOM_CAM_PD_RING_SLOTS; i++) {
-        freeDmaBuf(pool.pd[i]);
-    }
+    for (uint32_t i = 0u; i < QCOM_CAM_RAW_RING_SLOTS; i++) freeDmaBuf(pool.raw[i]);
+    for (uint32_t i = 0u; i < QCOM_CAM_PD_RING_SLOTS; i++)  freeDmaBuf(pool.pd[i]);
     pool.raw_slots = 0u;
     pool.pd_slots  = 0u;
     pool.raw_bytes = 0u;
     pool.pd_bytes  = 0u;
 }
 
-bool allocAndAttachStreamPool(uint32_t idx, size_t raw_need, size_t pd_need)
+uint32_t countActiveStreams()
 {
-    if (idx >= QCOM_CAM_ACTIVE_STREAMS || raw_need == 0u) return false;
-    freeStreamPool(idx);
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
+        if (__atomic_load_n(&gCam.pipe.streams[i].streaming, __ATOMIC_ACQUIRE) != 0) n++;
+    }
+    return n;
+}
 
-    StreamDmaPool &pool = gCam.streamDma[idx];
-    const size_t raw_sz = align16k(raw_need);
-    const size_t pd_sz  = (pd_need > 0u) ? align16k(pd_need) : 0u;
-
-    /* Allocate 3-slot zero-tear RAW ring (graceful fallback to 2 slots under extreme memory pressure) */
-    uint32_t rslots = 0u;
-    for (uint32_t i = 0u; i < QCOM_CAM_RAW_RING_SLOTS; i++) {
-        if (allocDmaBuf(pool.raw[i], raw_sz)) {
-            rslots++;
-        } else {
-            break;
+void ensureActiveBoardResourcesLocked()
+{
+    if (!gCam.mmRailHeld) {
+        if (&fuxi_mm_rail_get != nullptr) {
+            (void)fuxi_mm_rail_get(kMmRailClientCamBit);
         }
+        gCam.mmRailHeld = true;
     }
-    if (rslots < 2u) {
-        freeStreamPool(idx);
-        return false;
+    qcom_cam_pipeline_wake(&gCam.pipe);
+    if (gCam.icpHfiMapped && !gCam.pipe.icp_ready && &fuxi_cam_load_icp_pil != nullptr) {
+        (void)qcom_cam_pipeline_boot_icp(&gCam.pipe, &gCam.icpPil, &gCam.icpMem, QCOM_CAM_CLK_SVS);
     }
-    pool.raw_slots = rslots;
-    pool.raw_bytes = raw_sz;
-
-    uint8_t *raw_vas[QCOM_CAM_RAW_RING_SLOTS]{};
-    uint64_t raw_pas[QCOM_CAM_RAW_RING_SLOTS]{};
-    for (uint32_t i = 0u; i < rslots; i++) {
-        raw_vas[i] = pool.raw[i].va;
-        raw_pas[i] = pool.raw[i].pa;
-    }
-    if (qcom_cam_pipeline_attach_raw_ring(&gCam.pipe, idx, raw_vas, raw_pas,
-                                          rslots, static_cast<uint32_t>(raw_sz)) != 0) {
-        freeStreamPool(idx);
-        return false;
-    }
-
-    /* Allocate 3-slot (or 2-slot fallback) PD ring when sensor mode emits PDAF packets */
-    if (pd_sz > 0u) {
-        uint32_t pslots = 0u;
-        for (uint32_t i = 0u; i < QCOM_CAM_PD_RING_SLOTS; i++) {
-            if (allocDmaBuf(pool.pd[i], pd_sz)) {
-                pslots++;
-            } else {
-                break;
-            }
+    if (!gCam.gyroDemanded) {
+        if (&qcom_qsh_gyro_camera_demand != nullptr) {
+            (void)qcom_qsh_gyro_camera_demand(kGyroInterval400HzUs, 0u, 1);
         }
-        if (pslots >= 2u) {
-            uint8_t *pd_vas[QCOM_CAM_PD_RING_SLOTS]{};
-            uint64_t pd_pas[QCOM_CAM_PD_RING_SLOTS]{};
-            for (uint32_t i = 0u; i < pslots; i++) {
-                pd_vas[i] = pool.pd[i].va;
-                pd_pas[i] = pool.pd[i].pa;
-            }
-            if (qcom_cam_pipeline_attach_pd_ring(&gCam.pipe, idx, pd_vas, pd_pas,
-                                                 pslots, static_cast<uint32_t>(pd_sz)) == 0) {
-                pool.pd_slots = pslots;
-                pool.pd_bytes = pd_sz;
-            } else {
-                for (uint32_t i = 0u; i < pslots; i++) freeDmaBuf(pool.pd[i]);
-            }
-        } else {
-            for (uint32_t i = 0u; i < pslots; i++) freeDmaBuf(pool.pd[i]);
-        }
+        gCam.gyroDemanded = true;
     }
-    return true;
+}
+
+void releaseIdleBoardResourcesLocked()
+{
+    if (gCam.gyroDemanded) {
+        if (&qcom_qsh_gyro_camera_demand != nullptr) {
+            (void)qcom_qsh_gyro_camera_demand(0u, 0u, 0);
+        }
+        gCam.gyroDemanded = false;
+    }
+    qcom_cam_pipeline_idle(&gCam.pipe);
+    if (gCam.mmRailHeld) {
+        if (&fuxi_mm_rail_put != nullptr) {
+            fuxi_mm_rail_put(kMmRailClientCamBit);
+        }
+        gCam.mmRailHeld = false;
+    }
 }
 
 void syncStats()
@@ -492,90 +895,110 @@ void syncStats()
     native_camera_stats[13] = static_cast<int32_t>(gCam.pipe.streams[1].isr_count);
     native_camera_stats[14] = static_cast<int32_t>(gCam.pipe.smmu_cb);
     native_camera_stats[15] = static_cast<int32_t>(gCam.pipe.cci0_ver);
+
+    QcomCamHwTelemetry hw{};
+    qcom_cam_pipeline_get_hw_telemetry(&gCam.pipe, &hw);
+    native_camera_hw_stats[0]  = static_cast<int32_t>(hw.hw_mode);
+    native_camera_hw_stats[1]  = static_cast<int32_t>(hw.smmu_ready);
+    native_camera_hw_stats[2]  = static_cast<int32_t>(hw.icp_ready);
+    native_camera_hw_stats[3]  = static_cast<int32_t>(hw.cdm_submits);
+    native_camera_hw_stats[4]  = static_cast<int32_t>(hw.ife_frames);
+    native_camera_hw_stats[5]  = static_cast<int32_t>(hw.ipe_frames);
+    native_camera_hw_stats[6]  = static_cast<int32_t>(hw.bps_frames);
+    native_camera_hw_stats[7]  = static_cast<int32_t>(hw.zero_copy_done);
+    native_camera_hw_stats[8]  = static_cast<int32_t>(hw.scratch_drops);
+    native_camera_hw_stats[9]  = static_cast<int32_t>(hw.afd_hz);
+    native_camera_hw_stats[10] = static_cast<int32_t>(hw.ois_mode);
+    native_camera_hw_stats[11] = static_cast<int32_t>(hw.eis_samples);
 }
 
-/* Lock-free Level-5 ISR dispatcher: ZERO IOLocks acquired! */
-void csidIrqDispatch(uint32_t idx)
+/* ---- Hard ISR Dispatcher (ZERO IOLock, ZERO smmu_lock!) ---- */
+void camSpiIsr(void *arg)
 {
-    int rawReady = 0;
-    int pdReady  = 0;
-    if (qcom_cam_pipeline_isr_ex(&gCam.pipe, idx, &rawReady, &pdReady)) {
-        if (rawReady) {
-            __atomic_fetch_add(&gCam.frameSeq[idx], 1u, __ATOMIC_RELEASE);
-            thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.frameSeq[idx])));
-        }
-        if (pdReady) {
-            __atomic_fetch_add(&gCam.pdSeq[idx], 1u, __ATOMIC_RELEASE);
-            thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.pdSeq[idx])));
-        }
+    const auto *spec = static_cast<const SpiAttachSpec *>(arg);
+    if (!spec) return;
+
+    int handled = 0;
+    if (spec->kind == kSpiCsid) {
+        uint32_t smask = 0u;
+        handled = qcom_cam_pipeline_hw_csid_isr(&gCam.pipe, spec->hwIdx, &smask);
+    } else if (spec->kind == kSpiVfe) {
+        uint32_t sidx = 0xFFFFFFFFu;
+        handled = qcom_cam_pipeline_hw_vfe_isr(&gCam.pipe, spec->hwIdx, &sidx);
+    } else if (spec->kind == kSpiCdm) {
+        handled = qcom_cam_pipeline_hw_cdm_isr(&gCam.pipe, spec->hwIdx);
+    } else if (spec->kind == kSpiIcp) {
+        handled = qcom_cam_pipeline_hw_icp_isr(&gCam.pipe);
+    }
+
+    if (handled) {
+        __atomic_add_fetch(&gCam.workerSeq, 1u, __ATOMIC_RELEASE);
+        thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.workerSeq)));
     }
     syncStats();
 }
 
-/* Route each CSID SPI to its native 1:1 slot (or legacy select_rear slot 0 if aliased). */
-void csidIrqDispatchForSensor(QcomCamSensorId sid)
+/* ---- Single RT Hardware Completion Thread (3A/AFD/ICA411/IPE/CDM/drain — ZERO CPU pixels!) ---- */
+void hwWorkerEntry(void *, wait_result_t)
 {
-    const uint32_t nat = static_cast<uint32_t>(sid);
-    if (nat < QCOM_CAM_ACTIVE_STREAMS &&
-        __atomic_load_n(&gCam.pipe.streams[nat].streaming, __ATOMIC_ACQUIRE) != 0 &&
-        gCam.pipe.streams[nat].sensor_id == sid) {
-        csidIrqDispatch(nat);
-        return;
+    thread_set_thread_name(current_thread(), "fuxi-cam-hw");
+    uint32_t seenSeq = 0u;
+    event_t ev = reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.workerSeq));
+
+    for (;;) {
+        uint32_t curSeq = __atomic_load_n(&gCam.workerSeq, __ATOMIC_ACQUIRE);
+        if (curSeq == seenSeq) {
+            if (__atomic_load_n(&gCam.workerStop, __ATOMIC_ACQUIRE) != 0) break;
+            (void)assert_wait(ev, THREAD_UNINT);
+            curSeq = __atomic_load_n(&gCam.workerSeq, __ATOMIC_ACQUIRE);
+            if (curSeq != seenSeq || __atomic_load_n(&gCam.workerStop, __ATOMIC_ACQUIRE) != 0) {
+                (void)thread_wakeup_thread(ev, current_thread());
+            }
+            (void)thread_block(THREAD_CONTINUE_NULL);
+            continue;
+        }
+        seenSeq = curSeq;
+        (void)qcom_camera_hw_process_pending();
     }
-    if (sid != QCOM_CAM_FRONT &&
-        __atomic_load_n(&gCam.pipe.streams[0].streaming, __ATOMIC_ACQUIRE) != 0 &&
-        gCam.pipe.streams[0].sensor_id == sid) {
-        csidIrqDispatch(0u);
+
+    if (__atomic_sub_fetch(&gCam.workerAlive, 1, __ATOMIC_ACQ_REL) == 0) {
+        thread_wakeup(reinterpret_cast<event_t>(const_cast<int32_t *>(&gCam.workerAlive)));
+    }
+    thread_terminate(current_thread());
+}
+
+void startHwWorker()
+{
+    if (__atomic_exchange_n(&gCam.workerStarted, 1, __ATOMIC_ACQ_REL) != 0) return;
+    __atomic_store_n(&gCam.workerStop, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&gCam.workerSeq, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gCam.workerAlive, 1, __ATOMIC_RELEASE);
+    thread_t th = nullptr;
+    if (kernel_thread_start(hwWorkerEntry, nullptr, &th) == KERN_SUCCESS) {
+        if (th) thread_deallocate(th);
+    } else {
+        __atomic_store_n(&gCam.workerAlive, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&gCam.workerStarted, 0, __ATOMIC_RELEASE);
     }
 }
 
-void csid0Isr(void *)     { csidIrqDispatchForSensor(QCOM_CAM_REAR_MAIN); }
-void csidLite1Isr(void *) { csidIrqDispatchForSensor(QCOM_CAM_FRONT); }
-void csidLite0Isr(void *) { csidIrqDispatchForSensor(QCOM_CAM_REAR_ULTRA); }
-void csid1Isr(void *)     { csidIrqDispatchForSensor(QCOM_CAM_REAR_TELE); }
-
-struct RegEntry {
-    uint32_t id;
-    uint64_t pa;
-    size_t   sz;
-};
-
-static const RegEntry kRegs[] QCOM_CAM_RO_DATA = {
-    { QCOM_CAM_REG_APPS_RSC,     SM8550_CAM_PA_APPS_RSC,     SM8550_CAM_SZ_APPS_RSC },
-    { QCOM_CAM_REG_GCC,          SM8550_CAM_PA_GCC,          SM8550_CAM_SZ_GCC },
-    { QCOM_CAM_REG_TLMM,         SM8550_CAM_PA_TLMM,         SM8550_CAM_SZ_TLMM },
-    { QCOM_CAM_REG_CAMCC,        SM8550_CAM_PA_CAMCC,        SM8550_CAM_SZ_CAMCC },
-    { QCOM_CAM_REG_CCI0,         SM8550_CAM_PA_CCI0,         SM8550_CAM_SZ_CCI },
-    { QCOM_CAM_REG_CCI1,         SM8550_CAM_PA_CCI1,         SM8550_CAM_SZ_CCI },
-    { QCOM_CAM_REG_CSIPHY0,      SM8550_CAM_PA_CSIPHY0,      SM8550_CAM_SZ_CSIPHY },
-    { QCOM_CAM_REG_CSIPHY1,      SM8550_CAM_PA_CSIPHY1,      SM8550_CAM_SZ_CSIPHY },
-    { QCOM_CAM_REG_CSIPHY2,      SM8550_CAM_PA_CSIPHY2,      SM8550_CAM_SZ_CSIPHY },
-    { QCOM_CAM_REG_CSIPHY4,      SM8550_CAM_PA_CSIPHY4,      SM8550_CAM_SZ_CSIPHY },
-    { QCOM_CAM_REG_CSID_LITE0,   SM8550_CAM_PA_CSID_LITE0,   SM8550_CAM_SZ_CSID_LITE },
-    { QCOM_CAM_REG_CSID_LITE1,   SM8550_CAM_PA_CSID_LITE1,   SM8550_CAM_SZ_CSID_LITE },
-    { QCOM_CAM_REG_VFE_LITE0,    SM8550_CAM_PA_VFE_LITE0,    SM8550_CAM_SZ_VFE_LITE },
-    { QCOM_CAM_REG_VFE_LITE1,    SM8550_CAM_PA_VFE_LITE1,    SM8550_CAM_SZ_VFE_LITE },
-    { QCOM_CAM_REG_APPS_SMMU,    SM8550_CAM_PA_APPS_SMMU,    SM8550_CAM_SZ_APPS_SMMU },
-    { QCOM_CAM_REG_CSID_WRAPPER, SM8550_CAM_PA_CSID_WRAPPER, SM8550_CAM_SZ_CSID_WRAPPER },
-    { QCOM_CAM_REG_CSID0,        SM8550_CAM_PA_CSID0,        SM8550_CAM_SZ_CSID },
-    { QCOM_CAM_REG_CSID1,        SM8550_CAM_PA_CSID1,        SM8550_CAM_SZ_CSID },
-    { QCOM_CAM_REG_VFE0,         SM8550_CAM_PA_VFE0,         SM8550_CAM_SZ_VFE },
-    { QCOM_CAM_REG_VFE1,         SM8550_CAM_PA_VFE1,         SM8550_CAM_SZ_VFE },
-};
-static constexpr uint32_t kCoreRegCount = static_cast<uint32_t>(sizeof(kRegs) / sizeof(kRegs[0]));
-
-bool mapAllHardware()
+void stopHwWorker()
 {
-    for (uint32_t i = 0u; i < kCoreRegCount; i++) {
-        if (!mapRegion(gCam.reg[kRegs[i].id], kRegs[i].pa, kRegs[i].sz)) return false;
+    if (__atomic_load_n(&gCam.workerStarted, __ATOMIC_ACQUIRE) == 0) return;
+    __atomic_store_n(&gCam.workerStop, 1, __ATOMIC_RELEASE);
+    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.workerSeq)));
+    event_t aliveEv = reinterpret_cast<event_t>(const_cast<int32_t *>(&gCam.workerAlive));
+    for (int tries = 0; tries < 200; tries++) {
+        if (__atomic_load_n(&gCam.workerAlive, __ATOMIC_ACQUIRE) <= 0) break;
+        thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.workerSeq)));
+        (void)assert_wait(aliveEv, THREAD_UNINT);
+        if (__atomic_load_n(&gCam.workerAlive, __ATOMIC_ACQUIRE) <= 0) {
+            (void)thread_wakeup_thread(aliveEv, current_thread());
+        }
+        (void)thread_block(THREAD_CONTINUE_NULL);
     }
-    return mapRegion(gCam.cmdDb, SM8550_CAM_PA_CMD_DB, SM8550_CAM_SZ_CMD_DB);
-}
-
-void unmapAllHardware()
-{
-    for (uint32_t i = 0u; i < QCOM_CAM_REG_COUNT; i++) unmapRegion(gCam.reg[i]);
-    unmapRegion(gCam.cmdDb);
+    __atomic_store_n(&gCam.workerStarted, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&gCam.workerStop, 0, __ATOMIC_RELEASE);
 }
 
 uint32_t waitForSeq(volatile uint32_t *seqPtr, uint32_t prev, uint32_t timeout_ms)
@@ -592,11 +1015,6 @@ uint32_t waitForSeq(volatile uint32_t *seqPtr, uint32_t prev, uint32_t timeout_m
         cur = __atomic_load_n(seqPtr, __ATOMIC_ACQUIRE);
     }
     return cur;
-}
-
-uint32_t waitForFrame(uint32_t idx, uint32_t prev, uint32_t timeout_ms)
-{
-    return waitForSeq(&gCam.frameSeq[idx], prev, timeout_ms);
 }
 
 bool flashHookAvailable()
@@ -626,239 +1044,10 @@ void flashSetOff()
 
 uint32_t cctToWarmPermille(uint32_t cct_k)
 {
-    /* Blend dual warm/cool LED ratio smoothly from Chromatix scene CCT (2500K -> 800, 6500K -> 200) */
     if (cct_k == 0u) return 500u;
     if (cct_k <= 2500u) return 800u;
     if (cct_k >= 6500u) return 200u;
     return 800u - ((cct_k - 2500u) * 600u) / 4000u;
-}
-
-void ispWorkerEntry(void *arg, wait_result_t)
-{
-    const uint32_t wid = *static_cast<const uint32_t *>(arg);
-    char tname[16];
-    tname[0]  = 'f'; tname[1]  = 'u'; tname[2]  = 'x'; tname[3]  = 'i';
-    tname[4]  = '-'; tname[5]  = 'c'; tname[6]  = 'a'; tname[7]  = 'm';
-    tname[8]  = '-'; tname[9]  = 'i'; tname[10] = 's'; tname[11] = 'p';
-    tname[12] = static_cast<char>('0' + (wid & 3u));
-    tname[13] = '\0';
-    thread_set_thread_name(current_thread(), tname);
-
-    uint32_t seenGen = 0u;
-    event_t jobEv = reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.ispPool.jobGen));
-
-    for (;;) {
-        uint32_t curGen = __atomic_load_n(&gCam.ispPool.jobGen, __ATOMIC_ACQUIRE);
-        if (curGen == seenGen) {
-            if (__atomic_load_n(&gCam.ispPool.stopRequested, __ATOMIC_ACQUIRE) != 0) {
-                break;
-            }
-            (void)assert_wait(jobEv, THREAD_UNINT);
-            curGen = __atomic_load_n(&gCam.ispPool.jobGen, __ATOMIC_ACQUIRE);
-            if (curGen != seenGen || __atomic_load_n(&gCam.ispPool.stopRequested, __ATOMIC_ACQUIRE) != 0) {
-                (void)thread_wakeup_thread(jobEv, current_thread());
-            }
-            (void)thread_block(THREAD_CONTINUE_NULL);
-            continue;
-        }
-        seenGen = curGen;
-        const uint32_t bands = __atomic_load_n(&gCam.ispPool.activeBands, __ATOMIC_ACQUIRE);
-        if (wid < bands) {
-            qcom_cam_isp_job_run_band(&gCam.ispPool.job, wid);
-        }
-        if (__atomic_sub_fetch(&gCam.ispPool.remaining, 1, __ATOMIC_ACQ_REL) == 0) {
-            thread_wakeup(reinterpret_cast<event_t>(const_cast<int32_t *>(&gCam.ispPool.remaining)));
-        }
-    }
-
-    if (__atomic_sub_fetch(&gCam.ispPool.aliveCount, 1, __ATOMIC_ACQ_REL) == 0) {
-        thread_wakeup(reinterpret_cast<event_t>(const_cast<int32_t *>(&gCam.ispPool.aliveCount)));
-    }
-    thread_terminate(current_thread());
-}
-
-void startIspWorkerPool()
-{
-    if (__atomic_exchange_n(&gCam.ispPool.started, 1, __ATOMIC_ACQ_REL) != 0) return;
-    __atomic_store_n(&gCam.ispPool.stopRequested, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&gCam.ispPool.jobGen, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&gCam.ispPool.activeBands, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&gCam.ispPool.remaining, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&gCam.ispPool.busy, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&gCam.ispPool.aliveCount, 0, __ATOMIC_RELEASE);
-
-    uint32_t spawned = 0u;
-    for (uint32_t i = 0u; i < QCOM_CAM_ISP_WORKERS; i++) {
-        gCam.ispPool.workerIds[i] = i;
-        __atomic_add_fetch(&gCam.ispPool.aliveCount, 1, __ATOMIC_ACQ_REL);
-        thread_t th = nullptr;
-        if (kernel_thread_start(ispWorkerEntry, &gCam.ispPool.workerIds[i], &th) == KERN_SUCCESS) {
-            if (th) thread_deallocate(th);
-            spawned++;
-        } else {
-            __atomic_sub_fetch(&gCam.ispPool.aliveCount, 1, __ATOMIC_ACQ_REL);
-        }
-    }
-    if (spawned == 0u) {
-        __atomic_store_n(&gCam.ispPool.started, 0, __ATOMIC_RELEASE);
-    }
-}
-
-void stopIspWorkerPool()
-{
-    if (__atomic_load_n(&gCam.ispPool.started, __ATOMIC_ACQUIRE) == 0) return;
-    __atomic_store_n(&gCam.ispPool.stopRequested, 1, __ATOMIC_RELEASE);
-    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.ispPool.jobGen)));
-
-    event_t aliveEv = reinterpret_cast<event_t>(const_cast<int32_t *>(&gCam.ispPool.aliveCount));
-    for (int tries = 0; tries < 200; tries++) {
-        if (__atomic_load_n(&gCam.ispPool.aliveCount, __ATOMIC_ACQUIRE) <= 0) break;
-        thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.ispPool.jobGen)));
-        (void)assert_wait(aliveEv, THREAD_UNINT);
-        if (__atomic_load_n(&gCam.ispPool.aliveCount, __ATOMIC_ACQUIRE) <= 0) {
-            (void)thread_wakeup_thread(aliveEv, current_thread());
-        }
-        (void)thread_block(THREAD_CONTINUE_NULL);
-    }
-    __atomic_store_n(&gCam.ispPool.started, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&gCam.ispPool.stopRequested, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&gCam.ispPool.busy, 0, __ATOMIC_RELEASE);
-}
-
-void dispatchIspPoolBands(void *, uint32_t bandCount)
-{
-    const int32_t workers = __atomic_load_n(&gCam.ispPool.aliveCount, __ATOMIC_ACQUIRE);
-    if (workers != static_cast<int32_t>(QCOM_CAM_ISP_WORKERS) || bandCount <= 1u) {
-        qcom_cam_isp_job_run_sync(&gCam.ispPool.job);
-        return;
-    }
-    __atomic_store_n(&gCam.ispPool.activeBands, bandCount, __ATOMIC_RELEASE);
-    __atomic_store_n(&gCam.ispPool.remaining, workers, __ATOMIC_RELEASE);
-    __atomic_add_fetch(&gCam.ispPool.jobGen, 1u, __ATOMIC_ACQ_REL);
-    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.ispPool.jobGen)));
-
-    event_t doneEv = reinterpret_cast<event_t>(const_cast<int32_t *>(&gCam.ispPool.remaining));
-    while (__atomic_load_n(&gCam.ispPool.remaining, __ATOMIC_ACQUIRE) > 0) {
-        (void)assert_wait(doneEv, THREAD_UNINT);
-        if (__atomic_load_n(&gCam.ispPool.remaining, __ATOMIC_ACQUIRE) <= 0) {
-            (void)thread_wakeup_thread(doneEv, current_thread());
-        }
-        (void)thread_block(THREAD_CONTINUE_NULL);
-    }
-}
-
-void waitStreamInflightIsp(uint32_t idx)
-{
-    event_t ev = reinterpret_cast<event_t>(const_cast<int32_t *>(&gCam.inflightIsp[idx]));
-    for (int tries = 0; tries < 200; tries++) {
-        if (__atomic_load_n(&gCam.inflightIsp[idx], __ATOMIC_ACQUIRE) <= 0) break;
-        (void)assert_wait(ev, THREAD_UNINT);
-        if (__atomic_load_n(&gCam.inflightIsp[idx], __ATOMIC_ACQUIRE) <= 0) {
-            (void)thread_wakeup_thread(ev, current_thread());
-        }
-        (void)thread_block(THREAD_CONTINUE_NULL);
-    }
-}
-
-/* Execute Chromatix SWAR ISP outside streamLock (4 Gold-core workers for >=128-row frames) */
-int runStreamIsp(uint32_t idx, QcomCamIspOutputFmt fmt,
-                 uint8_t *plane0, uint32_t stride0,
-                 uint8_t *plane1, uint32_t stride1,
-                 uint32_t dst_w, uint32_t dst_h,
-                 uint32_t frameSeq, bool run3A)
-{
-    IOLockLock(gCam.streamLock[idx]);
-    QcomCamStreamState &s = gCam.pipe.streams[idx];
-    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s.sensor_id, s.mode_id);
-    if (!m || s.hw_frames == 0u) {
-        IOLockUnlock(gCam.streamLock[idx]);
-        return -2;
-    }
-    const uint8_t *raw_va = nullptr;
-    uint32_t raw_bytes = 0u;
-    if (qcom_cam_pipeline_acquire_raw_slot(&gCam.pipe, idx, &raw_va, &raw_bytes) != 0 ||
-        !raw_va || raw_bytes < m->raw_bytes) {
-        IOLockUnlock(gCam.streamLock[idx]);
-        return -2;
-    }
-
-    qcom_cam_pipeline_sync_frame_isp_cfg(&gCam.pipe, idx, frameSeq);
-    QcomCamIspConfig cfgSnap = s.isp_cfg;
-    QcomCamAwbState  awbSnap = s.awb;
-    cfgSnap.awb_state = &awbSnap;
-    const uint32_t raw_w      = m->raw_width;
-    const uint32_t raw_h      = m->raw_height;
-    const uint32_t raw_stride = m->raw_stride;
-    const size_t   inval_len  = frameInvalBytes(s);
-    const uint8_t  prev_awb_lock = s.awb.locked;
-    const uint8_t  prev_awb_man  = s.awb.manual_gains;
-
-    __atomic_add_fetch(&gCam.inflightIsp[idx], 1, __ATOMIC_ACQ_REL);
-    IOLockUnlock(gCam.streamLock[idx]);
-
-    /* Cache invalidation and full 4-core SWAR ISP run completely outside streamLock */
-    dcacheInval(raw_va, inval_len);
-
-    const bool wantParallel = (dst_h >= kMinParallelRows &&
-                               __atomic_load_n(&gCam.ispPool.aliveCount, __ATOMIC_ACQUIRE) ==
-                                   static_cast<int32_t>(QCOM_CAM_ISP_WORKERS));
-    bool claimedPool = false;
-    if (wantParallel) {
-        int32_t expected = 0;
-        claimedPool = __atomic_compare_exchange_n(&gCam.ispPool.busy, &expected, 1, false,
-                                                  __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-    }
-
-    QcomCamCompactStats stats{};
-    QcomCamIspMetrics   met{};
-    int rc = 0;
-
-    if (claimedPool) {
-        rc = qcom_cam_isp_job_prepare(&gCam.ispPool.job, raw_va, raw_w, raw_h, raw_stride,
-                                      &cfgSnap, fmt, plane0, stride0, plane1, stride1,
-                                      dst_w, dst_h, QCOM_CAM_ISP_WORKERS,
-                                      nullptr, nullptr, &stats);
-        if (rc == 0) {
-            qcom_cam_isp_job_execute(&gCam.ispPool.job, dispatchIspPoolBands, nullptr, &met);
-        }
-        __atomic_store_n(&gCam.ispPool.busy, 0, __ATOMIC_RELEASE);
-    } else {
-        QcomCamIspJob localJob{};
-        rc = qcom_cam_isp_job_prepare(&localJob, raw_va, raw_w, raw_h, raw_stride,
-                                      &cfgSnap, fmt, plane0, stride0, plane1, stride1,
-                                      dst_w, dst_h, 1u, nullptr, nullptr, &stats);
-        if (rc == 0) {
-            qcom_cam_isp_job_execute(&localJob, nullptr, nullptr, &met);
-        }
-    }
-
-    IOLockLock(gCam.streamLock[idx]);
-    if (rc == 0) {
-        s.last_metrics = met;
-        s.last_stats   = stats;
-        if (s.awb.locked == prev_awb_lock && s.awb.manual_gains == prev_awb_man) {
-            s.awb = awbSnap;
-        }
-        if (run3A) {
-            /* Always step unified AE so locked/manual modes keep lux & pending ring fresh with 0 I2C writes */
-            (void)qcom_cam_pipeline_step_ae_unified(&gCam.pipe, idx, &stats, frameSeq);
-            if (s.af.auto_enabled) {
-                if (s.pd_active && s.pd_frames > 0u) {
-                    const uint8_t *pd_va = nullptr;
-                    uint32_t pd_len = 0u;
-                    if (qcom_cam_pipeline_acquire_pd_slot(&gCam.pipe, idx, &pd_va, &pd_len) == 0 && pd_va) {
-                        dcacheInval(pd_va, pd_len);
-                    }
-                }
-                (void)qcom_cam_pipeline_step_af(&gCam.pipe, idx);
-            }
-        }
-    }
-    if (__atomic_sub_fetch(&gCam.inflightIsp[idx], 1, __ATOMIC_ACQ_REL) == 0) {
-        thread_wakeup(reinterpret_cast<event_t>(const_cast<int32_t *>(&gCam.inflightIsp[idx])));
-    }
-    IOLockUnlock(gCam.streamLock[idx]);
-    return rc;
 }
 
 } // namespace
@@ -918,29 +1107,68 @@ extern "C" int qcom_camera_probe(void)
     }
     native_camera_stats[0] = 1;
 
-    /* Attach all 4 dedicated CSID SPIs (CSID0 601, CSID_LITE1 376, CSID_LITE0 605, CSID1 603) */
+    /* Initialize 4-CB Stage-1 4 KiB SMMU + 13-NIU CAMNOC SmartQoS + 5x RT-CDM 2.1 */
+    gCam.smmuMem.ctx           = &gCam;
+    gCam.smmuMem.alloc_pt_page = smmuAllocPtPage;
+    gCam.smmuMem.free_pt_page  = smmuFreePtPage;
+    gCam.smmuMem.clean_pt_page = smmuCleanPtPage;
+
+    const int hrc = qcom_cam_pipeline_init_hw_zero_copy(&gCam.pipe, &gCam.smmuMem,
+                                                        nullptr, nullptr,
+                                                        readQshGyroWindow, &gCam,
+                                                        onPipelineHwDone, &gCam);
+    if (hrc != 0) {
+        native_camera_stats[0] = -30 + hrc;
+        syncStats();
+        qcom_cam_pipeline_teardown_hw_zero_copy(&gCam.pipe);
+        unmapAllHardware();
+        freeAllLocks();
+        return hrc;
+    }
+
+    /* Map HLOS 7 MiB fw_uncached (0xC000_0000: SECHEAP/QTBL/Q0/Q1/Q2/SFR) + QDSS (0xC070_0000)
+     * and boot CAMERA_ICP.mbn via TZ PIL PAS_ID=0x21 in camera_region@9b300000 if board hook exists. */
+    if (&fuxi_cam_load_icp_pil != nullptr) {
+        if (allocDmaBuf(gCam.icpHfiUncached, QCOM_CAM_SMMU_ICP_FW_SIZE, kDmaMask40Page)) {
+            if (qcom_cam_smmu_map_icp_fw(&gCam.pipe.smmu, gCam.icpHfiUncached.pa,
+                                         QCOM_CAM_SMMU_ICP_FW_SIZE) == QCOM_CAM_SMMU_OK &&
+                qcom_cam_smmu_map_icp_qdss(&gCam.pipe.smmu) == QCOM_CAM_SMMU_OK) {
+                gCam.icpHfiMapped = true;
+                qcom_cam_icp_mem_map_defaults(
+                    &gCam.icpMem,
+                    reinterpret_cast<QcomCamHfiQueueTable *>(gCam.icpHfiUncached.va + 0x100000u),
+                    reinterpret_cast<uint32_t *>(gCam.icpHfiUncached.va + 0x200000u),
+                    reinterpret_cast<uint32_t *>(gCam.icpHfiUncached.va + 0x300000u),
+                    reinterpret_cast<uint32_t *>(gCam.icpHfiUncached.va + 0x400000u),
+                    reinterpret_cast<QcomCamHfiSfrHdr *>(gCam.icpHfiUncached.va + 0x500000u));
+                gCam.icpPil.ctx               = &gCam;
+                gCam.icpPil.load_and_auth_pil = icpLoadAndAuthPil;
+                gCam.icpPil.shutdown_pil      = icpShutdownPil;
+                gCam.icpPil.dma_wmb           = dmaWriteBarrier;
+                gCam.icpPil.dma_rmb           = dmaReadBarrier;
+                (void)qcom_cam_pipeline_boot_icp(&gCam.pipe, &gCam.icpPil, &gCam.icpMem, QCOM_CAM_CLK_SVS);
+            } else {
+                freeDmaBuf(gCam.icpHfiUncached);
+            }
+        }
+    }
+
+    /* Attach all 14 Titan 780 GIC SPIs (CSID0..2, CSID_LITE0..1, VFE0..2, RT_CDM0..4, ICP_CIRQ 463) */
     if (&armcpu_spi_attach) {
         uint64_t flags = 0u;
-        if (armcpu_spi_attach(32u + SM8550_CAM_SPI_CSID0, true, csid0Isr, nullptr,
-                              &gCam.irqIntid[0], &flags) == 0) {
-            gCam.irqAttached[0] = true;
-        }
-        if (armcpu_spi_attach(32u + SM8550_CAM_SPI_CSID_LITE1, true, csidLite1Isr, nullptr,
-                              &gCam.irqIntid[1], &flags) == 0) {
-            gCam.irqAttached[1] = true;
-        }
-        if (armcpu_spi_attach(32u + SM8550_CAM_SPI_CSID_LITE0, true, csidLite0Isr, nullptr,
-                              &gCam.irqIntid[2], &flags) == 0) {
-            gCam.irqAttached[2] = true;
-        }
-        if (armcpu_spi_attach(32u + SM8550_CAM_SPI_CSID1, true, csid1Isr, nullptr,
-                              &gCam.irqIntid[3], &flags) == 0) {
-            gCam.irqAttached[3] = true;
+        for (uint32_t i = 0u; i < kCamSpiCount; i++) {
+            if (armcpu_spi_attach(32u + static_cast<uint32_t>(kCamSpis[i].spi),
+                                  kCamSpis[i].level != 0u,
+                                  camSpiIsr,
+                                  const_cast<SpiAttachSpec *>(&kCamSpis[i]),
+                                  &gCam.irqIntid[i], &flags) == 0) {
+                gCam.irqAttached[i] = true;
+            }
         }
     }
 
     qcom_cam_pipeline_idle(&gCam.pipe);
-    startIspWorkerPool();
+    startHwWorker();
     gCam.initialized = true;
     native_camera_stats[0] = 2;
     syncStats();
@@ -953,20 +1181,92 @@ extern "C" void qcom_camera_shutdown(void)
     flashSetOff();
     for (uint32_t i = 0u; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
         if (gCam.streamLock[i]) IOLockLock(gCam.streamLock[i]);
-        qcom_cam_pipeline_stop(&gCam.pipe, i);
-        if (gCam.streamLock[i]) IOLockUnlock(gCam.streamLock[i]);
-        waitStreamInflightIsp(i);
-        if (gCam.streamLock[i]) IOLockLock(gCam.streamLock[i]);
+        qcom_cam_pipeline_stop_hw_zero_copy(&gCam.pipe, i);
+        qcom_cam_pipeline_detach_hw_workspace(&gCam.pipe, i);
+        freeStreamHwWorkspace(i);
         qcom_cam_pipeline_detach_rings(&gCam.pipe, i);
         freeStreamPool(i);
         if (gCam.streamLock[i]) IOLockUnlock(gCam.streamLock[i]);
     }
-    stopIspWorkerPool();
-    qcom_cam_pipeline_idle(&gCam.pipe);
+    stopHwWorker();
+    if (gCam.boardLock) IOLockLock(gCam.boardLock);
+    releaseIdleBoardResourcesLocked();
+    if (gCam.boardLock) IOLockUnlock(gCam.boardLock);
+
+    qcom_cam_pipeline_teardown_hw_zero_copy(&gCam.pipe);
+    freeDmaBuf(gCam.icpHfiUncached);
+    gCam.icpHfiMapped = false;
+    gCam.icpPilPa     = 0ull;
+    gCam.icpPilBytes  = 0u;
     unmapAllHardware();
     gCam.initialized = false;
     freeAllLocks();
     native_camera_stats[0] = 0;
+}
+
+extern "C" int qcom_camera_smmu_map_surface(const QcomCamSmmuSgSeg *segs, size_t seg_cnt,
+                                            uint32_t cb_mask, uint64_t *out_iova, uint64_t *out_bytes)
+{
+    if (!gCam.initialized || !gCam.pipe.smmu_ready || !segs || seg_cnt == 0u || !out_iova) {
+        return -1;
+    }
+    const uint32_t mask = cb_mask ? cb_mask : (QCOM_CAM_SMMU_CB_MASK_IFE | QCOM_CAM_SMMU_CB_MASK_ICP);
+    return qcom_cam_smmu_map_sg_shared(&gCam.pipe.smmu, mask, QCOM_CAM_SMMU_POOL_SURFACE_AUTO,
+                                       segs, seg_cnt, QCOM_CAM_SMMU_MEM_NC_OS,
+                                       QCOM_CAM_SMMU_PERM_RW, out_iova, out_bytes);
+}
+
+extern "C" int qcom_camera_smmu_unmap_surface(uint64_t iova, uint64_t bytes, uint32_t cb_mask)
+{
+    if (!gCam.initialized || !gCam.pipe.smmu_ready || iova == 0ull || bytes == 0ull) {
+        return -1;
+    }
+    const uint32_t mask = cb_mask ? cb_mask : (QCOM_CAM_SMMU_CB_MASK_IFE | QCOM_CAM_SMMU_CB_MASK_ICP);
+    return qcom_cam_smmu_unmap_and_free(&gCam.pipe.smmu, mask, QCOM_CAM_SMMU_POOL_SURFACE_AUTO,
+                                        iova, bytes);
+}
+
+extern "C" void qcom_camera_set_completion_cb(QcomCamHwDoneFn cb, void *ctx)
+{
+    if (!gCam.irqLock) return;
+    IOInterruptState st = IOSimpleLockLockDisableInterrupt(gCam.irqLock);
+    gCam.extDoneCb  = cb;
+    gCam.extDoneCtx = ctx;
+    IOSimpleLockUnlockEnableInterrupt(gCam.irqLock, st);
+}
+
+extern "C" int qcom_camera_submit_zero_copy_job(uint32_t idx, const QcomCamZeroCopyTarget *target)
+{
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !target) return -1;
+    IOLockLock(gCam.streamLock[idx]);
+    const int rc = qcom_cam_pipeline_queue_zc_target(&gCam.pipe, idx, target);
+    IOLockUnlock(gCam.streamLock[idx]);
+    return rc;
+}
+
+extern "C" void qcom_camera_flush_zero_copy_jobs(uint32_t idx, int status)
+{
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return;
+    IOLockLock(gCam.streamLock[idx]);
+    qcom_cam_pipeline_flush_zc_queue(&gCam.pipe, idx, status);
+    IOLockUnlock(gCam.streamLock[idx]);
+    (void)qcom_cam_pipeline_hw_drain_done(&gCam.pipe);
+}
+
+extern "C" uint32_t qcom_camera_hw_process_pending(void)
+{
+    if (!gCam.initialized) return 0u;
+    uint32_t work = 0u;
+    for (uint32_t i = 0u; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
+        if (__atomic_load_n(&gCam.pipe.streams[i].hw.pending_events, __ATOMIC_ACQUIRE) != 0u) {
+            IOLockLock(gCam.streamLock[i]);
+            if (qcom_cam_pipeline_hw_worker_step(&gCam.pipe, i) != 0) work++;
+            IOLockUnlock(gCam.streamLock[i]);
+        }
+    }
+    work += qcom_cam_pipeline_hw_drain_done(&gCam.pipe);
+    syncStats();
+    return work;
 }
 
 extern "C" int qcom_camera_select_rear(QcomCamSensorId sensor_id)
@@ -1020,23 +1320,36 @@ extern "C" int qcom_camera_start(uint32_t idx)
         IOLockUnlock(gCam.streamLock[idx]);
         return -2;
     }
-    QcomCamPdModeInfo pm{};
-    const int has_pd = qcom_cam_sensor_mode_pd_info(s.sensor_id, m, &pm);
 
-    if (!allocAndAttachStreamPool(idx, m->raw_bytes, has_pd ? pm.pd_bytes : 0u)) {
+    /* 0 -> 1 active stream wake: acquire MM rail + resume Titan 780 + ICP PIL + 400 Hz gyro demand */
+    IOLockLock(gCam.boardLock);
+    ensureActiveBoardResourcesLocked();
+    IOLockUnlock(gCam.boardLock);
+
+    if (!allocAndAttachHwWorkspace(idx, m)) {
+        if (countActiveStreams() == 0u) {
+            IOLockLock(gCam.boardLock);
+            releaseIdleBoardResourcesLocked();
+            IOLockUnlock(gCam.boardLock);
+        }
         IOLockUnlock(gCam.streamLock[idx]);
         return -2;
     }
 
-    const int rc = qcom_cam_pipeline_start(&gCam.pipe, idx);
+    const int rc = qcom_cam_pipeline_start_hw_zero_copy(&gCam.pipe, idx, s.mode_id);
     if (rc != 0) {
-        qcom_cam_pipeline_detach_rings(&gCam.pipe, idx);
-        freeStreamPool(idx);
+        qcom_cam_pipeline_detach_hw_workspace(&gCam.pipe, idx);
+        freeStreamHwWorkspace(idx);
+        if (countActiveStreams() == 0u) {
+            IOLockLock(gCam.boardLock);
+            releaseIdleBoardResourcesLocked();
+            IOLockUnlock(gCam.boardLock);
+        }
         syncStats();
         IOLockUnlock(gCam.streamLock[idx]);
         return rc;
     }
-    if (idx == 0u && gCam.flashMode[0] == QCOM_CAM_FLASH_TORCH) {
+    if (idx != 1u && gCam.flashMode[idx] == QCOM_CAM_FLASH_TORCH) {
         flashSetTorchOn(kTorchMaPerChan);
     }
     syncStats();
@@ -1056,20 +1369,29 @@ extern "C" void qcom_camera_stop(uint32_t idx)
 {
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return;
     IOLockLock(gCam.streamLock[idx]);
-    if (idx == 0u && gCam.flashMode[0] == QCOM_CAM_FLASH_TORCH) {
+    if (idx != 1u && gCam.flashMode[idx] == QCOM_CAM_FLASH_TORCH) {
         flashSetOff();
     }
-    qcom_cam_pipeline_stop(&gCam.pipe, idx);
-    IOLockUnlock(gCam.streamLock[idx]);
-    waitStreamInflightIsp(idx);
-    IOLockLock(gCam.streamLock[idx]);
-    if (gCam.streamDma[idx].raw_slots > 0u || gCam.streamDma[idx].pd_slots > 0u) {
-        IODelay(200u);
-    }
+    qcom_cam_pipeline_stop_hw_zero_copy(&gCam.pipe, idx);
+    qcom_cam_pipeline_detach_hw_workspace(&gCam.pipe, idx);
+    freeStreamHwWorkspace(idx);
     qcom_cam_pipeline_detach_rings(&gCam.pipe, idx);
     freeStreamPool(idx);
-    syncStats();
+    const uint32_t remaining = countActiveStreams();
     IOLockUnlock(gCam.streamLock[idx]);
+
+    /* Drain any flushed completion items before idle power collapse */
+    (void)qcom_cam_pipeline_hw_drain_done(&gCam.pipe);
+
+    /* 1 -> 0 active streams: full idle power collapse (~0 W) while preserving 6 NEVER_OFF rails */
+    if (remaining == 0u) {
+        IOLockLock(gCam.boardLock);
+        if (countActiveStreams() == 0u) {
+            releaseIdleBoardResourcesLocked();
+        }
+        IOLockUnlock(gCam.boardLock);
+    }
+    syncStats();
 }
 
 extern "C" void qcom_camera_stop_stream(uint32_t idx)
@@ -1083,15 +1405,17 @@ extern "C" void qcom_camera_idle(void)
     flashSetOff();
     for (uint32_t i = 0u; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
         IOLockLock(gCam.streamLock[i]);
-        qcom_cam_pipeline_stop(&gCam.pipe, i);
-        IOLockUnlock(gCam.streamLock[i]);
-        waitStreamInflightIsp(i);
-        IOLockLock(gCam.streamLock[i]);
+        qcom_cam_pipeline_stop_hw_zero_copy(&gCam.pipe, i);
+        qcom_cam_pipeline_detach_hw_workspace(&gCam.pipe, i);
+        freeStreamHwWorkspace(i);
         qcom_cam_pipeline_detach_rings(&gCam.pipe, i);
         freeStreamPool(i);
         IOLockUnlock(gCam.streamLock[i]);
     }
-    qcom_cam_pipeline_idle(&gCam.pipe);
+    (void)qcom_cam_pipeline_hw_drain_done(&gCam.pipe);
+    IOLockLock(gCam.boardLock);
+    releaseIdleBoardResourcesLocked();
+    IOLockUnlock(gCam.boardLock);
     syncStats();
 }
 
@@ -1101,7 +1425,7 @@ extern "C" int qcom_camera_read_frame(uint32_t idx, uint8_t *dst, uint32_t dst_s
 {
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !dst) return -1;
     const uint32_t prev = last_seq ? *last_seq : 0u;
-    const uint32_t cur  = last_seq ? waitForFrame(idx, prev, timeout_ms)
+    const uint32_t cur  = last_seq ? waitForSeq(&gCam.frameSeq[idx], prev, timeout_ms)
                                    : __atomic_load_n(&gCam.frameSeq[idx], __ATOMIC_ACQUIRE);
     const bool fresh = (cur != prev);
 
@@ -1153,42 +1477,17 @@ extern "C" int qcom_camera_read_pd(uint32_t idx, uint8_t *dst, size_t dst_bytes,
     return fresh ? 1 : 0;
 }
 
-extern "C" int qcom_camera_copy_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h)
-{
-    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !nv12_dst ||
-        dst_w < 2u || dst_h < 2u || (dst_w & 1u) || (dst_h & 1u)) {
-        return -1;
-    }
-    const uint32_t seq = __atomic_load_n(&gCam.frameSeq[idx], __ATOMIC_ACQUIRE);
-    return runStreamIsp(idx, QCOM_CAM_ISP_FMT_NV12_STRIDED,
-                        nv12_dst, dst_w,
-                        nv12_dst + static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h), dst_w,
-                        dst_w, dst_h, seq, false);
-}
-
-extern "C" int qcom_camera_copy_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h)
-{
-    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !yuy2_dst ||
-        dst_w < 2u || dst_h < 1u || (dst_w & 1u)) {
-        return -1;
-    }
-    const uint32_t seq = __atomic_load_n(&gCam.frameSeq[idx], __ATOMIC_ACQUIRE);
-    return runStreamIsp(idx, QCOM_CAM_ISP_FMT_YUY2,
-                        yuy2_dst, dst_w * 2u, nullptr, 0u,
-                        dst_w, dst_h, seq, false);
-}
-
-extern "C" int qcom_camera_copy_bgra(uint32_t idx, uint8_t *bgra_dst, uint32_t dst_w, uint32_t dst_h)
-{
-    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !bgra_dst ||
-        dst_w < 1u || dst_h < 1u || dst_w > (0xFFFFFFFFu / 4u)) {
-        return -1;
-    }
-    const uint32_t seq = __atomic_load_n(&gCam.frameSeq[idx], __ATOMIC_ACQUIRE);
-    return runStreamIsp(idx, QCOM_CAM_ISP_FMT_BGRA_STRIDED,
-                        bgra_dst, dst_w * 4u, nullptr, 0u,
-                        dst_w, dst_h, seq, false);
-}
+/* Legacy CPU SWAR pixel-conversion entry points permanently retired (-3 = ENOTSUP, ZERO CPU pixel work!) */
+extern "C" int qcom_camera_copy_nv12(uint32_t, uint8_t *, uint32_t, uint32_t) { return -3; }
+extern "C" int qcom_camera_copy_yuy2(uint32_t, uint8_t *, uint32_t, uint32_t) { return -3; }
+extern "C" int qcom_camera_copy_bgra(uint32_t, uint8_t *, uint32_t, uint32_t) { return -3; }
+extern "C" int qcom_camera_grab_yuy2(uint32_t, uint8_t *, uint32_t, uint32_t, uint32_t *, uint32_t) { return -3; }
+extern "C" int qcom_camera_grab_nv12(uint32_t, uint8_t *, uint32_t, uint32_t, uint32_t *, uint32_t) { return -3; }
+extern "C" int qcom_camera_grab_nv12_strided(uint32_t, uint8_t *, uint32_t, uint8_t *, uint32_t, uint32_t, uint32_t, uint32_t *, uint32_t) { return -3; }
+extern "C" int qcom_camera_grab_bgra_strided(uint32_t, uint8_t *, uint32_t, uint32_t, uint32_t, uint32_t *, uint32_t) { return -3; }
+extern "C" int qcom_camera_capture_still_yuy2(uint32_t, uint8_t *, uint32_t, uint32_t, int, uint32_t) { return -3; }
+extern "C" int qcom_camera_capture_still_nv12_strided(uint32_t, uint8_t *, uint32_t, uint8_t *, uint32_t, uint32_t, uint32_t, int, uint32_t, uint32_t, uint32_t *, uint32_t *, uint32_t *) { return -3; }
+extern "C" int qcom_camera_capture_still_bgra_strided(uint32_t, uint8_t *, uint32_t, uint32_t, uint32_t, int, uint32_t, uint32_t, uint32_t *, uint32_t *, uint32_t *) { return -3; }
 
 extern "C" int qcom_camera_copy_raw10(uint32_t idx, uint8_t *dst, uint32_t dst_stride,
                                       uint32_t dst_h, size_t dst_bytes)
@@ -1207,70 +1506,94 @@ extern "C" int qcom_camera_copy_raw10(uint32_t idx, uint8_t *dst, uint32_t dst_s
     return rc;
 }
 
-extern "C" int qcom_camera_grab_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h,
-                                     uint32_t *last_seq, uint32_t timeout_ms)
+/* Pure-Hardware Path C (BPS 680 -> IPE 680 STILL_OUT) / Path B Still Capture with OIS & Dual-LED Flash! */
+extern "C" int qcom_camera_capture_still_zero_copy(uint32_t idx, const QcomCamZeroCopyTarget *target,
+                                                   uint32_t timeout_ms, uint32_t *out_flash_fired,
+                                                   uint32_t *out_strobe_ma, uint32_t *out_strobe_cct)
 {
-    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !yuy2_dst ||
-        dst_w < 2u || dst_h < 1u || (dst_w & 1u)) {
-        return -1;
+    (void)timeout_ms;
+    if (out_flash_fired) *out_flash_fired = 0u;
+    if (out_strobe_ma)   *out_strobe_ma   = 0u;
+    if (out_strobe_cct)  *out_strobe_cct  = 0u;
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !target) return -1;
+
+    IOLockLock(gCam.streamLock[idx]);
+    QcomCamStreamState &s = gCam.pipe.streams[idx];
+    const QcomCamFlashMode fm    = gCam.flashMode[idx];
+    const uint32_t sceneCct      = s.awb.cct_k ? s.awb.cct_k : s.last_metrics.est_cct_k;
+    const uint32_t sceneLuma     = s.last_metrics.avg_luma10;
+    const bool afActive          = (s.af.auto_enabled != 0u);
+    const QcomCamSensorId sid    = s.sensor_id;
+    const bool hasOis            = (qcom_cam_sensor_has_ois(sid) != 0) &&
+                                   (gCam.pipe.ois[sid].chip != QCOM_CAM_OIS_NONE);
+    const QcomCamOisMode prevOis = hasOis ? gCam.pipe.ois[sid].mode : QCOM_CAM_OIS_MODE_OFF;
+    if (hasOis && prevOis != QCOM_CAM_OIS_MODE_STILL && prevOis != QCOM_CAM_OIS_MODE_OFF) {
+        (void)qcom_cam_pipeline_set_ois_mode(&gCam.pipe, idx, QCOM_CAM_OIS_MODE_STILL);
     }
-    const uint32_t prev = last_seq ? *last_seq : 0u;
-    const uint32_t cur  = last_seq ? waitForFrame(idx, prev, timeout_ms)
-                                   : __atomic_load_n(&gCam.frameSeq[idx], __ATOMIC_ACQUIRE);
-    const bool fresh = (cur != prev);
+    IOLockUnlock(gCam.streamLock[idx]);
 
-    const int rc = runStreamIsp(idx, QCOM_CAM_ISP_FMT_YUY2,
-                                yuy2_dst, dst_w * 2u, nullptr, 0u,
-                                dst_w, dst_h, cur, fresh);
-    if (rc != 0) return rc;
-    if (last_seq) *last_seq = cur;
-    return fresh ? 1 : 0;
-}
+    const bool isRear = (idx != 1u);
+    const bool autoWantsFlash = (fm == QCOM_CAM_FLASH_AUTO) && (sceneLuma > 0u && sceneLuma < 80u);
+    const bool doFlash = isRear && flashHookAvailable() &&
+                         (target->use_flash != 0u || fm == QCOM_CAM_FLASH_ON || autoWantsFlash);
+    const uint32_t warmPermille = (target->warm_permille <= 1000u && target->warm_permille > 0u)
+                                      ? target->warm_permille
+                                      : cctToWarmPermille(sceneCct);
 
-extern "C" int qcom_camera_grab_nv12_strided(uint32_t idx, uint8_t *y_dst, uint32_t y_stride,
-                                             uint8_t *uv_dst, uint32_t uv_stride,
-                                             uint32_t dst_w, uint32_t dst_h,
-                                             uint32_t *last_seq, uint32_t timeout_ms)
-{
-    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !y_dst || !uv_dst) return -1;
-    const uint32_t prev = last_seq ? *last_seq : 0u;
-    const uint32_t cur  = last_seq ? waitForFrame(idx, prev, timeout_ms)
-                                   : __atomic_load_n(&gCam.frameSeq[idx], __ATOMIC_ACQUIRE);
-    const bool fresh = (cur != prev);
+    /* Step 1: Pre-flash AF-assist torch (90 mA/ch) + HW CAF10 step */
+    if (doFlash) {
+        flashSetTorchOn(kPreFlashMaPerChan);
+        IOSleep(40u);
+        if (afActive) {
+            IOLockLock(gCam.streamLock[idx]);
+            (void)qcom_cam_pipeline_step_af(&gCam.pipe, idx);
+            IOLockUnlock(gCam.streamLock[idx]);
+        }
+        flashSetOff();
+    }
 
-    const int rc = runStreamIsp(idx, QCOM_CAM_ISP_FMT_NV12_STRIDED,
-                                y_dst, y_stride, uv_dst, uv_stride,
-                                dst_w, dst_h, cur, fresh);
-    if (rc != 0) return rc;
-    if (last_seq) *last_seq = cur;
-    return fresh ? 1 : 0;
-}
+    /* Step 2: Synchronized dual-CCT main flash strobe (400 mA/ch = 800 mA total, 200 ms) */
+    if (doFlash) {
+        if (&qcom_pmic_flash_strobe_cct != nullptr) {
+            (void)qcom_pmic_flash_strobe_cct(kMainFlashMaPerChan * 2u, warmPermille, kMainFlashMs);
+        } else if (&qcom_pmic_flash_strobe != nullptr) {
+            (void)qcom_pmic_flash_strobe(kMainFlashMaPerChan, kMainFlashMs);
+        }
+    }
 
-extern "C" int qcom_camera_grab_bgra_strided(uint32_t idx, uint8_t *bgra_dst, uint32_t bgra_stride,
-                                             uint32_t dst_w, uint32_t dst_h,
-                                             uint32_t *last_seq, uint32_t timeout_ms)
-{
-    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !bgra_dst) return -1;
-    const uint32_t prev = last_seq ? *last_seq : 0u;
-    const uint32_t cur  = last_seq ? waitForFrame(idx, prev, timeout_ms)
-                                   : __atomic_load_n(&gCam.frameSeq[idx], __ATOMIC_ACQUIRE);
-    const bool fresh = (cur != prev);
+    /* Step 3: Submit Path C (BPS 680 -> IPE 680 STILL_OUT) or Path B Direct-IFE zero-copy job */
+    QcomCamZeroCopyTarget stgt = *target;
+    stgt.is_still = 1u;
+    IOLockLock(gCam.streamLock[idx]);
+    const uint64_t raw_iova = (s.raw_ring_count > 0u && s.dma_pa[0] != 0ull)
+                                  ? s.dma_pa[0] : s.hw.bufs.scratch_y_iova;
+    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s.sensor_id, s.mode_id);
+    const int rc = qcom_cam_pipeline_submit_bps_still(&gCam.pipe, idx, &stgt,
+                                                      raw_iova, m ? m->raw_stride : 0u);
+    IOLockUnlock(gCam.streamLock[idx]);
 
-    const int rc = runStreamIsp(idx, QCOM_CAM_ISP_FMT_BGRA_STRIDED,
-                                bgra_dst, bgra_stride, nullptr, 0u,
-                                dst_w, dst_h, cur, fresh);
-    if (rc != 0) return rc;
-    if (last_seq) *last_seq = cur;
-    return fresh ? 1 : 0;
-}
+    /* Step 4: End strobe cleanly & restore previous OIS mode */
+    if (doFlash) {
+        const bool restoreTorch = (fm == QCOM_CAM_FLASH_TORCH);
+        if (&qcom_pmic_flash_strobe_end != nullptr) {
+            (void)qcom_pmic_flash_strobe_end(restoreTorch);
+        } else if (restoreTorch) {
+            flashSetTorchOn(kTorchMaPerChan);
+        } else {
+            flashSetOff();
+        }
+        if (out_flash_fired) *out_flash_fired = 1u;
+        if (out_strobe_ma)   *out_strobe_ma   = kMainFlashMaPerChan * 2u;
+        if (out_strobe_cct)  *out_strobe_cct  = sceneCct ? sceneCct : 5000u;
+    }
 
-extern "C" int qcom_camera_grab_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h,
-                                     uint32_t *last_seq, uint32_t timeout_ms)
-{
-    if (!nv12_dst || dst_w < 2u || dst_h < 2u || (dst_w & 1u) || (dst_h & 1u)) return -1;
-    return qcom_camera_grab_nv12_strided(
-        idx, nv12_dst, dst_w, nv12_dst + static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h),
-        dst_w, dst_w, dst_h, last_seq, timeout_ms);
+    IOLockLock(gCam.streamLock[idx]);
+    if (hasOis && prevOis != QCOM_CAM_OIS_MODE_STILL && prevOis != QCOM_CAM_OIS_MODE_OFF) {
+        (void)qcom_cam_pipeline_set_ois_mode(&gCam.pipe, idx, prevOis);
+    }
+    IOLockUnlock(gCam.streamLock[idx]);
+    syncStats();
+    return rc;
 }
 
 extern "C" int qcom_camera_set_exposure(uint32_t idx, uint32_t lines)
@@ -1439,6 +1762,15 @@ extern "C" int qcom_camera_set_orientation_compensate(uint32_t idx, int enable, 
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
     IOLockLock(gCam.streamLock[idx]);
     const int rc = qcom_cam_pipeline_set_orientation_compensate(&gCam.pipe, idx, enable, allow_front_mirror);
+    IOLockUnlock(gCam.streamLock[idx]);
+    return rc;
+}
+
+extern "C" int qcom_camera_set_eis_enable(uint32_t idx, int enable)
+{
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    IOLockLock(gCam.streamLock[idx]);
+    const int rc = qcom_cam_pipeline_set_eis_enable(&gCam.pipe, idx, enable);
     IOLockUnlock(gCam.streamLock[idx]);
     return rc;
 }
@@ -1646,7 +1978,7 @@ extern "C" int qcom_camera_set_flash_mode(uint32_t idx, QcomCamFlashMode mode)
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
     IOLockLock(gCam.streamLock[idx]);
     gCam.flashMode[idx] = mode;
-    if (idx != 1u) { /* Any rear stream (Wide=0, Ultra=2, Tele=3) shares rear LED flash */
+    if (idx != 1u) {
         if (mode == QCOM_CAM_FLASH_TORCH) {
             flashSetTorchOn(kTorchMaPerChan);
         } else {
@@ -1681,133 +2013,12 @@ extern "C" int qcom_camera_set_torch_cct(uint32_t level_milli, uint32_t warm_per
     return -2;
 }
 
-namespace {
-
-int captureStillInternal(uint32_t idx, QcomCamIspOutputFmt fmt,
-                         uint8_t *plane0, uint32_t stride0,
-                         uint8_t *plane1, uint32_t stride1,
-                         uint32_t dst_w, uint32_t dst_h,
-                         int use_flash, uint32_t warm_override,
-                         uint32_t timeout_ms, uint32_t *out_flash_fired,
-                         uint32_t *out_strobe_ma, uint32_t *out_strobe_cct)
+extern "C" void qcom_camera_get_hw_telemetry(QcomCamHwTelemetry *out)
 {
-    if (out_flash_fired) *out_flash_fired = 0u;
-    if (out_strobe_ma)   *out_strobe_ma   = 0u;
-    if (out_strobe_cct)  *out_strobe_cct  = 0u;
-    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !plane0) return -1;
-
-    IOLockLock(gCam.streamLock[idx]);
-    QcomCamStreamState &s = gCam.pipe.streams[idx];
-    const QcomCamFlashMode fm        = gCam.flashMode[idx];
-    const uint32_t sceneCct          = s.awb.cct_k ? s.awb.cct_k : s.last_metrics.est_cct_k;
-    const uint32_t sceneLuma         = s.last_metrics.avg_luma10;
-    const bool afActive              = (s.af.auto_enabled != 0u);
-    const QcomCamIspQuality prevQual = s.isp_cfg.quality;
-    const QcomCamSensorId sid        = s.sensor_id;
-    const bool hasOis                = (qcom_cam_sensor_has_ois(sid) != 0) &&
-                                       (gCam.pipe.ois[sid].chip != QCOM_CAM_OIS_NONE);
-    const QcomCamOisMode prevOis     = hasOis ? gCam.pipe.ois[sid].mode : QCOM_CAM_OIS_MODE_OFF;
-    /* Upgrade ISP to full 5x5 Hamilton-Adams HQ + OIS STILL mode for still capture */
-    s.isp_cfg.quality = QCOM_CAM_ISP_QUALITY_HQ_5X5;
-    if (hasOis && prevOis != QCOM_CAM_OIS_MODE_STILL && prevOis != QCOM_CAM_OIS_MODE_OFF) {
-        (void)qcom_cam_pipeline_set_ois_mode(&gCam.pipe, idx, QCOM_CAM_OIS_MODE_STILL);
-    }
-    IOLockUnlock(gCam.streamLock[idx]);
-
-    const bool isRear = (idx != 1u);
-    const bool autoWantsFlash = (fm == QCOM_CAM_FLASH_AUTO) && (sceneLuma > 0u && sceneLuma < 80u);
-    const bool doFlash = isRear && flashHookAvailable() &&
-                         (use_flash != 0 || fm == QCOM_CAM_FLASH_ON || autoWantsFlash);
-    const uint32_t warmPermille = (warm_override <= 1000u && warm_override > 0u)
-                                      ? warm_override
-                                      : cctToWarmPermille(sceneCct);
-
-    /* Step 1: Pre-flash AF-assist torch (90 mA/ch per camxoverridesettings.txt) */
-    if (doFlash) {
-        flashSetTorchOn(kPreFlashMaPerChan);
-        IOSleep(40u);
-        if (afActive) {
-            IOLockLock(gCam.streamLock[idx]);
-            (void)qcom_cam_pipeline_step_af(&gCam.pipe, idx);
-            IOLockUnlock(gCam.streamLock[idx]);
-        }
-        flashSetOff();
-    }
-
-    /* Step 2: Synchronized dual-CCT main flash strobe (400 mA/ch = 800 mA total, 200 ms) */
-    const uint32_t prev = __atomic_load_n(&gCam.frameSeq[idx], __ATOMIC_ACQUIRE);
-    if (doFlash) {
-        if (&qcom_pmic_flash_strobe_cct != nullptr) {
-            (void)qcom_pmic_flash_strobe_cct(kMainFlashMaPerChan * 2u, warmPermille, kMainFlashMs);
-        } else if (&qcom_pmic_flash_strobe != nullptr) {
-            (void)qcom_pmic_flash_strobe(kMainFlashMaPerChan, kMainFlashMs);
-        }
-    }
-    const uint32_t cur = waitForFrame(idx, prev, timeout_ms);
-    const int rc = runStreamIsp(idx, fmt, plane0, stride0, plane1, stride1, dst_w, dst_h, cur, false);
-
-    /* Step 3: End strobe cleanly, restore video torch / ISP quality / OIS mode */
-    if (doFlash) {
-        const bool restoreTorch = (fm == QCOM_CAM_FLASH_TORCH);
-        if (&qcom_pmic_flash_strobe_end != nullptr) {
-            (void)qcom_pmic_flash_strobe_end(restoreTorch);
-        } else if (restoreTorch) {
-            flashSetTorchOn(kTorchMaPerChan);
-        } else {
-            flashSetOff();
-        }
-        if (out_flash_fired) *out_flash_fired = 1u;
-        if (out_strobe_ma)   *out_strobe_ma   = kMainFlashMaPerChan * 2u;
-        if (out_strobe_cct)  *out_strobe_cct  = sceneCct ? sceneCct : 5000u;
-    }
-
-    IOLockLock(gCam.streamLock[idx]);
-    gCam.pipe.streams[idx].isp_cfg.quality = prevQual;
-    if (hasOis && prevOis != QCOM_CAM_OIS_MODE_STILL && prevOis != QCOM_CAM_OIS_MODE_OFF) {
-        (void)qcom_cam_pipeline_set_ois_mode(&gCam.pipe, idx, prevOis);
-    }
-    IOLockUnlock(gCam.streamLock[idx]);
-    return rc;
-}
-
-} // namespace
-
-extern "C" int qcom_camera_capture_still_yuy2(uint32_t idx, uint8_t *yuy2_dst,
-                                              uint32_t dst_w, uint32_t dst_h,
-                                              int use_flash, uint32_t timeout_ms)
-{
-    if (!yuy2_dst || dst_w < 2u || dst_h < 1u || (dst_w & 1u)) return -1;
-    return captureStillInternal(idx, QCOM_CAM_ISP_FMT_YUY2,
-                                yuy2_dst, dst_w * 2u, nullptr, 0u,
-                                dst_w, dst_h, use_flash, 0u, timeout_ms,
-                                nullptr, nullptr, nullptr);
-}
-
-extern "C" int qcom_camera_capture_still_nv12_strided(uint32_t idx, uint8_t *y_dst, uint32_t y_stride,
-                                                    uint8_t *uv_dst, uint32_t uv_stride,
-                                                    uint32_t dst_w, uint32_t dst_h,
-                                                    int use_flash, uint32_t warm_permille,
-                                                    uint32_t timeout_ms, uint32_t *out_flash_fired,
-                                                    uint32_t *out_strobe_ma, uint32_t *out_strobe_cct)
-{
-    if (!y_dst || !uv_dst || dst_w < 2u || dst_h < 2u || (dst_w & 1u) || (dst_h & 1u)) return -1;
-    return captureStillInternal(idx, QCOM_CAM_ISP_FMT_NV12_STRIDED,
-                                y_dst, y_stride, uv_dst, uv_stride,
-                                dst_w, dst_h, use_flash, warm_permille, timeout_ms,
-                                out_flash_fired, out_strobe_ma, out_strobe_cct);
-}
-
-extern "C" int qcom_camera_capture_still_bgra_strided(uint32_t idx, uint8_t *bgra_dst, uint32_t bgra_stride,
-                                                    uint32_t dst_w, uint32_t dst_h,
-                                                    int use_flash, uint32_t warm_permille,
-                                                    uint32_t timeout_ms, uint32_t *out_flash_fired,
-                                                    uint32_t *out_strobe_ma, uint32_t *out_strobe_cct)
-{
-    if (!bgra_dst || dst_w < 1u || dst_h < 1u || dst_w > (0xFFFFFFFFu / 4u)) return -1;
-    return captureStillInternal(idx, QCOM_CAM_ISP_FMT_BGRA_STRIDED,
-                                bgra_dst, bgra_stride, nullptr, 0u,
-                                dst_w, dst_h, use_flash, warm_permille, timeout_ms,
-                                out_flash_fired, out_strobe_ma, out_strobe_cct);
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    if (!gCam.initialized) return;
+    qcom_cam_pipeline_get_hw_telemetry(&gCam.pipe, out);
 }
 
 extern "C" void qcom_camera_get_info(QcomCameraInfo *out)
@@ -1845,6 +2056,21 @@ extern "C" void qcom_camera_get_info(QcomCameraInfo *out)
     out->wide_pd_frames  = gCam.pipe.streams[0].pd_frames;
     out->tele_pd_frames  = gCam.pipe.streams[3].pd_frames;
     out->total_dma_bytes = static_cast<uint64_t>(__atomic_load_n(&gCam.totalDmaBytes, __ATOMIC_ACQUIRE));
+
+    QcomCamHwTelemetry hw{};
+    qcom_cam_pipeline_get_hw_telemetry(&gCam.pipe, &hw);
+    out->hw_mode        = hw.hw_mode;
+    out->smmu_ready     = hw.smmu_ready;
+    out->icp_ready      = hw.icp_ready;
+    out->cdm_submits    = hw.cdm_submits;
+    out->ife_frames     = hw.ife_frames;
+    out->ipe_frames     = hw.ipe_frames;
+    out->bps_frames     = hw.bps_frames;
+    out->zero_copy_done = hw.zero_copy_done;
+    out->scratch_drops  = hw.scratch_drops;
+    out->afd_hz         = hw.afd_hz;
+    out->ois_mode       = hw.ois_mode;
+    out->eis_samples    = hw.eis_samples;
 }
 
 extern "C" int qcom_camera_get_stream_telemetry(uint32_t idx, QcomCameraStreamTelemetry *out)

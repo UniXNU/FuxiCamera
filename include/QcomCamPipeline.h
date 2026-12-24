@@ -1,138 +1,383 @@
 /*
- * QcomCamPipeline.h - Pure-kernel SM8550 Titan 780 4-camera concurrent pipeline
- * with lock-free 3-slot RAW10 + PDAF DMA rings for Xiaomi 13 (fuxi).
+ * QcomCamPipeline.h - Pure-hardware SM8550 Titan 780 4-camera zero-copy pipeline:
+ *   - 4-CB Stage-1 4 KiB SMMU (CB_IFE, CB_ICP, CB_CDM, CB_JPEG)
+ *   - 13-NIU CAMNOC + dynamic 4-NIU SmartQoS & Lucid Ole PLL clock/BW scaling
+ *   - 5x RT-CDM 2.1 command-buffer submission + atomic CSID_RUP_AUP_CMD
+ *   - Dynamic 4-sensor -> Full IFE0/1/2 / Dual-IFE (> 4608 px) / IFE_LITE router
+ *   - Path A: CSID -> IFE 780 -> 4-slot UBWC 4.0 TP10 -> IPE 680 (ICA411 OIS+EIS+LDC+Rot/Mirror,
+ *             ANR14, TF22, LTM20, ASF35) -> simultaneous Display+Video+App NC-OS IOSurface IOVAs
+ *   - Path B: CSID -> IFE 780 DISPLAY_FULL (WM[4..5]) -> direct Linear NV12 NC-OS IOSurface
+ *             (1080p@120/240 slow-mo OR direct-IFE mode when ICP PIL is unavailable)
+ *   - Path C: BPS 680 offline Bayer -> IPE 680 STILL_OUT -> direct NC-OS still IOSurface
+ *             (50MP/32MP/12MP ZSL stills & 4th concurrent camera)
+ *   - Hardware 3A/AFD/CAF10/LTM/FD closed loop (AEC_BE, AWB_BG, CAF10, RS16 AFD, LTM_STATS, FD)
+ *   - Zero CPU pixel computation!
  */
 #ifndef QCOM_CAM_PIPELINE_H
 #define QCOM_CAM_PIPELINE_H
 
 #include "QcomCamHw.h"
+#include "QcomCamSmmu.h"
+#include "QcomCamCdm.h"
 #include "QcomCamCci.h"
 #include "QcomCamCsiphy.h"
 #include "QcomCamCsid.h"
 #include "QcomCamVfe.h"
+#include "QcomCamIfe780.h"
+#include "QcomCamIcpHfi.h"
+#include "QcomCamIpeBps.h"
 #include "QcomCamSensor.h"
 #include "QcomCamFocus.h"
 #include "QcomCamIsp.h"
-#include "QcomCamIspWorkers.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* Dedicated 1:1 hardware streams:
- *   0 = Wide IMX800      (CSIPHY2 -> CSID0      -> VFE0      WM[23] RAW + WM[24] PD)
- *   1 = Front OV32C      (CSIPHY4 -> CSID_LITE1 -> VFE_LITE1 WM[0]  RAW)
- *   2 = Ultra OV13B10    (CSIPHY0 -> CSID_LITE0 -> VFE_LITE0 WM[0]  RAW)
- *   3 = Tele S5K3K1      (CSIPHY1 -> CSID1      -> VFE1      WM[23] RAW + WM[24] PD) */
-#define QCOM_CAM_ACTIVE_STREAMS 4U
-#define QCOM_CAM_RAW_RING_SLOTS 3U
-#define QCOM_CAM_PD_RING_SLOTS  3U
-#define QCOM_CAM_SLOT_FRESH_BIT 0x80000000U
-#define QCOM_CAM_SLOT_IDX_MASK  0x00000003U
+#define QCOM_CAM_ACTIVE_STREAMS    4U
+#define QCOM_CAM_RAW_RING_SLOTS    3U
+#define QCOM_CAM_PD_RING_SLOTS     3U
+#define QCOM_CAM_TP10_RING_SLOTS   4U
+#define QCOM_CAM_CDM_PING_PONG     2U
+#define QCOM_CAM_ZC_QUEUE_CAP      16U
+#define QCOM_CAM_HW_DONE_RING_CAP  32U /* power of 2 */
+#define QCOM_CAM_SLOT_FRESH_BIT    0x80000000U
+#define QCOM_CAM_SLOT_IDX_MASK     0x00000003U
+
+/* ---- Fixed 4 KiB-aligned Hardware Slab Layouts (WB-IS, dma-coherent) ---- */
+/* LUT slab (CB_CDM 32-bit IOVA) */
+#define QCOM_CAM_LUT_OFF_LSC_GRR      0x0000U
+#define QCOM_CAM_LUT_OFF_LSC_GBB      0x0400U
+#define QCOM_CAM_LUT_OFF_LSC_GRID     0x0800U
+#define QCOM_CAM_LUT_OFF_GAMMA_R      0x0C00U
+#define QCOM_CAM_LUT_OFF_GAMMA_G      0x1000U
+#define QCOM_CAM_LUT_OFF_GAMMA_B      0x1400U
+#define QCOM_CAM_LUT_OFF_LTM_LA       0x1800U
+#define QCOM_CAM_LUT_SLAB_BYTES       0x4000U /* 16 KiB */
+
+/* Hardware 3A / AFD / CAF10 / LTM / FD Stats slab (CB_IFE WB-IS) */
+#define QCOM_CAM_STATS_OFF_AEC_BE     0x00000U /* 16x16 x 24B = 6,144 B */
+#define QCOM_CAM_STATS_OFF_AWB_BG     0x02000U /* 64x48 x 24B = 73,728 B */
+#define QCOM_CAM_STATS_OFF_CAF10      0x16000U /* 16x12 x 32B = 6,144 B */
+#define QCOM_CAM_STATS_OFF_RS16       0x18000U /* 8x256 x  4B = 8,192 B */
+#define QCOM_CAM_STATS_OFF_LTM_DC     0x1C000U /* 15x13 x  4B =   780 B */
+#define QCOM_CAM_STATS_OFF_BHIST      0x1D000U /* 4,096 B */
+#define QCOM_CAM_STATS_OFF_IHIST      0x1E000U /* 2,048 B */
+#define QCOM_CAM_STATS_OFF_FD_Y8      0x20000U /* 640x480 = 307,200 B (0x4B000) */
+#define QCOM_CAM_STATS_SLAB_BYTES     0x70000U /* 448 KiB (16 KiB aligned) */
+
+/* ICP IPE/BPS Indirect Command / Striping / ICA / IQ / Scratch slab (CB_ICP SHARED_ICP 32-bit WB-IS) */
+#define QCOM_CAM_ICPW_OFF_IPE_CFG     0x00000U /* QcomCamIpeConfigIo (0x2E18 B) */
+#define QCOM_CAM_ICPW_OFF_IPE_FP      0x03000U /* QcomCamIpeFrameProcess (0xA108 B) */
+#define QCOM_CAM_ICPW_OFF_IPE_IQ      0x0E000U /* QcomCamIpeIqSettingsBlob (0x18DC B) */
+#define QCOM_CAM_ICPW_OFF_IPE_STRIPE  0x10000U /* IPE striping blob (0x24000 B cap) */
+#define QCOM_CAM_ICPW_CAP_IPE_STRIPE  0x24000U
+#define QCOM_CAM_ICPW_OFF_ICA_EVEN    0x34000U /* ICA1 DMI Sel 2 even bank (0x3580 B) */
+#define QCOM_CAM_ICPW_OFF_ICA_ODD     0x38000U /* ICA1 DMI Sel 3 odd bank  (0x3580 B) */
+#define QCOM_CAM_ICPW_OFF_ICA_PERSP   0x3C000U /* ICA1 DMI Sel 1 persp (0x0120 B) */
+#define QCOM_CAM_ICPW_OFF_CDM_ARR_IQ  0x3C400U /* QcomCamIcpCdmProgramArray (IQ base) */
+#define QCOM_CAM_ICPW_OFF_CDM_ARR_ICA 0x3C800U /* QcomCamIcpCdmProgramArray (ICA1) */
+#define QCOM_CAM_ICPW_OFF_CDM_ARR_BPS 0x3CC00U /* QcomCamIcpCdmProgramArray (BPS) */
+#define QCOM_CAM_ICPW_OFF_IPE_CDM_IQ  0x3D000U /* IPE embedded IQ CDM BL (6 KiB) */
+#define QCOM_CAM_ICPW_OFF_IPE_CDM_ICA 0x3E800U /* IPE embedded ICA CDM BL (6 KiB) */
+#define QCOM_CAM_ICPW_OFF_BPS_CFG     0x40000U /* QcomCamBpsConfigIo (0x04E0 B) */
+#define QCOM_CAM_ICPW_OFF_BPS_FP      0x41000U /* QcomCamBpsFrameProcess (0x1350 B) */
+#define QCOM_CAM_ICPW_OFF_BPS_IQ      0x43000U /* QcomCamBpsIqSettingsBlob (0x04FC B) */
+#define QCOM_CAM_ICPW_OFF_BPS_STRIPE  0x44000U /* BPS striping blob (0x10000 B cap) */
+#define QCOM_CAM_ICPW_CAP_BPS_STRIPE  0x10000U
+#define QCOM_CAM_ICPW_OFF_BPS_CDM     0x54000U /* BPS embedded CDM BL (16 KiB) */
+#define QCOM_CAM_ICPW_OFF_SCRATCH     0x58000U /* Per-handle IPE/BPS scratch (96 KiB) */
+#define QCOM_CAM_ICPW_CAP_SCRATCH     0x18000U
+#define QCOM_CAM_ICP_WORK_SLAB_BYTES  0x70000U /* 448 KiB (16 KiB aligned) */
+
+/* Hardware event bits posted by hard ISRs (lock-free atomic OR) for RT worker processing */
+#define QCOM_CAM_HWEVT_CSID_SOF       (1U << 0)
+#define QCOM_CAM_HWEVT_IFE_VIDEO      (1U << 1)
+#define QCOM_CAM_HWEVT_IFE_DISP       (1U << 2)
+#define QCOM_CAM_HWEVT_IFE_STATS      (1U << 3)
+#define QCOM_CAM_HWEVT_IFE_FD         (1U << 4)
+#define QCOM_CAM_HWEVT_IFE_PDAF       (1U << 5)
+#define QCOM_CAM_HWEVT_BPS_DONE       (1U << 6)
+#define QCOM_CAM_HWEVT_CDM_DONE       (1U << 7)
+#define QCOM_CAM_HWEVT_CDM_ERR        (1U << 8)
+#define QCOM_CAM_HWEVT_ICP_DONE       (1U << 9)
+#define QCOM_CAM_HWEVT_STILL_REQ      (1U << 10)
+
+typedef enum QcomCamHwExecPath {
+    QCOM_CAM_HW_PATH_NONE        = 0,
+    QCOM_CAM_HW_PATH_A_IFE_IPE   = 1, /* CSID -> Full/Dual IFE -> 4-slot UBWC TP10 -> IPE 680 -> IOSurface(s) */
+    QCOM_CAM_HW_PATH_B_IFE_DIR   = 2, /* CSID -> Full/Dual IFE DISPLAY_FULL WM[4..5] -> Direct Linear NV12 IOSurface */
+    QCOM_CAM_HW_PATH_C_BPS_STILL = 3  /* RDI/IFE_LITE -> BPS 680 -> IPE 680 STILL_OUT -> Direct NC-OS IOSurface */
+} QcomCamHwExecPath;
+
+/* Pinned NC-OS IOSurface hardware DMA target descriptor (ZERO CPU pixel pointers!) */
+typedef struct QcomCamZeroCopyTarget {
+    uint64_t y_iova;
+    uint64_t uv_iova;
+    uint32_t y_stride;
+    uint32_t uv_stride;
+    uint32_t width;
+    uint32_t height;
+    uint32_t pixel_format;       /* '420f', '420v', 'bp10', etc. */
+    uint8_t  is_still;
+    uint8_t  use_flash;
+    uint16_t warm_permille;
+    uint64_t job_cookie;         /* Returned verbatim in completion callback */
+    /* Optional simultaneous 2nd (Video) & 3rd (App/FD) outputs for Path A IPE 680 SIMO */
+    uint64_t video_y_iova;
+    uint64_t video_uv_iova;
+    uint32_t video_y_stride;
+    uint32_t video_uv_stride;
+    uint32_t video_width;
+    uint32_t video_height;
+    uint32_t video_pixel_format;
+    uint64_t video_job_cookie;
+    uint64_t app_y_iova;
+    uint64_t app_uv_iova;
+    uint32_t app_y_stride;
+    uint32_t app_uv_stride;
+    uint32_t app_width;
+    uint32_t app_height;
+    uint64_t app_job_cookie;
+} QcomCamZeroCopyTarget;
+
+/* Live pure-hardware pipeline telemetry (exported via QcomCameraInfo & telemetry getters) */
+typedef struct QcomCamHwTelemetry {
+    uint32_t hw_mode;            /* Active QcomCamHwExecPath */
+    uint32_t smmu_ready;         /* 1 when 4-CB Stage-1 SMMU initialized */
+    uint32_t icp_ready;          /* 1 when ICP v2 TZ PIL + HFI initialized */
+    uint32_t cdm_submits;        /* Total RT-CDM 2.1 BL submissions */
+    uint32_t ife_frames;         /* Total Full IFE 780 frames */
+    uint32_t ipe_frames;         /* Total IPE 680 HFI FRAME_PROCESS_DONE frames */
+    uint32_t bps_frames;         /* Total BPS 680 HFI FRAME_PROCESS_DONE frames */
+    uint32_t zero_copy_done;     /* Total zero-copy IOSurface completions */
+    uint32_t scratch_drops;      /* Frames routed to scratch_sink on empty queue */
+    uint32_t afd_hz;             /* Locked HW RS16 AFD frequency (0, 50, or 60 Hz) */
+    uint32_t ois_mode;           /* Active primary rear QcomCamOisMode */
+    uint32_t eis_samples;        /* Total 400 Hz gyro + 509 Hz Hall samples fused into ICA411 */
+} QcomCamHwTelemetry;
+
+/* Per-stream internal WB-IS hardware DMA workspace attached before start_hw_zero_copy */
+typedef struct QcomCamStreamHwBuffers {
+    uint64_t  scratch_y_iova;
+    uint64_t  scratch_uv_iova;
+    uint32_t  scratch_stride;
+    uint32_t  scratch_w;
+    uint32_t  scratch_h;
+    uint64_t  tp10_iova[QCOM_CAM_TP10_RING_SLOTS];
+    uint32_t  tp10_slot_bytes;
+    uint32_t  tp10_slots;
+    uint32_t *cdm_va[QCOM_CAM_CDM_PING_PONG];
+    uint32_t  cdm_iova[QCOM_CAM_CDM_PING_PONG];
+    uint32_t  cdm_cap_words;
+    uint32_t *cdm_sec_va[QCOM_CAM_CDM_PING_PONG];
+    uint32_t  cdm_sec_iova[QCOM_CAM_CDM_PING_PONG];
+    uint32_t *lut_va;
+    uint32_t  lut_iova;
+    uint32_t  lut_bytes;
+    uint8_t  *stats_va;
+    uint64_t  stats_iova;
+    uint32_t  stats_bytes;
+    uint8_t  *icp_work_va;
+    uint32_t  icp_work_iova;
+    uint32_t  icp_work_bytes;
+} QcomCamStreamHwBuffers;
+
+/* Platform callbacks into pure-C pipeline for 400 Hz QSH gyro readback & HW frame completions */
+typedef uint32_t (*QcomCamGyroWindowFn)(void *ctx, uint64_t t_start_ticks, uint64_t t_end_ticks,
+                                        QcomCamGyroSample *out_samples, uint32_t max_samples);
+typedef void (*QcomCamHwDoneFn)(void *ctx, uint32_t stream_idx,
+                                const QcomCamZeroCopyTarget *target, int status);
+
+typedef struct QcomCamHwDoneItem {
+    uint32_t              stream_idx;
+    int32_t               status;
+    QcomCamZeroCopyTarget target;
+} QcomCamHwDoneItem;
+
+/* Per-stream Titan 780 zero-copy hardware runtime state */
+typedef struct QcomCamStreamHwState {
+    QcomCamHwExecPath        exec_path;
+    QcomCamIfe780Route       route;
+    QcomCamIfe780StripePlan  stripe_plan;
+    QcomCamIfe780UbwcLayout  tp10_layout;
+    QcomCamStreamHwBuffers   bufs;
+    QcomCamIfe780AfdCtx      afd;
+    QcomCamEisState          eis;
+    QcomCamIpeTnrRing        tnr_ring;
+    QcomCamIcaRowPose        ica_poses[QCOM_CAM_ICA_GRID_67X51_H];
+
+    uint8_t                  hw_active;
+    uint8_t                  eis_enabled;
+    uint8_t                  active_ife_is_scratch;
+    uint8_t                  cdm_bank;
+    uint8_t                  ipe_io_configured;
+    uint8_t                  bps_io_configured;
+    uint8_t                  pending_still_active;
+    uint8_t                  pad0;
+
+    uint32_t                 icp_ipe_sess;      /* 0xFFFFFFFF = none */
+    uint32_t                 icp_bps_sess;      /* 0xFFFFFFFF = none */
+    uint32_t                 tp10_hw_slot;
+    uint32_t                 tp10_ready_slot;
+    uint32_t                 next_req_id;
+    uint32_t                 afd_hz;
+    uint32_t                 cdm_submits;
+    uint32_t                 ife_frames;
+    uint32_t                 ipe_frames;
+    uint32_t                 bps_frames;
+    uint32_t                 zero_copy_done;
+    uint32_t                 scratch_drops;
+    uint32_t                 eis_samples;
+    uint32_t                 ltm_dc_mean;
+    volatile uint32_t        pending_events;    /* Atomic QCOM_CAM_HWEVT_* mask */
+
+    uint64_t                 last_sof_qtimer;
+    uint64_t                 prev_sof_qtimer;
+    uint64_t                 last_bps_raw_iova;
+    uint32_t                 last_bps_raw_stride;
+    uint32_t                 pad1;
+
+    /* Pending zero-copy IOSurface target FIFO (protected by caller streamLock / irqLock) */
+    QcomCamZeroCopyTarget    zc_queue[QCOM_CAM_ZC_QUEUE_CAP];
+    uint32_t                 zc_head;
+    uint32_t                 zc_tail;
+    uint32_t                 zc_count;
+
+    /* Currently in-flight DMA targets (Path B active IFE target, Path A in-flight IPE slots, Path C still) */
+    QcomCamZeroCopyTarget    active_ife_target;
+    QcomCamZeroCopyTarget    inflight_ipe[4];
+    uint8_t                  inflight_ipe_valid[4];
+    uint8_t                  inflight_ipe_scratch[4];
+    QcomCamZeroCopyTarget    pending_still_target;
+} QcomCamStreamHwState;
 
 typedef struct QcomCamStreamState {
-    QcomCamSensorId   sensor_id;
-    QcomCamModeId     mode_id;
+    QcomCamSensorId     sensor_id;
+    QcomCamModeId       mode_id;
 
-    /* Per-stream independent 3-slot (or 2-slot fallback) RAW10 DMA ring */
-    uint8_t          *dma_va[QCOM_CAM_RAW_RING_SLOTS];
-    uint64_t          dma_pa[QCOM_CAM_RAW_RING_SLOTS];
-    uint32_t          dma_bytes;
-    uint32_t          raw_ring_count;
+    /* Per-stream independent 3-slot (or 2-slot) RAW10 DMA ring (RDI / ZSL / BPS input) */
+    uint8_t            *dma_va[QCOM_CAM_RAW_RING_SLOTS];
+    uint64_t            dma_pa[QCOM_CAM_RAW_RING_SLOTS];
+    uint32_t            dma_bytes;
+    uint32_t            raw_ring_count;
 
     /* Per-stream independent 3-slot (or 2-slot) PDAF DMA ring (Wide & Tele) */
-    uint8_t          *pd_va[QCOM_CAM_PD_RING_SLOTS];
-    uint64_t          pd_pa[QCOM_CAM_PD_RING_SLOTS];
-    uint32_t          pd_bytes;
-    uint32_t          pd_ring_count;
-    uint8_t           pd_active;
-    uint8_t           pad[3];
-    QcomCamPdModeInfo pd_mode;
+    uint8_t            *pd_va[QCOM_CAM_PD_RING_SLOTS];
+    uint64_t            pd_pa[QCOM_CAM_PD_RING_SLOTS];
+    uint32_t            pd_bytes;
+    uint32_t            pd_ring_count;
+    uint8_t             pd_active;
+    uint8_t             pad[3];
+    QcomCamPdModeInfo   pd_mode;
 
-    /* Lock-free atomic mailbox indices (disjoint permutation of {0,1,2} when 3-slot) */
-    volatile int32_t  streaming;
-    volatile int32_t  rst_done;
-    uint32_t          raw_hw_slot;
-    volatile uint32_t raw_latest_slot; /* slot_idx | QCOM_CAM_SLOT_FRESH_BIT */
-    uint32_t          raw_cpu_slot;
-    uint32_t          pd_hw_slot;
-    volatile uint32_t pd_latest_slot;  /* slot_idx | QCOM_CAM_SLOT_FRESH_BIT */
-    uint32_t          pd_cpu_slot;
+    /* Lock-free atomic mailbox indices */
+    volatile int32_t    streaming;
+    volatile int32_t    rst_done;
+    uint32_t            raw_hw_slot;
+    volatile uint32_t   raw_latest_slot;
+    uint32_t            raw_cpu_slot;
+    uint32_t            pd_hw_slot;
+    volatile uint32_t   pd_latest_slot;
+    uint32_t            pd_cpu_slot;
 
-    uint32_t          active_buf;
-    uint32_t          ready_buf;
-    uint32_t          hw_frames;
-    uint32_t          pd_frames;
-    uint32_t          isr_count;
-    uint32_t          rx_irq_last;
-    uint32_t          rdi_irq_last;
-    uint32_t          pd_rdi_irq_last;
-    uint32_t          csid_ver;
-    uint32_t          sensor_wr_ok;
-    uint32_t          sensor_wr_err;
-    uint32_t          probed;
-    uint32_t          chip_id;
-    uint32_t          probe_err;
+    uint32_t            active_buf;
+    uint32_t            ready_buf;
+    uint32_t            hw_frames;
+    uint32_t            pd_frames;
+    uint32_t            isr_count;
+    uint32_t            rx_irq_last;
+    uint32_t            rdi_irq_last;
+    uint32_t            pd_rdi_irq_last;
+    uint32_t            csid_ver;
+    uint32_t            sensor_wr_ok;
+    uint32_t            sensor_wr_err;
+    uint32_t            probed;
+    uint32_t            chip_id;
+    uint32_t            probe_err;
     QcomCamAfState      af;
     QcomCamAeState      ae;
     QcomCamAwbState     awb;
     QcomCamIspConfig    isp_cfg;
     QcomCamIspMetrics   last_metrics;
     QcomCamCompactStats last_stats;
+    QcomCamStreamHwState hw;
 } QcomCamStreamState;
 
 /* Complete 3A telemetry snapshot (ready for V57AP 79-slot META) */
 typedef struct QcomCamera3ATelemetry {
-    uint64_t shutter_ns;        /* Realized exposure integration time in nanoseconds */
-    uint32_t shutter_lines;     /* Realized exposure lines */
-    uint32_t again_q8;          /* Realized sensor analog gain (Q8: 256 = 1.0x) */
-    uint32_t sensor_dgain_q8;   /* Realized sensor digital gain (Q8: 256 = 1.0x) */
-    uint32_t isp_dgain_q8;      /* Synchronized frame-aligned ISP residual digital gain (Q8) */
-    uint32_t lux;               /* Estimated physical scene illuminance in Lux */
-    uint32_t lux_idx;           /* Chromatix Lux Index (0..1000) */
-    int32_t  ae_bias_q8;        /* Active EV exposure bias in Q7.8 (-1536..+1536) */
-    uint8_t  ae_locked;         /* 1 if AE lock active */
-    uint8_t  ae_settled;        /* 1 if unified AE settled within deadband */
-    uint8_t  ae_manual;         /* 1 if manual AE active */
-    uint8_t  antibanding_mode;  /* QcomCamAntibandingMode (0=off, 1=50Hz, 2=60Hz) */
-    uint32_t avg_luma10;        /* Linear 10-bit green mean (0..1023) */
-    uint32_t target_luma8;      /* Chromatix FrameSA/SatPrevSA target luma (0..255) */
-    uint32_t cct_kelvin;        /* Smoothed multi-zone Chromatix CCT in Kelvin */
-    uint32_t wb_gains_q12[3];   /* Applied [R, G, B] WB gains in Q12 (4096 = 1.0x) */
-    uint32_t rg_gain_q14;       /* Applied R/G gain in Q14 (16384 = 1.0x) */
-    uint32_t bg_gain_q14;       /* Applied B/G gain in Q14 (16384 = 1.0x) */
-    int16_t  ccm_q12[9];        /* Applied 5-CCT 3x3 CCM in Q12 (row-sum == 4096) */
-    uint8_t  awb_locked;        /* 1 if AWB lock active */
-    uint8_t  awb_manual;        /* 1 if manual AWB active */
-    uint8_t  isp_quality;       /* Active QcomCamIspQuality */
-    uint8_t  orientation_comp;  /* 1 if orientation rotation/mirror enabled */
+    uint64_t shutter_ns;
+    uint32_t shutter_lines;
+    uint32_t again_q8;
+    uint32_t sensor_dgain_q8;
+    uint32_t isp_dgain_q8;
+    uint32_t lux;
+    uint32_t lux_idx;
+    int32_t  ae_bias_q8;
+    uint8_t  ae_locked;
+    uint8_t  ae_settled;
+    uint8_t  ae_manual;
+    uint8_t  antibanding_mode;
+    uint32_t avg_luma10;
+    uint32_t target_luma8;
+    uint32_t cct_kelvin;
+    uint32_t wb_gains_q12[3];
+    uint32_t rg_gain_q14;
+    uint32_t bg_gain_q14;
+    int16_t  ccm_q12[9];
+    uint8_t  awb_locked;
+    uint8_t  awb_manual;
+    uint8_t  isp_quality;
+    uint8_t  orientation_comp;
 } QcomCamera3ATelemetry;
 
 typedef struct QcomCamPipeline {
-    QcomCamOps          ops;
-    QcomCamBringupState bringup;
-    QcomCamPowerState   power;
-    uint32_t            powered_up;
-    uint32_t            sensors_awake;
-    uint32_t            smmu_cb;
-    uint32_t            cci0_ver;
-    uint32_t            cci1_ver;
-    uint32_t            cci0_rst_ok;
-    uint32_t            cci1_rst_ok;
-    uint32_t            ultra_probed;
-    uint32_t            ultra_chip_id;
-    uint32_t            ultra_err;
-    uint32_t            tele_probed;
-    uint32_t            tele_chip_id;
-    uint32_t            tele_err;
-    uint8_t             lrc_uploaded;
-    uint8_t             qsc_uploaded;
-    uint8_t             pad[2];
-    QcomCamEepromCal    eeprom[QCOM_CAM_SENSOR_COUNT];
-    QcomCamLscTable     lsc[QCOM_CAM_SENSOR_COUNT];
-    QcomCamOisInfo      ois[QCOM_CAM_SENSOR_COUNT];
-    QcomCamPdafCal      pdaf_cal[2]; /* [0] = Wide IMX800, [1] = Tele S5K3K1 */
-    QcomCamStreamState  streams[QCOM_CAM_ACTIVE_STREAMS];
+    QcomCamOps             ops;
+    QcomCamBringupState    bringup;
+    QcomCamPowerState      power;
+    QcomCamSmmu            smmu;
+    QcomCamCdmEngine       cdm[5];
+    QcomCamCamnocQosState  camnoc_qos;
+    QcomCamIfe780Router    ife_router;
+    QcomCamIcpCtx          icp;
+
+    QcomCamGyroWindowFn    gyro_fn;
+    void                  *gyro_ctx;
+    QcomCamHwDoneFn        done_fn;
+    void                  *done_ctx;
+
+    uint32_t               powered_up;
+    uint32_t               sensors_awake;
+    uint32_t               smmu_cb;
+    uint8_t                smmu_ready;
+    uint8_t                cdm_ready;
+    uint8_t                icp_ready;
+    uint8_t                pad_hw;
+    uint32_t               cci0_ver;
+    uint32_t               cci1_ver;
+    uint32_t               cci0_rst_ok;
+    uint32_t               cci1_rst_ok;
+    uint32_t               ultra_probed;
+    uint32_t               ultra_chip_id;
+    uint32_t               ultra_err;
+    uint32_t               tele_probed;
+    uint32_t               tele_chip_id;
+    uint32_t               tele_err;
+    uint8_t                lrc_uploaded;
+    uint8_t                qsc_uploaded;
+    uint8_t                pad[2];
+
+    /* ISR-safe wait-free MPSC completion ring drained by RT worker thread */
+    QcomCamHwDoneItem      done_ring[QCOM_CAM_HW_DONE_RING_CAP];
+    volatile uint32_t      done_head;
+    volatile uint32_t      done_tail;
+    volatile uint32_t      done_ready_mask;
+
+    QcomCamEepromCal       eeprom[QCOM_CAM_SENSOR_COUNT];
+    QcomCamLscTable        lsc[QCOM_CAM_SENSOR_COUNT];
+    QcomCamOisInfo         ois[QCOM_CAM_SENSOR_COUNT];
+    QcomCamPdafCal         pdaf_cal[2];
+    QcomCamStreamState     streams[QCOM_CAM_ACTIVE_STREAMS];
 } QcomCamPipeline;
 
 void qcom_cam_pipeline_init(QcomCamPipeline *p, const QcomCamOps *ops);
@@ -140,7 +385,46 @@ int  qcom_cam_pipeline_bringup(QcomCamPipeline *p, const uint8_t *cmd_db, uint32
 int  qcom_cam_pipeline_select_rear(QcomCamPipeline *p, QcomCamSensorId sensor_id);
 int  qcom_cam_pipeline_set_mode(QcomCamPipeline *p, uint32_t idx, QcomCamModeId mode);
 
-/* Per-stream independent 3-slot (or 2-slot) RAW10 & PD DMA ring attachment */
+/* ---- Pure-Hardware Titan 780 Zero-Copy Pipeline APIs ---- */
+int  qcom_cam_pipeline_init_hw_zero_copy(QcomCamPipeline *p,
+                                         const QcomCamSmmuMemOps *smmu_mem,
+                                         const QcomCamIcpPilOps *icp_pil,
+                                         const QcomCamIcpMemMap *icp_mem,
+                                         QcomCamGyroWindowFn gyro_fn, void *gyro_ctx,
+                                         QcomCamHwDoneFn done_fn, void *done_ctx);
+int  qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_pil,
+                                const QcomCamIcpMemMap *icp_mem, QcomCamClkCorner corner);
+void qcom_cam_pipeline_idle_icp(QcomCamPipeline *p);
+void qcom_cam_pipeline_teardown_hw_zero_copy(QcomCamPipeline *p);
+int  qcom_cam_pipeline_attach_hw_workspace(QcomCamPipeline *p, uint32_t idx,
+                                           const QcomCamStreamHwBuffers *bufs);
+void qcom_cam_pipeline_detach_hw_workspace(QcomCamPipeline *p, uint32_t idx);
+int  qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomCamModeId mode);
+void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx);
+
+/* Zero-copy NC-OS IOSurface job queue & Path C BPS still submission */
+int  qcom_cam_pipeline_queue_zc_target(QcomCamPipeline *p, uint32_t idx,
+                                       const QcomCamZeroCopyTarget *target);
+void qcom_cam_pipeline_flush_zc_queue(QcomCamPipeline *p, uint32_t idx, int status);
+int  qcom_cam_pipeline_submit_bps_still(QcomCamPipeline *p, uint32_t idx,
+                                        const QcomCamZeroCopyTarget *target,
+                                        uint64_t raw_iova, uint32_t raw_stride);
+
+/* Hard-ISR handlers (100% lock-free / ZERO IOLock or SMMU lock!) */
+int  qcom_cam_pipeline_hw_csid_isr(QcomCamPipeline *p, uint32_t csid_region, uint32_t *out_stream_mask);
+int  qcom_cam_pipeline_hw_vfe_isr(QcomCamPipeline *p, uint32_t vfe_region, uint32_t *out_stream_idx);
+int  qcom_cam_pipeline_hw_cdm_isr(QcomCamPipeline *p, uint32_t cdm_idx);
+int  qcom_cam_pipeline_hw_icp_isr(QcomCamPipeline *p);
+
+/* Non-ISR RT worker step (closed-loop HW 3A/AFD/CAF10/LTM + ICA411 OIS+EIS + IPE/BPS/CDM) */
+int  qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx);
+uint32_t qcom_cam_pipeline_hw_drain_done(QcomCamPipeline *p);
+
+/* EIS control & live hardware telemetry */
+int  qcom_cam_pipeline_set_eis_enable(QcomCamPipeline *p, uint32_t idx, int enable);
+void qcom_cam_pipeline_get_hw_telemetry(const QcomCamPipeline *p, QcomCamHwTelemetry *out);
+
+/* Per-stream RAW10 & PD DMA ring attachment (RDI / ZSL / PDAF) */
 int  qcom_cam_pipeline_attach_raw_ring(QcomCamPipeline *p, uint32_t idx,
                                        uint8_t *const *vas, const uint64_t *pas,
                                        uint32_t slot_count, uint32_t bytes);
@@ -148,8 +432,6 @@ int  qcom_cam_pipeline_attach_pd_ring(QcomCamPipeline *p, uint32_t idx,
                                       uint8_t *const *vas, const uint64_t *pas,
                                       uint32_t slot_count, uint32_t bytes);
 void qcom_cam_pipeline_detach_rings(QcomCamPipeline *p, uint32_t idx);
-
-/* Backward-compatible 2-slot RAW attachment (per-stream, zero global shared-DMA lockout) */
 int  qcom_cam_pipeline_attach_dma(QcomCamPipeline *p, uint32_t idx,
                                   uint8_t *va0, uint64_t pa0,
                                   uint8_t *va1, uint64_t pa1,
@@ -164,7 +446,6 @@ void qcom_cam_pipeline_wake(QcomCamPipeline *p);
 int  qcom_cam_pipeline_isr_ex(QcomCamPipeline *p, uint32_t idx, int *out_raw_ready, int *out_pd_ready);
 int  qcom_cam_pipeline_isr(QcomCamPipeline *p, uint32_t idx, int *out_frame_ready);
 
-/* Lock-free consumer slot acquisition (swaps fresh latest_slot into exclusive cpu_slot) */
 int  qcom_cam_pipeline_acquire_raw_slot(QcomCamPipeline *p, uint32_t idx,
                                         const uint8_t **out_va, uint32_t *out_bytes);
 int  qcom_cam_pipeline_acquire_pd_slot(QcomCamPipeline *p, uint32_t idx,
@@ -206,36 +487,12 @@ int  qcom_cam_pipeline_read_ois_hall(QcomCamPipeline *p, uint32_t idx, uint64_t 
                                      QcomCamOisHallBatch *out_samples);
 QcomCamIspConfig *qcom_cam_pipeline_isp_config(QcomCamPipeline *p, uint32_t idx);
 
-/* Frame debayer + RAW10 / PD output helpers */
+/* RAW10 / PD DMA buffer copy helpers (no CPU pixel debayering!) */
 int  qcom_cam_pipeline_copy_pd(QcomCamPipeline *p, uint32_t idx,
                                uint8_t *dst, size_t dst_bytes, uint32_t *out_bytes);
-int  qcom_cam_pipeline_copy_nv12_strided_metrics(QcomCamPipeline *p, uint32_t idx,
-                                                 uint8_t *y_dst, uint32_t y_stride,
-                                                 uint8_t *uv_dst, uint32_t uv_stride,
-                                                 uint32_t dst_w, uint32_t dst_h,
-                                                 QcomCamIspMetrics *out_metrics);
-int  qcom_cam_pipeline_copy_bgra_strided_metrics(QcomCamPipeline *p, uint32_t idx,
-                                                 uint8_t *bgra_dst, uint32_t bgra_stride,
-                                                 uint32_t dst_w, uint32_t dst_h,
-                                                 QcomCamIspMetrics *out_metrics);
 int  qcom_cam_pipeline_copy_raw10(const QcomCamPipeline *p, uint32_t idx,
                                   uint8_t *dst, uint32_t dst_stride,
                                   uint32_t dst_h, size_t dst_bytes);
-int  qcom_cam_pipeline_copy_nv12_metrics(QcomCamPipeline *p, uint32_t idx,
-                                         uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h,
-                                         QcomCamIspMetrics *out_metrics);
-int  qcom_cam_pipeline_copy_yuy2_metrics(QcomCamPipeline *p, uint32_t idx,
-                                         uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h,
-                                         QcomCamIspMetrics *out_metrics);
-int  qcom_cam_pipeline_copy_bgra_metrics(QcomCamPipeline *p, uint32_t idx,
-                                         uint8_t *bgra_dst, uint32_t dst_w, uint32_t dst_h,
-                                         QcomCamIspMetrics *out_metrics);
-int  qcom_cam_pipeline_copy_nv12(const QcomCamPipeline *p, uint32_t idx,
-                                 uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h);
-int  qcom_cam_pipeline_copy_yuy2(const QcomCamPipeline *p, uint32_t idx,
-                                 uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h);
-int  qcom_cam_pipeline_copy_bgra(const QcomCamPipeline *p, uint32_t idx,
-                                 uint8_t *bgra_dst, uint32_t dst_w, uint32_t dst_h);
 
 #ifdef __cplusplus
 }
