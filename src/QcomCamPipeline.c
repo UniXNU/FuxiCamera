@@ -128,17 +128,16 @@ static void pipeline_icp_on_frame_done(void *ctx, uint32_t session_idx, uint64_t
     QcomCamStreamHwState *hw = &s->hw;
 
     if (is_bps) {
-        hw->bps_frames++;
+        __atomic_add_fetch(&hw->bps_frames, 1U, __ATOMIC_RELAXED);
         __atomic_or_fetch(&hw->pending_events, QCOM_CAM_HWEVT_BPS_DONE, __ATOMIC_RELEASE);
         return;
     }
 
-    hw->ipe_frames++;
-    if (hw->inflight_ipe_valid[slot_idx]) {
-        hw->inflight_ipe_valid[slot_idx] = 0U;
+    __atomic_add_fetch(&hw->ipe_frames, 1U, __ATOMIC_RELAXED);
+    if (__atomic_exchange_n(&hw->inflight_ipe_valid[slot_idx], 0U, __ATOMIC_ACQ_REL) != 0U) {
         if (!hw->inflight_ipe_scratch[slot_idx]) {
             if (err == QCOM_CAM_HFI_ERR_NONE) {
-                hw->zero_copy_done++;
+                __atomic_add_fetch(&hw->zero_copy_done, 1U, __ATOMIC_RELAXED);
             }
             (void)pipeline_done_push(p, stream_idx, &hw->inflight_ipe[slot_idx],
                                      (err == QCOM_CAM_HFI_ERR_NONE) ? 0 : -5);
@@ -712,7 +711,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     /* Find an open in-flight IPE tracking slot (0..3) */
     uint32_t if_slot = 4U;
     for (uint32_t k = 0U; k < 4U; k++) {
-        if (!hw->inflight_ipe_valid[k]) {
+        if (__atomic_load_n(&hw->inflight_ipe_valid[k], __ATOMIC_ACQUIRE) == 0U) {
             if_slot = k;
             break;
         }
@@ -889,15 +888,15 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     }
 
     hw->inflight_ipe[if_slot]         = *target;
-    hw->inflight_ipe_valid[if_slot]   = 1U;
     hw->inflight_ipe_scratch[if_slot] = is_scratch ? 1U : 0U;
+    __atomic_store_n(&hw->inflight_ipe_valid[if_slot], 1U, __ATOMIC_RELEASE);
 
     const uint64_t cookie = pipeline_make_icp_cookie(0U, idx, if_slot, req_id);
     const int rc = qcom_cam_icp_submit_frame_indirect(&p->icp, hw->icp_ipe_sess,
                                                       hw->bufs.icp_work_iova + QCOM_CAM_ICPW_OFF_IPE_FP,
                                                       req_id, cookie);
     if (rc != 0) {
-        hw->inflight_ipe_valid[if_slot]   = 0U;
+        __atomic_store_n(&hw->inflight_ipe_valid[if_slot], 0U, __ATOMIC_RELEASE);
         hw->inflight_ipe_scratch[if_slot] = 0U;
         return rc;
     }
@@ -1652,8 +1651,7 @@ void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx)
         hw->active_ife_is_scratch = 1U;
     }
     for (uint32_t k = 0U; k < 4U; k++) {
-        if (hw->inflight_ipe_valid[k]) {
-            hw->inflight_ipe_valid[k] = 0U;
+        if (__atomic_exchange_n(&hw->inflight_ipe_valid[k], 0U, __ATOMIC_ACQ_REL) != 0U) {
             if (!hw->inflight_ipe_scratch[k]) {
                 (void)pipeline_done_push(p, idx, &hw->inflight_ipe[k], -16);
             }
@@ -2021,7 +2019,11 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
             is_scratch = 1;
             hw->scratch_drops++;
         }
-        (void)pipeline_submit_ipe_frame(p, idx, hw->tp10_ready_slot, &tgt, is_scratch, QCOM_CAM_IPE_OP_RT);
+        if (pipeline_submit_ipe_frame(p, idx, hw->tp10_ready_slot, &tgt, is_scratch, QCOM_CAM_IPE_OP_RT) != 0) {
+            if (!is_scratch) {
+                (void)pipeline_done_push(p, idx, &tgt, -5);
+            }
+        }
         /* Re-arm RT-CDM for next TP10 ring slot with refreshed 3A WB/CC/BLS & ping-pong bank */
         (void)pipeline_emit_and_submit_ife_cdm(p, idx, 0, NULL, hw->tp10_hw_slot);
         work_done = 1;
@@ -2030,7 +2032,7 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
     /* 4. Path B (IFE DISPLAY_FULL WM[4..5] BUF_DONE -> direct Linear NV12 IOSurface complete!) */
     if ((ev & QCOM_CAM_HWEVT_IFE_DISP) != 0U && hw->exec_path == QCOM_CAM_HW_PATH_B_IFE_DIR) {
         if (!hw->active_ife_is_scratch) {
-            hw->zero_copy_done++;
+            __atomic_add_fetch(&hw->zero_copy_done, 1U, __ATOMIC_RELAXED);
             (void)pipeline_done_push(p, idx, &hw->active_ife_target, 0);
         }
         QcomCamZeroCopyTarget next_tgt;

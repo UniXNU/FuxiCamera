@@ -9,6 +9,7 @@
 
 #include <assert.h>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <stdio.h>
@@ -370,6 +371,20 @@ static uint32_t mockIcpPendingCount()
     mockIcpPumpControlCmds();
     std::lock_guard<std::mutex> lk(gMockIcpMtx);
     return gMockIcpPendingCnt;
+}
+
+static bool waitForMockIcpPending(uint32_t expected = 1U)
+{
+    for (int w = 0; w < 2000; w++) {
+        if (mockIcpPendingCount() >= expected) return true;
+        (void)qcom_camera_hw_process_pending();
+        if (w < 64) {
+            std::this_thread::yield();
+        } else {
+            std::this_thread::sleep_for(std::chrono::microseconds(250));
+        }
+    }
+    return mockIcpPendingCount() >= expected;
 }
 
 /* Complete one in-flight IPE/BPS frame in mock ICP firmware and fire GIC_SPI 463! */

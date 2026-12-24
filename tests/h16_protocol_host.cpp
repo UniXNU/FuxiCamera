@@ -363,10 +363,7 @@ int main()
     assert(fired == 1U && sMa == 800U && gStrobeCalls == 1U && gStrobeLastWarm == 700U);
     assert(mockIcpCompleteNextFrame(0U)); /* BPS done */
     (void)qcom_camera_hw_process_pending();
-    for (int w = 0; w < 100 && mockIcpPendingCount() == 0U; w++) {
-        (void)qcom_camera_hw_process_pending();
-        std::this_thread::yield();
-    }
+    assert(waitForMockIcpPending(1U));
     assert(mockIcpCompleteNextFrame(0U)); /* IPE STILL_OUT done */
     for (int w = 0; w < 100 && gProtoStillDone.load(std::memory_order_acquire) == 0U; w++) {
         (void)qcom_camera_hw_process_pending();
