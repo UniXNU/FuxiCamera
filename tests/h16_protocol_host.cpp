@@ -166,11 +166,19 @@ int main()
     /* 2. Authentic V57AP discovery + 47 SensorConfigs + 0x0814/0x0d02/0x200b/0x7005/0x7002 */
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_INFO_GET, 0U, cmd, 400U) == FUXI_H16_RC_SUCCESS);
     assert(mockGetLe16(cmd + 0x20U) == 0x0904U && mockGetLe32(cmd + 0x60U) == 16U &&
+           mockGetLe32(cmd + 0x30U) == 0x5U && mockGetLe32(cmd + 0x100U) == 8448U &&
+           mockGetLe32(cmd + 0x110U) == 2U && mockGetLe32(cmd + 0x114U) == 2U &&
+           mockGetLe16(cmd + 0x11BU) == 0x0001U && cmd[0x138U] == 1U && cmd[0x179U] == 0U &&
+           cmd[0x1AU] != 0U && cmd[0x1BU] != 0U &&
            mockGetLe32(cmd + 0x13CU) == FUXI_H16_ANST_VERSION_2_1);
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_INFO_GET, 2U, cmd, 400U) == FUXI_H16_RC_SUCCESS);
-    assert(mockGetLe16(cmd + 0x20U) == 0x0914U && mockGetLe32(cmd + 0x60U) == 13U);
+    assert(mockGetLe16(cmd + 0x20U) == 0x0914U && mockGetLe32(cmd + 0x60U) == 13U &&
+           mockGetLe32(cmd + 0x30U) == 0U && mockGetLe32(cmd + 0x100U) == 4896U &&
+           cmd[0x138U] == 1U && cmd[0x1AU] != 0U && cmd[0x1BU] != 0U);
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_INFO_GET, 4U, cmd, 400U) == FUXI_H16_RC_SUCCESS);
-    assert(mockGetLe16(cmd + 0x20U) == 0x0972U && mockGetLe32(cmd + 0x60U) == 18U);
+    assert(mockGetLe16(cmd + 0x20U) == 0x0972U && mockGetLe32(cmd + 0x60U) == 18U &&
+           mockGetLe32(cmd + 0x30U) == 0U && mockGetLe32(cmd + 0x100U) == 8448U &&
+           cmd[0x138U] == 1U && cmd[0x1AU] != 0U && cmd[0x1BU] != 0U);
 
     const uint32_t v57Chs[3]     = { FUXI_H16_CH_REAR_WIDE, FUXI_H16_CH_REAR_ULTRAWIDE, FUXI_H16_CH_FRONT };
     const uint32_t v57Counts[3]  = { 16U, 18U, 13U };
@@ -786,10 +794,9 @@ int main()
         assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_SCALE_080F_GET, 0U, cmd080f, 0x0FU) ==
                FUXI_H16_RC_BAD_ARGUMENT);
 
-        const uint16_t zero16Gets[5] = {
+        const uint16_t zero16Gets[4] = {
             FUXI_CISP_CMD_CH_FOCUS_STATE_0703_GET,
             FUXI_CISP_CMD_CH_PARAM_0709_GET,
-            FUXI_CISP_CMD_APS_MODE_GET,
             FUXI_CISP_CMD_CH_PARAM_0792_GET,
             FUXI_CISP_CMD_AWB_SCHEME_GET,
         };
@@ -801,6 +808,52 @@ int main()
             assert(mockGetLe32(gbuf + 0x0CU) == 0U);
             assert(sendCmd(ctrl, 2U, epoch, op, 0U, gbuf, 0x0FU) == FUXI_H16_RC_BAD_ARGUMENT);
         }
+
+        /* 0x0784 SetAPSMode / 0x0785 GetAPSMode stateful round-trip + per-channel defaults */
+        uint8_t apsBuf[0x10]{};
+        memset(apsBuf, 0xAA, sizeof(apsBuf));
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_APS_MODE_GET, FUXI_H16_CH_REAR_WIDE, apsBuf, sizeof(apsBuf)) ==
+               FUXI_H16_RC_SUCCESS);
+        assert(ctrl->last_cmd_unhandled == 0U && mockGetLe32(apsBuf + 0x0CU) == FUXI_H16_APS_MODE_DEFAULT);
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_APS_MODE_GET, FUXI_H16_CH_FRONT, apsBuf, sizeof(apsBuf)) ==
+               FUXI_H16_RC_SUCCESS);
+        assert(mockGetLe32(apsBuf + 0x0CU) == 0U);
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_APS_MODE_GET, FUXI_H16_CH_REAR_ULTRAWIDE, apsBuf, sizeof(apsBuf)) ==
+               FUXI_H16_RC_SUCCESS);
+        assert(mockGetLe32(apsBuf + 0x0CU) == 0U);
+        mockPutLe32(apsBuf + 0x0CU, 3U);
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_APS_MODE_SET, FUXI_H16_CH_REAR_WIDE, apsBuf, sizeof(apsBuf)) ==
+               FUXI_H16_RC_SUCCESS);
+        assert(ctrl->last_cmd_unhandled == 0U);
+        mockPutLe32(apsBuf + 0x0CU, 0U);
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_APS_MODE_GET, FUXI_H16_CH_REAR_WIDE, apsBuf, sizeof(apsBuf)) ==
+               FUXI_H16_RC_SUCCESS);
+        assert(mockGetLe32(apsBuf + 0x0CU) == 3U);
+        mockPutLe32(apsBuf + 0x0CU, 9U); /* Out of H16ISP 0..8 range */
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_APS_MODE_SET, FUXI_H16_CH_REAR_WIDE, apsBuf, sizeof(apsBuf)) ==
+               FUXI_H16_RC_BAD_ARGUMENT);
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_APS_MODE_SET, FUXI_H16_CH_REAR_WIDE, apsBuf, 0x0FU) ==
+               FUXI_H16_RC_BAD_ARGUMENT);
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_APS_MODE_GET, FUXI_H16_CH_REAR_WIDE, apsBuf, 0x0FU) ==
+               FUXI_H16_RC_BAD_ARGUMENT);
+
+        /* 0x7002 GDC / OpticalCenter per-channel geometry (Wide/Ultra, Front, Tele) */
+        auto *gdcBuf = static_cast<uint8_t *>(calloc(1U, 0x1118U));
+        assert(gdcBuf != nullptr);
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_GDC_CALIBRATION_GET, FUXI_H16_CH_REAR_WIDE, gdcBuf, 0x1118U) ==
+               FUXI_H16_RC_SUCCESS);
+        assert(mockGetLe32(gdcBuf + 0x10U) == FUXI_H16_GDC_VERSION_TAG);
+        assert(mockGetLe32(gdcBuf + 0x890U) == FUXI_H16_GDC_CX_REAR_F32 &&
+               mockGetLe32(gdcBuf + 0x894U) == FUXI_H16_GDC_CY_REAR_F32);
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_GDC_CALIBRATION_GET, FUXI_H16_CH_FRONT, gdcBuf, 0x1118U) ==
+               FUXI_H16_RC_SUCCESS);
+        assert(mockGetLe32(gdcBuf + 0x890U) == FUXI_H16_GDC_CXY_FRONT_F32 &&
+               mockGetLe32(gdcBuf + 0x894U) == FUXI_H16_GDC_CXY_FRONT_F32);
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_GDC_CALIBRATION_GET, FUXI_H16_CH_REAR_TELE, gdcBuf, 0x1118U) ==
+               FUXI_H16_RC_SUCCESS);
+        assert(mockGetLe32(gdcBuf + 0x890U) == FUXI_H16_GDC_CX_TELE_F32 &&
+               mockGetLe32(gdcBuf + 0x894U) == FUXI_H16_GDC_CY_TELE_F32);
+        free(gdcBuf);
     }
 
     assert(fuxi_h16_ctrl_power_off(ctrl) == FUXI_H16_RC_SUCCESS);
