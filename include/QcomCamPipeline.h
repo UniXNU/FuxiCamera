@@ -609,6 +609,8 @@ typedef struct QcomCamPipeline {
     QcomCamOisInfo         ois[QCOM_CAM_SENSOR_COUNT];
     QcomCamPdafCal         pdaf_cal[2];
     QcomCamStreamState     streams[QCOM_CAM_ACTIVE_STREAMS];
+    void (*trace_step)(void *ctx, uint32_t step, uint32_t a, uint32_t b);
+    void  *trace_ctx;
 } QcomCamPipeline;
 
 void qcom_cam_pipeline_init(QcomCamPipeline *p, const QcomCamOps *ops);
