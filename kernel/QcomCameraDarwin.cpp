@@ -770,9 +770,10 @@ bool allocDmaBuf(DmaBuf &d, size_t bytes, uint64_t physMask = kDmaMask40Page, IO
     return true;
 }
 
-bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId, QcomCamSmmuMemAttr attr)
+bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId,
+                       QcomCamSmmuMemAttr attr, IOOptionBits mapCacheOpt = 0u)
 {
-    if (!allocDmaBuf(d, bytes, smmuPageMask())) return false;
+    if (!allocDmaBuf(d, bytes, smmuPageMask(), mapCacheOpt)) return false;
     QcomCamSmmuSgSeg seg{ d.pa, static_cast<uint64_t>(d.bytes) };
     uint64_t iova = 0ull, mapped = 0ull;
     if (qcom_cam_smmu_map_sg_shared(&gCam.pipe.smmu, cbMask, poolId, &seg, 1u,
@@ -882,11 +883,13 @@ bool allocAndAttachHwWorkspace(uint32_t idx, const QcomCamSensorModeDesc *m)
     bufs.scratch_w       = sw;
     bufs.scratch_h       = sh;
 
-    /* 2. Ping-pong RT-CDM 2.1 command buffers (CB_CDM, WB-IS, 32-bit) */
+    /* 2. Ping-pong RT-CDM 2.1 command buffers (CB_CDM, Normal NC/WC + NC-OS, 32-bit)
+     *    Matching CPU WC and SMMU NC-OS prevents stale D-cache reads before BL_FIFO_STORE. */
     const bool need_dual = (m->raw_width > IFE780_SINGLE_LINE_BUF_MAX);
     for (uint32_t b = 0u; b < QCOM_CAM_CDM_PING_PONG; b++) {
         if (!allocMappedDmaBuf(w.cdm[b], kCdmBufBytes, QCOM_CAM_SMMU_CB_MASK_CDM,
-                               QCOM_CAM_SMMU_POOL_CDM_IO, QCOM_CAM_SMMU_MEM_WB_IS)) {
+                               QCOM_CAM_SMMU_POOL_CDM_IO, QCOM_CAM_SMMU_MEM_NC_OS,
+                               static_cast<IOOptionBits>(kIOMapWriteCombineCache))) {
             freeStreamHwWorkspace(idx);
             return false;
         }
@@ -894,7 +897,8 @@ bool allocAndAttachHwWorkspace(uint32_t idx, const QcomCamSensorModeDesc *m)
         bufs.cdm_iova[b] = static_cast<uint32_t>(w.cdm[b].iova);
         if (need_dual) {
             if (!allocMappedDmaBuf(w.cdm_sec[b], kCdmBufBytes, QCOM_CAM_SMMU_CB_MASK_CDM,
-                                   QCOM_CAM_SMMU_POOL_CDM_IO, QCOM_CAM_SMMU_MEM_WB_IS)) {
+                                   QCOM_CAM_SMMU_POOL_CDM_IO, QCOM_CAM_SMMU_MEM_NC_OS,
+                                   static_cast<IOOptionBits>(kIOMapWriteCombineCache))) {
                 freeStreamHwWorkspace(idx);
                 return false;
             }
@@ -904,10 +908,12 @@ bool allocAndAttachHwWorkspace(uint32_t idx, const QcomCamSensorModeDesc *m)
     }
     bufs.cdm_cap_words = kCdmBufBytes / 4u;
 
-    /* 3. DMI LUT slab shared across CB_CDM (IFE RT-CDM) and CB_ICP (IPE/BPS embedded CDM) */
+    /* 3. DMI LUT slab shared across CB_CDM (IFE RT-CDM) and CB_ICP (IPE/BPS embedded CDM).
+     *    16 KiB write-once/rarely-updated slab: Normal NC/WC + NC-OS avoids stale WB lines. */
     if (!allocMappedDmaBuf(w.lut, QCOM_CAM_LUT_SLAB_BYTES,
                            QCOM_CAM_SMMU_CB_MASK_CDM | QCOM_CAM_SMMU_CB_MASK_ICP,
-                           QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
+                           QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_NC_OS,
+                           static_cast<IOOptionBits>(kIOMapWriteCombineCache))) {
         freeStreamHwWorkspace(idx);
         return false;
     }
@@ -1058,6 +1064,16 @@ void ensureIcpBootedLocked()
         IOLog("[fuxi-cam] icp boot rc=%d gp3=%u fw=%#x sys=%u sfr=%u\n",
               irc, gCam.pipe.icp_gp3_last, gCam.pipe.icp.fw_version,
               static_cast<unsigned>(gCam.pipe.icp.sys_init_done), gCam.pipe.icp.sfr_last_len);
+        const QcomCamHwFaultDiag &hf = gCam.pipe.hw_fault;
+        if (irc != 0 && hf.icp_snap_valid) {
+            IOLog("[fuxi-cam] icp diag ob=%#x/%#x h2i=%#x gp9=%#x q0=%u/%u q1=%u/%u q2=%u/%u icp_fsr=%#x syn=%#x far=%#llx\n",
+                  hf.icp_ob_status, hf.icp_ob_mask, hf.icp_h2i_status, hf.icp_gp9,
+                  hf.icp_q_r[0], hf.icp_q_w[0], hf.icp_q_r[1], hf.icp_q_w[1],
+                  hf.icp_q_r[2], hf.icp_q_w[2],
+                  hf.smmu_fsr[QCOM_CAM_SMMU_CB_ICP],
+                  hf.smmu_fsynr0[QCOM_CAM_SMMU_CB_ICP],
+                  static_cast<unsigned long long>(hf.smmu_far[QCOM_CAM_SMMU_CB_ICP]));
+        }
     }
 }
 
@@ -1612,6 +1628,10 @@ extern "C" int qcom_camera_start(uint32_t idx)
     }
 
     const int rc = qcom_cam_pipeline_start_hw_zero_copy(&gCam.pipe, idx, s.mode_id);
+    if (rc == 0 && __atomic_load_n(&gCam.hwPowered, __ATOMIC_ACQUIRE) != 0) {
+        IODelay(500);
+        qcom_cam_pipeline_snapshot_hw_fault(&gCam.pipe, 1);
+    }
     IOLog("[fuxi-cam] start st=%u sid=%u mode=%u %ux%u dual=%u path=%u cver=%#x rst=%d sw=%u/%u rc=%d\n",
           idx, static_cast<unsigned>(s.sensor_id), static_cast<unsigned>(s.mode_id),
           m->raw_width, m->raw_height,
@@ -1619,6 +1639,14 @@ extern "C" int qcom_camera_start(uint32_t idx)
           static_cast<unsigned>(s.hw.exec_path),
           s.csid_ver, static_cast<int>(__atomic_load_n(&s.rst_done, __ATOMIC_ACQUIRE)),
           s.sensor_wr_ok, s.sensor_wr_err, rc);
+    if (rc == 0) {
+        const QcomCamHwFaultDiag &hf = gCam.pipe.hw_fault;
+        IOLog("[fuxi-cam] cdm0 pend=%#x ist=%#x imk=%#x dbg=%#x bl=%#x/%#x lahb=%#x bahb=%#x cen=%#x wst=%#x vfe=%#x/%#x smmu=%#x/%#x/%#x/%#x\n",
+              hf.cdm_pend_rb0, hf.cdm_irq_st0, hf.cdm_irq_mask0, hf.cdm_dbg_st,
+              hf.cdm_cur_bl_base, hf.cdm_cur_bl_len, hf.cdm_last_ahb_addr, hf.cdm_bad_ahb_addr,
+              hf.cdm_core_en, hf.cdm_wait_st, hf.vfe_bus_st0, hf.vfe_bus_st1,
+              hf.smmu_fsr[0], hf.smmu_fsr[1], hf.smmu_fsr[2], hf.smmu_fsr[3]);
+    }
     if (rc != 0) {
         qcom_cam_pipeline_detach_hw_workspace(&gCam.pipe, idx);
         freeStreamHwWorkspace(idx);
@@ -1654,6 +1682,9 @@ extern "C" void qcom_camera_stop(uint32_t idx)
     IOLockLock(gCam.streamLock[idx]);
     if (idx != 1u && gCam.flashMode[idx] == QCOM_CAM_FLASH_TORCH) {
         flashSetOff();
+    }
+    if (__atomic_load_n(&gCam.hwPowered, __ATOMIC_ACQUIRE) != 0) {
+        qcom_cam_pipeline_snapshot_hw_fault(&gCam.pipe, 1);
     }
     qcom_cam_pipeline_stop_hw_zero_copy(&gCam.pipe, idx);
     qcom_cam_pipeline_detach_hw_workspace(&gCam.pipe, idx);
@@ -2347,6 +2378,14 @@ extern "C" void qcom_camera_get_hw_debug(QcomCamHwDebug *out, uint32_t out_isr[4
     memset(out, 0, sizeof(*out));
     if (!gCam.initialized) return;
     qcom_cam_pipeline_get_hw_debug(&gCam.pipe, out);
+}
+
+extern "C" void qcom_camera_get_hw_fault(QcomCamHwFaultDiag *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    if (!gCam.initialized) return;
+    qcom_cam_pipeline_get_hw_fault(&gCam.pipe, out);
 }
 
 extern "C" void qcom_camera_get_info(QcomCameraInfo *out)

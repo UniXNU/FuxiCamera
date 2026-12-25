@@ -211,6 +211,35 @@ typedef struct QcomCamHwDebug {
     uint32_t sensor_wr_err[4];
 } QcomCamHwDebug;
 
+/* Live Titan 780 ICP/CDM/VFE/SMMU fault-register snapshot (read-only for H16CamHw3/4 IORegistry) */
+typedef struct QcomCamHwFaultDiag {
+    uint8_t  icp_snap_valid;
+    uint8_t  cdm_snap_valid;
+    uint8_t  vfe_snap_valid;
+    uint8_t  smmu_snap_valid;
+    uint32_t icp_ob_status;
+    uint32_t icp_ob_mask;
+    uint32_t icp_h2i_status;
+    uint32_t icp_gp9;
+    uint32_t icp_q_r[3];
+    uint32_t icp_q_w[3];
+    uint32_t cdm_pend_rb0;
+    uint32_t cdm_irq_st0;
+    uint32_t cdm_irq_mask0;
+    uint32_t cdm_dbg_st;
+    uint32_t cdm_cur_bl_base;
+    uint32_t cdm_cur_bl_len;
+    uint32_t cdm_last_ahb_addr;
+    uint32_t cdm_bad_ahb_addr;
+    uint32_t cdm_core_en;
+    uint32_t cdm_wait_st;
+    uint32_t vfe_bus_st0;
+    uint32_t vfe_bus_st1;
+    uint32_t smmu_fsr[4];
+    uint32_t smmu_fsynr0[4];
+    uint64_t smmu_far[4];
+} QcomCamHwFaultDiag;
+
 /* Per-stream internal WB-IS hardware DMA workspace attached before start_hw_zero_copy */
 typedef struct QcomCamStreamHwBuffers {
     uint64_t  scratch_y_iova;
@@ -468,6 +497,7 @@ typedef struct QcomCamPipeline {
     uint32_t               last_vfe_st0;
     uint32_t               cdm_err_cnt;
     uint32_t               cdm_done_cnt;
+    QcomCamHwFaultDiag     hw_fault;
 
     /* ISR-safe wait-free MPSC completion ring drained by RT worker thread */
     QcomCamHwDoneItem      done_ring[QCOM_CAM_HW_DONE_RING_CAP];
@@ -539,6 +569,8 @@ uint32_t qcom_cam_pipeline_hw_drain_done(QcomCamPipeline *p);
 int  qcom_cam_pipeline_set_eis_enable(QcomCamPipeline *p, uint32_t idx, int enable);
 void qcom_cam_pipeline_get_hw_telemetry(const QcomCamPipeline *p, QcomCamHwTelemetry *out);
 void qcom_cam_pipeline_get_hw_debug(const QcomCamPipeline *p, QcomCamHwDebug *out);
+void qcom_cam_pipeline_snapshot_hw_fault(QcomCamPipeline *p, int include_vfe_cdm);
+void qcom_cam_pipeline_get_hw_fault(const QcomCamPipeline *p, QcomCamHwFaultDiag *out);
 
 /* Per-stream RAW10 & PD DMA ring attachment (RDI / ZSL / PDAF) */
 int  qcom_cam_pipeline_attach_raw_ring(QcomCamPipeline *p, uint32_t idx,
