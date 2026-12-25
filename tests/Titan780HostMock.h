@@ -733,6 +733,14 @@ IOBufferMemoryDescriptor *IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
 /* Hardware-accurate MMIO write side-effect emulator (QCOM_CAM_HOST_STUB ONLY!) */
 extern "C" void qcom_cam_host_mmio_write_hook(uint32_t region, uint32_t off, uint32_t val)
 {
+    if (region == QCOM_CAM_REG_CPAS_TOP) {
+        if (off == SM8550_CPAS_TOP_QCHANNEL_CTRL) {
+            if (uint32_t *st = regWord(SM8550_CAM_PA_CPAS_TOP, SM8550_CPAS_TOP_QCHANNEL_STATUS)) {
+                *st = val & 1U;
+            }
+        }
+        return;
+    }
     if (region == QCOM_CAM_REG_APPS_SMMU) {
         /* Emulate ARM SMMUv2 W1C semantics on CB_FSR (+0x58 inside every context bank page). */
         if (off >= 0x80000U && (off & 0xFFFU) == QCOM_CAM_SMMU_CB_FSR && val != 0U) {

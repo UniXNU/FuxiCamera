@@ -1077,10 +1077,49 @@ static const uint16_t kCamnocSmartQosLutOff[SM8550_CAMNOC_SMART_QOS_RT_WR_CNT] Q
     0x7C30U, /* RT4-IFE_RDI_SFE priority_lut_low */
 };
 
+/* Exact camera.ko cam_cpastop_reset_irq(0) sequence (cam_cpas_v780_100_irq_sbm + 6 enabled irq_err entries). */
+static const CamnocRegWrite kCamnocIrqResetSeq[14] QCOM_CAM_RO_DATA = {
+    /* SBM global clear & enable (cam_cpas_v780_100_irq_sbm @ .data+0x16cd8) */
+    { SM8550_CAMNOC_SBM_CLEAR,  0x00000001U },
+    { SM8550_CAMNOC_SBM_ENABLE, 0x0000003FU },
+    /* 6 enabled errloggers (cam_cpas_v780_100_irq_err @ .data+0x16d2c): clear=1, then enable=mask */
+    { 0x0018U, 0x00000001U }, { 0x0008U, 0x00000001U },
+    { 0x7798U, 0x00000001U }, { 0x77A0U, 0x0000000FU },
+    { 0x6B98U, 0x00000001U }, { 0x6BA0U, 0x0000000FU },
+    { 0x6F18U, 0x00000001U }, { 0x6F20U, 0x000000FFU },
+    { 0x7118U, 0x00000001U }, { 0x7120U, 0x000000FFU },
+    { 0x7398U, 0x00000001U }, { 0x73A0U, 0x0000000FU },
+};
+
+int qcom_cam_cpas_qchannel_handshake(const QcomCamOps *ops, int power_on, int force_on)
+{
+    if (!ops || !ops->rd32 || !ops->wr32) return -1;
+    const uint32_t target = power_on ? 1U : 0U;
+    if (!force_on && (rd32(ops, QCOM_CAM_REG_CPAS_TOP, SM8550_CPAS_TOP_QCHANNEL_STATUS) & 1U) == target) {
+        return 0;
+    }
+    wr32(ops, QCOM_CAM_REG_CPAS_TOP, SM8550_CPAS_TOP_QCHANNEL_CTRL, target);
+    for (uint32_t i = 0U; i < 50U; i++) {
+        if ((rd32(ops, QCOM_CAM_REG_CPAS_TOP, SM8550_CPAS_TOP_QCHANNEL_STATUS) & 1U) == target) {
+            return 0;
+        }
+        uwait(ops, 200U);
+    }
+    return -2;
+}
+
 int qcom_cam_camnoc_init_qos(const QcomCamOps *ops, QcomCamCamnocQosState *state)
 {
     if (!ops) return -1;
     hw_lock(ops);
+    /* Exact camera.ko cam_cpas_hw_start (0x5816c..0x58208) -> cam_cpastop_poweron (0x4eccc):
+     * 1. CPAS_TOP Q-channel power-on handshake (+0x5C/+0x60)
+     * 2. CAMNOC SBM & 6 enabled errlogger IRQ clear/enable (cam_cpastop_reset_irq)
+     * 3. 13-NIU QoS static LUT/priority programming */
+    (void)qcom_cam_cpas_qchannel_handshake(ops, 1, 0);
+    for (uint32_t i = 0U; i < (uint32_t)(sizeof(kCamnocIrqResetSeq) / sizeof(kCamnocIrqResetSeq[0])); i++) {
+        wr32(ops, QCOM_CAM_REG_CAMNOC, kCamnocIrqResetSeq[i].off, kCamnocIrqResetSeq[i].val);
+    }
     for (uint32_t i = 0U; i < (uint32_t)(sizeof(kCamnocInitSeq) / sizeof(kCamnocInitSeq[0])); i++) {
         wr32(ops, QCOM_CAM_REG_CAMNOC, kCamnocInitSeq[i].off, kCamnocInitSeq[i].val);
     }

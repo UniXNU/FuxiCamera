@@ -38,9 +38,10 @@ static int cdm_program_core_locked(QcomCamCdmEngine *eng)
     const QcomCamOps *ops = eng->ops;
     const uint32_t reg    = eng->region;
 
-    cdm_wr32(ops, reg, QCOM_CAM_CDM_CGC_CFG, 0U);
+    /* Exact camera.ko cam_cdm_2_1 sequence (cam_hw_cdm_set_cdm_core_cfg +
+     * cam_hw_cdm_set_cdm_blfifo_cfg + cam_hw_cdm_pause_core(0)):
+     * camera.ko NEVER writes CDM_CGC_CFG (+0x14) or CDM_FE_CFG (+0x20). */
     cdm_wr32(ops, reg, QCOM_CAM_CDM_CORE_CFG, eng->core_cfg);
-    cdm_wr32(ops, reg, QCOM_CAM_CDM_FE_CFG, 1U);
     for (uint32_t k = 0U; k < QCOM_CAM_CDM_FIFO_COUNT; k++) {
         cdm_wr32(ops, reg, QCOM_CAM_CDM_BL_FIFO_CFG(k), ((uint32_t)eng->fifo_depth[k] & 0xFFU) << 16);
         if (eng->fifo_depth[k] > 0U) {

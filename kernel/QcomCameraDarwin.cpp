@@ -706,10 +706,15 @@ bool allocDmaBuf(DmaBuf &d, size_t bytes, uint64_t physMask = kDmaMask40Page, IO
 {
     const size_t sz = align4k(bytes);
     if (sz == 0u || !tryReserveDmaBudget(sz)) return false;
+    /* When a non-default cache mode (kIOMapWriteCombineCache) is requested, pass inTask=nullptr
+     * with kIOMemoryMapperNone (matching Adreno740/NativeAdrenoMemory.cpp) so XNU does not create
+     * an internal WB-cached kernel mapping that aliases our Normal-NC view. */
+    const task_t allocTask  = (mapCacheOpt != 0u) ? nullptr : kernel_task;
     const IOOptionBits opts = static_cast<IOOptionBits>(kIODirectionInOut) |
                               static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) |
+                              ((mapCacheOpt != 0u) ? static_cast<IOOptionBits>(kIOMemoryMapperNone) : 0u) |
                               mapCacheOpt;
-    d.desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, opts, sz, physMask);
+    d.desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(allocTask, opts, sz, physMask);
     if (!d.desc) {
         releaseDmaBudget(sz);
         return false;

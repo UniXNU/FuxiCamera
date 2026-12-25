@@ -253,11 +253,7 @@ int qcom_cam_icp_boot(QcomCamIcpCtx *ctx, QcomCamClkCorner corner)
         }
     }
 
-    /* Step 4: Enable ICP->Host interrupts (bit 2 HFI MSG + bit 4 WDOG0 = 0x14). */
-    icp_wr32(ctx->ops, QCOM_CAM_REG_ICP_CIRQ, QCOM_CAM_ICP_CIRQ_OB_IRQ_MASK,
-             QCOM_CAM_ICP_OB_IRQ_ENABLE_MASK);
-
-    /* Step 5: Program icp_csr GP_4..GP_18 memory map before signaling GP_2 = 1. */
+    /* Step 4: Program icp_csr GP_4..GP_18 memory map before signaling GP_2 = 1. */
     icp_wr32(ctx->ops, QCOM_CAM_REG_ICP_CSR, QCOM_CAM_ICP_CSR_GP4_SHARED_ADDR,  ctx->mem.shared_iova);
     icp_wr32(ctx->ops, QCOM_CAM_REG_ICP_CSR, QCOM_CAM_ICP_CSR_GP5_SHARED_SIZE,  ctx->mem.shared_size);
     icp_wr32(ctx->ops, QCOM_CAM_REG_ICP_CSR, QCOM_CAM_ICP_CSR_GP6_QTBL_ADDR,    ctx->mem.qtbl_iova);
@@ -277,7 +273,7 @@ int qcom_cam_icp_boot(QcomCamIcpCtx *ctx, QcomCamClkCorner corner)
     icp_wmb(ctx);
     icp_wr32(ctx->ops, QCOM_CAM_REG_ICP_CSR, QCOM_CAM_ICP_CSR_GP2_HOST_INIT, 1U);
 
-    /* Step 6: Poll GP_3 (FW_INIT_DONE) == 1 (up to 1.5 s in 10 us intervals). */
+    /* Step 5: Poll GP_3 (FW_INIT_DONE) == 1 (up to 1.5 s in 10 us intervals). */
     const uint32_t max_polls = QCOM_CAM_ICP_FW_INIT_TIMEOUT_US / QCOM_CAM_ICP_POLL_STEP_US;
     int fw_ready = 0;
     for (uint32_t i = 0U; i < max_polls; i++) {
@@ -288,6 +284,11 @@ int qcom_cam_icp_boot(QcomCamIcpCtx *ctx, QcomCamClkCorner corner)
         icp_udelay(ctx->ops, QCOM_CAM_ICP_POLL_STEP_US);
     }
     if (!fw_ready) return QCOM_CAM_ICP_ERR_TIMEOUT;
+
+    /* Step 6: Enable ICP->Host interrupts (bit 2 HFI MSG + bit 4 WDOG0 = 0x14),
+     * matching camera.ko cam_hfi_init (0x1258fc -> cam_icp_v2_irq_enable) post-GP3 order. */
+    icp_wr32(ctx->ops, QCOM_CAM_REG_ICP_CIRQ, QCOM_CAM_ICP_CIRQ_OB_IRQ_MASK,
+             QCOM_CAM_ICP_OB_IRQ_ENABLE_MASK);
 
     ctx->fw_version    = icp_rd32(ctx->ops, QCOM_CAM_REG_ICP_CSR, QCOM_CAM_ICP_CSR_GP1_FW_VERSION);
     ctx->api_version   = icp_rd32(ctx->ops, QCOM_CAM_REG_ICP_CSR, QCOM_CAM_ICP_CSR_GP9_API_VERSION);

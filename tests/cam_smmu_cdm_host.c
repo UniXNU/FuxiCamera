@@ -576,7 +576,9 @@ static void test_cdm21_engine_and_builder(void)
     assert(hw.rst_writes == 1U && hw.last_rst == QCOM_CAM_CDM_RST_SW);
     assert(hw.regs[QCOM_CAM_CDM_CORE_CFG / 4U] == QCOM_CAM_CDM_CORE_CFG_RT_PRI);
     assert((hw.regs[QCOM_CAM_CDM_CORE_CFG / 4U] & QCOM_CAM_CDM_CORE_CFG_ARB_RR) == 0U); /* Strict PRI */
-    assert(hw.regs[QCOM_CAM_CDM_FE_CFG / 4U] == 1U);
+    /* camera.ko cam_cdm_2_1 NEVER writes CDM_FE_CFG (+0x20) or CDM_CGC_CFG (+0x14). */
+    assert(hw.regs[QCOM_CAM_CDM_FE_CFG / 4U] == 0U);
+    assert(hw.regs[QCOM_CAM_CDM_CGC_CFG / 4U] == 0U);
     assert(hw.regs[QCOM_CAM_CDM_CORE_EN / 4U] == 1U);
     assert(hw.regs[QCOM_CAM_CDM_BL_FIFO_CFG(0U) / 4U] == (32U << 16));
     assert(hw.regs[QCOM_CAM_CDM_BL_FIFO_CFG(1U) / 4U] == (16U << 16));
@@ -748,6 +750,8 @@ static void test_cdm21_engine_and_builder(void)
 typedef struct FakeCamnocHw {
     uint32_t camnoc_regs[0xA080U / 4U];
     uint32_t camnoc_wr_cnt;
+    uint32_t cpas_qchan_ctrl;
+    uint32_t cpas_qchan_status;
     uint32_t camcc_regs[0x20000U / 4U];
     uint32_t tlmm_io[256];
     uint32_t rpmh_last_addr;
@@ -765,6 +769,11 @@ typedef struct FakeCamnocHw {
 static uint32_t camnoc_mock_rd(void *ctx, uint32_t region, uint32_t off)
 {
     FakeCamnocHw *f = (FakeCamnocHw *)ctx;
+    if (region == QCOM_CAM_REG_CPAS_TOP) {
+        if (off == SM8550_CPAS_TOP_QCHANNEL_CTRL)   return f->cpas_qchan_ctrl;
+        if (off == SM8550_CPAS_TOP_QCHANNEL_STATUS) return f->cpas_qchan_status;
+        return 0U;
+    }
     if (region == QCOM_CAM_REG_CAMNOC && off < 0xA080U) return f->camnoc_regs[off / 4U];
     if (region == QCOM_CAM_REG_CAMCC && off < 0x20000U) {
         if (off == CAMCC_TITAN_TOP_GDSCR + 4U) return (1U << 16);
@@ -793,6 +802,13 @@ static uint32_t camnoc_mock_rd(void *ctx, uint32_t region, uint32_t off)
 static void camnoc_mock_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val)
 {
     FakeCamnocHw *f = (FakeCamnocHw *)ctx;
+    if (region == QCOM_CAM_REG_CPAS_TOP) {
+        if (off == SM8550_CPAS_TOP_QCHANNEL_CTRL) {
+            f->cpas_qchan_ctrl   = val;
+            f->cpas_qchan_status = val & 1U;
+        }
+        return;
+    }
     if (region == QCOM_CAM_REG_CAMNOC && off < 0xA080U) {
         f->camnoc_regs[off / 4U] = val;
         f->camnoc_wr_cnt++;
@@ -900,11 +916,16 @@ static void test_camnoc_qos_clocks_and_mm0(void)
     assert(qcom_cam_hw_region_info(QCOM_CAM_REG_ICP_CIRQ, &pa, &sz) == 0 && pa == 0x0AC01800ULL && sz == 0x400U);
     assert(qcom_cam_hw_region_info(QCOM_CAM_REG_COUNT, &pa, &sz) == -1);
 
-    /* 2. 13-NIU CAMNOC QoS init (verified verbatim against camera.ko cam_cpas_v780_100_camnoc_specific) */
+    /* 2. CPAS Q-channel handshake + CAMNOC SBM/ERR IRQ reset + 13-NIU QoS init (camera.ko verbatim) */
     QcomCamCamnocQosState qos;
     memset(&qos, 0, sizeof(qos));
     assert(qcom_cam_camnoc_init_qos(&ops, &qos) == 0);
-    assert(qos.initialized == 1U && hw->camnoc_wr_cnt == 40U);
+    assert(hw->cpas_qchan_ctrl == 1U && hw->cpas_qchan_status == 1U);
+    assert(hw->camnoc_regs[SM8550_CAMNOC_SBM_CLEAR / 4U] == 1U);
+    assert(hw->camnoc_regs[SM8550_CAMNOC_SBM_ENABLE / 4U] == 0x3FU);
+    assert(hw->camnoc_regs[0x0008U / 4U] == 0x1U && hw->camnoc_regs[0x77A0U / 4U] == 0xFU);
+    assert(hw->camnoc_regs[0x6F20U / 4U] == 0xFFU && hw->camnoc_regs[0x73A0U / 4U] == 0xFU);
+    assert(qos.initialized == 1U && hw->camnoc_wr_cnt == 54U);
     assert(hw->camnoc_regs[0x7438U / 4U] == 0x00000003U); /* NIU[0] RT0-SFE_RD */
     assert(hw->camnoc_regs[0x7630U / 4U] == 0x66665433U); /* NIU[1] RT1-IFE_UBWC_LINEAR */
     assert(hw->camnoc_regs[0x7634U / 4U] == 0x66666666U);

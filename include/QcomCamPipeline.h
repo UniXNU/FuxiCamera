@@ -335,6 +335,9 @@ typedef struct QcomCamHwFaultDiag {
     uint32_t csid_last_rdi;
     uint32_t csid_last_bd;
     uint32_t csid_nonsof_cnt;
+    uint32_t cpas_qchan_ctrl;
+    uint32_t cpas_qchan_status;
+    uint32_t camnoc_sbm_st;
 } QcomCamHwFaultDiag;
 
 /* Per-stream internal WB-IS hardware DMA workspace attached before start_hw_zero_copy */

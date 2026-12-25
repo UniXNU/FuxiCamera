@@ -2066,7 +2066,13 @@ public:
         p10 = appendStr(f10, sizeof(f10), p10, " rb=");
         p10 = appendHex32(f10, sizeof(f10), p10, hf.cdm_fifo_base_rb);
         p10 = appendStr(f10, sizeof(f10), p10, "/");
-        (void)appendHex32(f10, sizeof(f10), p10, hf.cdm_fifo_len_rb);
+        p10 = appendHex32(f10, sizeof(f10), p10, hf.cdm_fifo_len_rb);
+        p10 = appendStr(f10, sizeof(f10), p10, " qc=");
+        p10 = appendHex32(f10, sizeof(f10), p10, hf.cpas_qchan_ctrl);
+        p10 = appendStr(f10, sizeof(f10), p10, "/");
+        p10 = appendHex32(f10, sizeof(f10), p10, hf.cpas_qchan_status);
+        p10 = appendStr(f10, sizeof(f10), p10, "/");
+        (void)appendHex32(f10, sizeof(f10), p10, hf.camnoc_sbm_st);
         setProperty("H16CamHw10", f10);
 
         char f11[320];
