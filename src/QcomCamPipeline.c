@@ -1433,21 +1433,28 @@ int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_p
     cbs.on_destroy_done   = pipeline_icp_on_destroy_done;
 
     if (qcom_cam_icp_init(&p->icp, &p->ops, icp_pil, icp_mem, &cbs) != QCOM_CAM_ICP_OK) {
+        p->icp_boot_rc = -2;
         return -2;
     }
-    if (qcom_cam_icp_boot(&p->icp, corner) != QCOM_CAM_ICP_OK) {
+    const int brc = qcom_cam_icp_boot(&p->icp, corner);
+    p->icp_gp3_last = p->ops.rd32 ? p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CSR, QCOM_CAM_ICP_CSR_GP3_FW_INIT_DONE) : 0U;
+    if (brc != QCOM_CAM_ICP_OK) {
+        p->icp_boot_rc = -3;
         return -3;
     }
     if (qcom_cam_icp_sys_init(&p->icp) != QCOM_CAM_ICP_OK) {
         (void)qcom_cam_icp_shutdown(&p->icp, 0);
         p->icp_ready = 0U;
+        p->icp_boot_rc = -41;
         return -4;
     }
-    pipeline_icp_poll_until_sys_init(p, 20000U); /* 20 ms SYS_INIT_DONE timeout */
+    pipeline_icp_poll_until_sys_init(p, 150000U); /* 150 ms SYS_INIT_DONE timeout */
     if (__atomic_load_n(&p->icp.sys_init_done, __ATOMIC_ACQUIRE) == 0U) {
         /* SYS_INIT never acknowledged: shut down ICP cleanly so Path B Direct-IFE fallback runs! */
+        p->icp_gp3_last = p->ops.rd32 ? p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CSR, QCOM_CAM_ICP_CSR_GP3_FW_INIT_DONE) : 0U;
         (void)qcom_cam_icp_shutdown(&p->icp, 0);
         p->icp_ready = 0U;
+        p->icp_boot_rc = -42;
         return -4;
     }
 
@@ -1462,6 +1469,7 @@ int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_p
     (void)qcom_cam_icp_core_handover_to_fw(&p->icp,
                                            QCOM_CAM_HFI_PC_CORE_IPE0 | QCOM_CAM_HFI_PC_CORE_BPS0, 1);
     p->icp_ready = 1U;
+    p->icp_boot_rc = 0;
     return 0;
 }
 
@@ -2278,6 +2286,7 @@ int qcom_cam_pipeline_hw_csid_isr(QcomCamPipeline *p, uint32_t csid_region, uint
         if (ev.reset_done) __atomic_store_n(&s->rst_done, 1, __ATOMIC_RELEASE);
 
         if (is_pri && !is_lite && ev.ipp_sof) {
+            __atomic_add_fetch(&p->csid_sof_cnt, 1U, __ATOMIC_RELAXED);
             uint64_t curr_t = 0ULL, prev_t = 0ULL;
             if (qcom_cam_csid_read_sof_qtimer(&p->ops, csid_region, QCOM_CAM_CSID_PATH_IPP,
                                               &curr_t, &prev_t) == 0) {
@@ -2363,6 +2372,10 @@ int qcom_cam_pipeline_hw_vfe_isr(QcomCamPipeline *p, uint32_t vfe_region, uint32
         QcomCamIfe780BusIrqEvent bev;
         if (!qcom_cam_ife780_handle_bus_irq(&p->ops, vfe_region, &bev)) continue;
 
+        __atomic_store_n(&p->last_vfe_st0, bev.status0, __ATOMIC_RELAXED);
+        if ((bev.status0 & (IFE780_BUS_IRQ0_OVERFLOW | IFE780_BUS_IRQ0_VIOLATION)) != 0U) {
+            __atomic_add_fetch(&p->vfe_ovf_cnt, 1U, __ATOMIC_RELAXED);
+        }
         s->isr_count++;
         if (is_sec) {
             if (out_stream_idx) *out_stream_idx = i;
@@ -2371,6 +2384,7 @@ int qcom_cam_pipeline_hw_vfe_isr(QcomCamPipeline *p, uint32_t vfe_region, uint32
 
         uint32_t ev_bits = 0U;
         if ((bev.comp_group_mask & (1U << IFE780_COMP_GRP_VIDEO_FULL)) != 0U) {
+            __atomic_add_fetch(&p->ife_vid_cnt, 1U, __ATOMIC_RELAXED);
             hw->tp10_ready_slot = hw->tp10_hw_slot;
             if (__atomic_exchange_n(&hw->tp10_next_armed, 0U, __ATOMIC_ACQ_REL) != 0U) {
                 /* Frame N+1 TP10 slot was already pre-armed on Frame N CSID_SOF! */
@@ -2387,6 +2401,7 @@ int qcom_cam_pipeline_hw_vfe_isr(QcomCamPipeline *p, uint32_t vfe_region, uint32
             ev_bits |= QCOM_CAM_HWEVT_IFE_VIDEO;
         }
         if ((bev.comp_group_mask & (1U << IFE780_COMP_GRP_DISPLAY_FULL)) != 0U) {
+            __atomic_add_fetch(&p->ife_disp_cnt, 1U, __ATOMIC_RELAXED);
             hw->ife_frames++;
             s->hw_frames++;
             ev_bits |= QCOM_CAM_HWEVT_IFE_DISP;
@@ -2416,6 +2431,12 @@ int qcom_cam_pipeline_hw_cdm_isr(QcomCamPipeline *p, uint32_t cdm_idx)
     QcomCamCdmIrqEvent cev;
     if (!qcom_cam_cdm_handle_irq(&p->cdm[cdm_idx], &cev)) return 0;
 
+    if (cev.err_mask) {
+        __atomic_add_fetch(&p->cdm_err_cnt, 1U, __ATOMIC_RELAXED);
+    }
+    if (cev.inline_mask || cev.bl_done_mask) {
+        __atomic_add_fetch(&p->cdm_done_cnt, 1U, __ATOMIC_RELAXED);
+    }
     const uint32_t reg = QCOM_CAM_REG_RT_CDM0 + cdm_idx;
     const uint32_t bits = (cev.err_mask ? QCOM_CAM_HWEVT_CDM_ERR : 0U) |
                           ((cev.inline_mask || cev.bl_done_mask) ? QCOM_CAM_HWEVT_CDM_DONE : 0U);
@@ -2647,6 +2668,38 @@ void qcom_cam_pipeline_get_hw_telemetry(const QcomCamPipeline *p, QcomCamHwTelem
     }
     if (out->hw_mode == 0U && p->smmu_ready) {
         out->hw_mode = p->icp_ready ? (uint32_t)QCOM_CAM_HW_PATH_A_IFE_IPE : (uint32_t)QCOM_CAM_HW_PATH_B_IFE_DIR;
+    }
+}
+
+void qcom_cam_pipeline_get_hw_debug(const QcomCamPipeline *p, QcomCamHwDebug *out)
+{
+    if (!out) return;
+    pipe_zero(out, sizeof(*out));
+    if (!p) return;
+
+    out->icp_boot_rc  = p->icp_boot_rc;
+    out->icp_gp3_last = p->icp_gp3_last;
+    out->icp_fw_ver   = p->icp.fw_version;
+    out->icp_sys_init = __atomic_load_n(&p->icp.sys_init_done, __ATOMIC_ACQUIRE);
+    out->icp_tx_pkts  = p->icp.tx_packets;
+    out->icp_rx_pkts  = p->icp.rx_packets;
+    out->icp_sfr_len  = p->icp.sfr_last_len;
+    out->csid_sof_cnt = __atomic_load_n(&p->csid_sof_cnt, __ATOMIC_RELAXED);
+    out->ife_disp_cnt = __atomic_load_n(&p->ife_disp_cnt, __ATOMIC_RELAXED);
+    out->ife_vid_cnt  = __atomic_load_n(&p->ife_vid_cnt, __ATOMIC_RELAXED);
+    out->vfe_ovf_cnt  = __atomic_load_n(&p->vfe_ovf_cnt, __ATOMIC_RELAXED);
+    out->last_vfe_st0 = __atomic_load_n(&p->last_vfe_st0, __ATOMIC_RELAXED);
+    out->cdm_err_cnt  = __atomic_load_n(&p->cdm_err_cnt, __ATOMIC_RELAXED);
+    out->cdm_done_cnt = __atomic_load_n(&p->cdm_done_cnt, __ATOMIC_RELAXED);
+    for (uint32_t i = 0U; i < QCOM_CAM_ACTIVE_STREAMS && i < 4U; i++) {
+        const QcomCamStreamState *s = &p->streams[i];
+        if (s->hw.route.is_dual_ife) out->dual_mask |= (1U << i);
+        out->mode_id[i]       = (uint32_t)s->mode_id;
+        out->exec_path[i]     = (uint32_t)s->hw.exec_path;
+        out->csid_ver[i]      = s->csid_ver;
+        out->rst_done[i]      = (uint32_t)__atomic_load_n(&s->rst_done, __ATOMIC_ACQUIRE);
+        out->sensor_wr_ok[i]  = s->sensor_wr_ok;
+        out->sensor_wr_err[i] = s->sensor_wr_err;
     }
 }
 

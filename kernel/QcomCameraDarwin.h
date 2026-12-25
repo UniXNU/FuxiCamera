@@ -228,6 +228,7 @@ int      qcom_camera_capture_still_zero_copy(uint32_t idx, const QcomCamZeroCopy
                                              uint32_t *out_strobe_ma, uint32_t *out_strobe_cct);
 int      qcom_camera_set_eis_enable(uint32_t idx, int enable);
 void     qcom_camera_get_hw_telemetry(QcomCamHwTelemetry *out);
+void     qcom_camera_get_hw_debug(QcomCamHwDebug *out, uint32_t out_isr[4]);
 uint32_t qcom_camera_hw_process_pending(void);
 
 #ifdef __cplusplus
