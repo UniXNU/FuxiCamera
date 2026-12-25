@@ -156,6 +156,18 @@ extern "C" {
 #define FUXI_H16_GDC_CX_TELE_F32         0x44E40000U           /* 1824.0f */
 #define FUXI_H16_GDC_CY_TELE_F32         0x44AB0000U           /* 1368.0f */
 
+/* Xiaomi 13 (fuxi) physical sensor minimum object distances in signed Q24.8 cm
+ * (CISP 0x07ae GetAFMinimumObjectDistance / sCIspChLCAFMOD, H16ISP 0x24eb9a240..0x24eb9a330,
+ * 0x24eba1060..0x24eba10dc: reply +0x0c FacingDown & +0x10 FacingUp scaled by 1/256.0f):
+ *   - IMX800  (ch0 Wide):      0.100 m = 10.0 cm -> 2560  (0x0A00)
+ *   - OV32C   (ch2 Front):     0.311 m = 31.1 cm -> 7962  (0x1F1A)
+ *   - OV13B10 (ch4 UltraWide): 0.405 m = 40.5 cm -> 10368 (0x2880)
+ *   - S5K3K1  (ch1 Tele):      0.500 m = 50.0 cm -> 12800 (0x3200) */
+#define FUXI_H16_MIN_FOCUS_DIST_WIDE_Q8  2560
+#define FUXI_H16_MIN_FOCUS_DIST_FRONT_Q8 7962
+#define FUXI_H16_MIN_FOCUS_DIST_ULTRA_Q8 10368
+#define FUXI_H16_MIN_FOCUS_DIST_TELE_Q8  12800
+
 /* Exact SEL 95 (GetChannelCalibrationNVM) and SEL 102 (GetChannelLSCPolyCoeffs) constants */
 #define FUXI_H16_CAL_NVM_BYTES           8476U       /* 0x211c */
 #define FUXI_H16_CAL_NVM_TYPE_CIC        0U
@@ -254,6 +266,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_COLOR_LSC_LOCK_A32        = 0x0A32U,
     FUXI_CISP_CMD_COLOR_MATRIX_SET_0A3B     = 0x0A3BU, /* 32 B: +0x08 u16 ch, +0x0c u32 tag */
     FUXI_CISP_CMD_STILL_CAPTURE_PARAMS      = 0x0A3FU,
+    FUXI_CISP_CMD_GDC_MAX_STRENGTH_GET      = 0x0A46U, /* 84 B (0x54) GET: GetGDCMaxStrength (+0x50 f32, +0x08 unused) */
     FUXI_CISP_CMD_LSC_IDEAL_PCT_SET         = 0x0A4EU,
     FUXI_CISP_CMD_DESK_VIEW_ENABLED_SET     = 0x0A50U, /* 16 B SET: SetDeskViewEnabled (+0x08 u32 ch, +0x0c u8 en) */
 
@@ -295,6 +308,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_APS_MODE_GET              = 0x0785U, /* 16 B (0x10) GET: GetAPSMode (+0x0c u32 < 9) */
     FUXI_CISP_CMD_CH_PARAM_0792_GET         = 0x0792U, /* 16 B (0x10) GET: +0x0c u32 */
     FUXI_CISP_CMD_APS_STARTUP_CAL_STATS_GET = 0x07A6U, /* 88 B (0x58) GET: CopyAPSOffsetEstimatorInfo (+0x0e u8 valid) */
+    FUXI_CISP_CMD_AF_MIN_OBJECT_DIST_GET    = 0x07AEU, /* 20 B (0x14) GET: GetAFMinimumObjectDistance (+0x0c/+0x10 Q24.8 cm) */
     FUXI_CISP_CMD_DEVICE_IMPACTS            = 0x07B3U,
 
     /* Crop, Color Biases & Zoom (0x08xx) */
@@ -322,6 +336,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_STILL_RAW_POOL_ACTIVATE   = 0x0B07U,
     FUXI_CISP_CMD_STILL_META_POOL_ACTIVATE  = 0x0B0AU,
     FUXI_CISP_CMD_STILL_POOL_ACTIVATE       = 0x0B0BU,
+    FUXI_CISP_CMD_GDC_BES_OUTPUT_VALID_RECT = 0x0B15U, /* 84 B (0x54) GET: ISP_GetGDCBesOutputValidRect (+0x44..+0x53 sCIspRect) */
 
     /* Face / Scalar / Still Trigger / MultiCam / Geometry (0x0Dxx / 0x20xx / 0x30xx / 0x34xx / 0x70xx) */
     FUXI_CISP_CMD_CH_BUFFER_LIMIT_0D02      = 0x0D02U,

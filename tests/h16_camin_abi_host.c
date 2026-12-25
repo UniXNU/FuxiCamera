@@ -1085,6 +1085,141 @@ static void test_ipe_upscaling_and_meta_budget(void)
     free(meta);
 }
 
+static void test_gdc_rect_max_strength_and_af_mod(void)
+{
+    FuxiH16Controller *ctrl = (FuxiH16Controller *)calloc(1U, sizeof(*ctrl));
+    assert(ctrl != NULL);
+    fuxi_h16_ctrl_init(ctrl, FUXI_H16_PLATFORM_V57, -1, NULL);
+    uint32_t epoch = 0U;
+    assert(fuxi_h16_ctrl_power_on(ctrl, &epoch) == FUXI_H16_RC_SUCCESS);
+
+    uint16_t st = 0xFFFFU;
+
+    /* 1. 0x0b15 ISP_GetGDCBesOutputValidRect (84 B = 0x54): normal output dims */
+    uint8_t b0b15[0x54];
+    memset(b0b15, 0, sizeof(b0b15));
+    wr_u16(b0b15, 0x04U, FUXI_CISP_CMD_GDC_BES_OUTPUT_VALID_RECT);
+    wr_u32(b0b15, 0x08U, FUXI_H16_CH_REAR_WIDE);
+    wr_u32(b0b15, 0x0CU, 4224U); /* sensor_w */
+    wr_u32(b0b15, 0x10U, 3024U); /* sensor_h */
+    wr_u32(b0b15, 0x38U, 1920U); /* out_w */
+    wr_u32(b0b15, 0x3CU, 1080U); /* out_h */
+    wr_u32(b0b15, 0x40U, FUXI_H16_F32_1_0); /* zoomFactor = 1.0f */
+    memset(b0b15 + 0x44U, 0xAA, 16U); /* poison output sCIspRect */
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b0b15, sizeof(b0b15), &st) == FUXI_H16_RC_SUCCESS);
+    assert(st == FUXI_H16_CISP_STATUS_OK && ctrl->last_cmd_unhandled == 0U);
+    assert(rdi32(b0b15, 0x44U) == 0 && rdi32(b0b15, 0x48U) == 0);
+    assert(rd32(b0b15, 0x4CU) == 1920U && rd32(b0b15, 0x50U) == 1080U);
+    assert(rd32(b0b15, 0x40U) == FUXI_H16_F32_1_0); /* input preserved */
+
+    /* 0x0b15 fallback #1: out_w/out_h == 0 -> sensor_w/sensor_h */
+    memset(b0b15, 0, sizeof(b0b15));
+    wr_u16(b0b15, 0x04U, FUXI_CISP_CMD_GDC_BES_OUTPUT_VALID_RECT);
+    wr_u32(b0b15, 0x08U, FUXI_H16_CH_REAR_ULTRAWIDE);
+    wr_u32(b0b15, 0x0CU, 4224U);
+    wr_u32(b0b15, 0x10U, 2376U);
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b0b15, sizeof(b0b15), &st) == FUXI_H16_RC_SUCCESS);
+    assert(st == FUXI_H16_CISP_STATUS_OK && ctrl->last_cmd_unhandled == 0U);
+    assert(rdi32(b0b15, 0x44U) == 0 && rdi32(b0b15, 0x48U) == 0);
+    assert(rd32(b0b15, 0x4CU) == 4224U && rd32(b0b15, 0x50U) == 2376U);
+
+    /* 0x0b15 fallback #2: out_w/h == 0 && sensor_w/h == 0 -> channel active out_w/out_h (from 0x0b01) */
+    uint8_t b0b01[56];
+    memset(b0b01, 0, sizeof(b0b01));
+    wr_u16(b0b01, 0x04U, FUXI_CISP_CMD_OUTPUT_CONFIG_SET);
+    wr_u32(b0b01, 0x08U, FUXI_H16_CH_REAR_WIDE);
+    wr_u32(b0b01, 0x0CU, 3840U);
+    wr_u32(b0b01, 0x10U, 2160U);
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b0b01, sizeof(b0b01), &st) == FUXI_H16_RC_SUCCESS);
+    memset(b0b15, 0, sizeof(b0b15));
+    wr_u16(b0b15, 0x04U, FUXI_CISP_CMD_GDC_BES_OUTPUT_VALID_RECT);
+    wr_u32(b0b15, 0x08U, FUXI_H16_CH_REAR_WIDE);
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b0b15, sizeof(b0b15), &st) == FUXI_H16_RC_SUCCESS);
+    assert(rd32(b0b15, 0x4CU) == 3840U && rd32(b0b15, 0x50U) == 2160U);
+
+    /* 0x0b15 fallback #3: out_w/h == 0, sensor_w/h == 0, cs->out_w/h == 0 -> active V57 config dims */
+    memset(b0b15, 0, sizeof(b0b15));
+    wr_u16(b0b15, 0x04U, FUXI_CISP_CMD_GDC_BES_OUTPUT_VALID_RECT);
+    wr_u32(b0b15, 0x08U, FUXI_H16_CH_FRONT);
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b0b15, sizeof(b0b15), &st) == FUXI_H16_RC_SUCCESS);
+    assert(rd32(b0b15, 0x4CU) == 4896U && rd32(b0b15, 0x50U) == 4896U);
+
+    /* 0x0b15 error paths: truncated buffer & out-of-range channel */
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b0b15, 0x53U, &st) == FUXI_H16_RC_BAD_ARGUMENT);
+    assert(st == FUXI_H16_CISP_STATUS_ERROR);
+    wr_u32(b0b15, 0x08U, FUXI_H16_MAX_CHANNELS);
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b0b15, sizeof(b0b15), &st) == FUXI_H16_RC_BAD_ARGUMENT);
+    assert(st == FUXI_H16_CISP_STATUS_ERROR);
+
+    /* 2. 0x0a46 GetGDCMaxStrength (84 B = 0x54): +0x08 left zero by caller, output +0x50 f32 = 0.0f */
+    uint8_t b0a46[0x54];
+    memset(b0a46, 0, sizeof(b0a46));
+    wr_u16(b0a46, 0x04U, FUXI_CISP_CMD_GDC_MAX_STRENGTH_GET);
+    wr_u32(b0a46, 0x08U, 0U); /* H16ISP 0x24eba8048 leaves +0x08 == 0 */
+    wr_u32(b0a46, 0x48U, 1920U); /* +0x40..+0x4f sCIspRect from 0x0b15 */
+    wr_u32(b0a46, 0x4CU, 1080U);
+    wr_u32(b0a46, 0x50U, FUXI_H16_F32_1_0); /* poison output float */
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b0a46, sizeof(b0a46), &st) == FUXI_H16_RC_SUCCESS);
+    assert(st == FUXI_H16_CISP_STATUS_OK && ctrl->last_cmd_unhandled == 0U);
+    assert(rd32(b0a46, 0x50U) == 0x00000000U); /* 0.0f */
+    assert(rd32(b0a46, 0x48U) == 1920U && rd32(b0a46, 0x4CU) == 1080U); /* +0x40..+0x4f preserved */
+
+    /* 0x0a46 must NOT reject arbitrary +0x08 (non-channel command) */
+    wr_u32(b0a46, 0x08U, 0xFFFFFFFFU);
+    wr_u32(b0a46, 0x50U, 0xDEADBEEFU);
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b0a46, sizeof(b0a46), &st) == FUXI_H16_RC_SUCCESS);
+    assert(st == FUXI_H16_CISP_STATUS_OK && ctrl->last_cmd_unhandled == 0U && rd32(b0a46, 0x50U) == 0U);
+
+    /* 0x0a46 truncated buffer rejected */
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b0a46, 0x53U, &st) == FUXI_H16_RC_BAD_ARGUMENT);
+    assert(st == FUXI_H16_CISP_STATUS_ERROR);
+
+    /* 3. 0x07ae GetAFMinimumObjectDistance (20 B = 0x14): sCIspChLCAFMOD {down, up} in Q24.8 cm */
+    uint8_t b07ae[0x14];
+    const struct {
+        uint32_t ch;
+        int32_t  expected_q8;
+    } mod_cases[6] = {
+        { FUXI_H16_CH_REAR_WIDE,      FUXI_H16_MIN_FOCUS_DIST_WIDE_Q8  },
+        { FUXI_H16_CH_REAR_TELE,      FUXI_H16_MIN_FOCUS_DIST_TELE_Q8  },
+        { FUXI_H16_CH_FRONT,          FUXI_H16_MIN_FOCUS_DIST_FRONT_Q8 },
+        { FUXI_H16_CH_FIRC,           0                                },
+        { FUXI_H16_CH_REAR_ULTRAWIDE, FUXI_H16_MIN_FOCUS_DIST_ULTRA_Q8 },
+        { FUXI_H16_CH_LIDAR,          0                                },
+    };
+    for (size_t i = 0U; i < 6U; ++i) {
+        memset(b07ae, 0xAA, sizeof(b07ae));
+        wr_u32(b07ae, 0x00U, 0U);
+        wr_u16(b07ae, 0x04U, FUXI_CISP_CMD_AF_MIN_OBJECT_DIST_GET);
+        wr_u16(b07ae, 0x06U, 0U);
+        wr_u32(b07ae, 0x08U, mod_cases[i].ch);
+        assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b07ae, sizeof(b07ae), &st) == FUXI_H16_RC_SUCCESS);
+        assert(st == FUXI_H16_CISP_STATUS_OK && ctrl->last_cmd_unhandled == 0U);
+        assert(rdi32(b07ae, 0x0CU) == mod_cases[i].expected_q8);
+        assert(rdi32(b07ae, 0x10U) == mod_cases[i].expected_q8);
+    }
+
+    /* 0x07ae error paths: truncated buffer & out-of-range channel */
+    wr_u32(b07ae, 0x08U, FUXI_H16_CH_REAR_WIDE);
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b07ae, 0x13U, &st) == FUXI_H16_RC_BAD_ARGUMENT);
+    assert(st == FUXI_H16_CISP_STATUS_ERROR);
+    wr_u32(b07ae, 0x08U, FUXI_H16_MAX_CHANNELS);
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b07ae, sizeof(b07ae), &st) == FUXI_H16_RC_BAD_ARGUMENT);
+    assert(st == FUXI_H16_CISP_STATUS_ERROR);
+
+    /* Verify none of 0x0b15, 0x0a46, 0x07ae carry the unhandled '*' marker in H16Ops! */
+    char ops_buf[256];
+    uint32_t next_idx = 0U;
+    const uint32_t wlen = fuxi_h16_format_ops_chunk(ctrl, 0U, &next_idx, ops_buf, sizeof(ops_buf));
+    assert(wlen > 0U && next_idx == ctrl->opcode_hist_count);
+    assert(strstr(ops_buf, "0xb15:") != NULL && strstr(ops_buf, "0xb15:")[6] != '*');
+    assert(strstr(ops_buf, "0xa46:") != NULL);
+    assert(strstr(ops_buf, "0x7ae:") != NULL);
+    assert(strchr(ops_buf, '*') == NULL);
+
+    free(ctrl);
+}
+
 int main(void)
 {
     test_selector_table();
@@ -1097,6 +1232,7 @@ int main(void)
     test_color_cal_ccm_ops3_and_err_diag();
     test_color_cal_eeprom_awb_override();
     test_ipe_upscaling_and_meta_budget();
+    test_gdc_rect_max_strength_and_af_mod();
     printf("h16_camin_abi_host: ALL PASSED\n");
     return 0;
 }
