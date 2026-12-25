@@ -25,6 +25,10 @@ extern "C" {
 #define QCOM_CAM_SMMU_GR0_IDR0          0x0020U
 #define QCOM_CAM_SMMU_GR0_IDR1          0x0024U
 #define QCOM_CAM_SMMU_GR0_IDR2          0x0028U
+#define QCOM_CAM_SMMU_GR0_GFAR_LO       0x0040U
+#define QCOM_CAM_SMMU_GR0_GFAR_HI       0x0044U
+#define QCOM_CAM_SMMU_GR0_GFSR          0x0048U
+#define QCOM_CAM_SMMU_GR0_GFSYNR0       0x0050U
 #define QCOM_CAM_SMMU_GR0_SMR(n)        (0x0800U + 4U * (n))
 #define QCOM_CAM_SMMU_GR0_S2CR(n)       (0x0C00U + 4U * (n))
 

@@ -1657,6 +1657,18 @@ extern "C" int qcom_camera_start(uint32_t idx)
         hf.cdm0_pa      = w.cdm[0].pa;
         hf.cdm0_walk_rc = wrc;
         hf.cdm0_walk_pa = walk_pa;
+#if defined(__aarch64__) && !defined(QCOM_CAM_HOST_STUB)
+        if (w.cdm[0].va != nullptr) {
+            uint64_t par = 0ull;
+            __asm__ volatile("at s1e1r, %1\nisb\nmrs %0, par_el1" : "=r"(par) : "r"(w.cdm[0].va) : "memory");
+            hf.cdm0_par = par;
+        }
+        if (gCam.icpHfiUncached.va != nullptr) {
+            uint64_t par = 0ull;
+            __asm__ volatile("at s1e1r, %1\nisb\nmrs %0, par_el1" : "=r"(par) : "r"(gCam.icpHfiUncached.va) : "memory");
+            hf.icp_hfi_par = par;
+        }
+#endif
         IOLog("[fuxi-cam] cdm0 pend=%#x ist=%#x imk=%#x dbg=%#x bl=%#x/%#x lahb=%#x/%#x bahb=%#x/%#x abase=%#x cen=%#x ccfg=%#x fe=%#x fcfg=%#x cgc=%#x\n",
               hf.cdm_pend_rb0, hf.cdm_irq_st0, hf.cdm_irq_mask0, hf.cdm_dbg_st,
               hf.cdm_cur_bl_base, hf.cdm_cur_bl_len, hf.cdm_last_ahb_addr, hf.cdm_last_ahb_data,
