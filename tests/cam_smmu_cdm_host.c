@@ -1111,6 +1111,58 @@ static void test_camnoc_qos_clocks_and_mm0(void)
         assert(hw->rpmh_rail_enabled[i] == 1U);
     }
 
+    /* 8. P0-4 Dynamic QcomCamIfe780Route Clock/GDSC Refcounting (Prevents unclocked CSID2 SError panic!):
+     *    Start Wide (Full IFE0/CSID0) + Ultra (Full IFE2/CSID2), then stop Wide:
+     *    CAMCC_CSID_CBCR & CAMCC_CSID_CSIPHY_RX_CBCR MUST stay ON for Ultra's CSID2, and stopping Ultra
+     *    MUST cleanly disable IFE2 + PLL5 + CSID CBCRs with zero leaks! */
+    hw->camcc_regs[CAMCC_CSID_CBCR / 4U]           = 0U;
+    hw->camcc_regs[CAMCC_CSID_CSIPHY_RX_CBCR / 4U] = 0U;
+    assert(qcom_cam_hw_sensor_power_get_ex(&ops, &ps, 0U, 0) == 0);
+    assert(qcom_cam_hw_ife_route_power_get(&ops, &ps, 0, 0U, 0, 0U, QCOM_CAM_CLK_SVS) == 0);
+    assert(ps.ref_csid_clks == 1U && ps.ref_ife_gdsc[0] == 1U);
+    assert((hw->camcc_regs[CAMCC_CSID_CBCR / 4U] & 1U) == 1U);
+    assert((hw->camcc_regs[CAMCC_CSID_CSIPHY_RX_CBCR / 4U] & 1U) == 1U);
+
+    assert(qcom_cam_hw_sensor_power_get_ex(&ops, &ps, 2U, 0) == 0);
+    assert(qcom_cam_hw_ife_route_power_get(&ops, &ps, 0, 2U, 0, 0U, QCOM_CAM_CLK_SVS) == 0);
+    assert(ps.ref_csid_clks == 2U && ps.ref_ife_gdsc[0] == 1U && ps.ref_ife_gdsc[2] == 1U);
+    assert((hw->camcc_regs[CAMCC_IFE_2_GDSCR / 4U] & 1U) == 0U); /* IFE2 ON */
+
+    /* Stop Wide: IFE0 turns OFF, but CSID CBCRs & IFE2 STAY ON for active Ultra (CSID2)! */
+    qcom_cam_hw_ife_route_power_put(&ops, &ps, 0, 0U, 0, 0U);
+    qcom_cam_hw_sensor_power_put_ex(&ops, &ps, 0U, 0);
+    assert(ps.ref_ife_gdsc[0] == 0U && (hw->camcc_regs[CAMCC_IFE_0_GDSCR / 4U] & 1U) == 1U);
+    assert(ps.ref_ife_gdsc[2] == 1U && (hw->camcc_regs[CAMCC_IFE_2_GDSCR / 4U] & 1U) == 0U);
+    assert(ps.ref_csid_clks == 1U);
+    assert((hw->camcc_regs[CAMCC_CSID_CBCR / 4U] & 1U) == 1U);
+    assert((hw->camcc_regs[CAMCC_CSID_CSIPHY_RX_CBCR / 4U] & 1U) == 1U);
+
+    /* idle_collapse MUST refuse to kill clocks while Ultra's CSID2/IFE2 route is active! */
+    qcom_cam_hw_idle_collapse(&ops, &ps);
+    assert((hw->camcc_regs[CAMCC_IFE_2_GDSCR / 4U] & 1U) == 0U);
+    assert((hw->camcc_regs[CAMCC_CSID_CBCR / 4U] & 1U) == 1U);
+
+    /* Stop Ultra: IFE2 + PLL5 + CSID CBCRs cleanly disable (zero leak!) */
+    qcom_cam_hw_ife_route_power_put(&ops, &ps, 0, 2U, 0, 0U);
+    qcom_cam_hw_sensor_power_put_ex(&ops, &ps, 2U, 0);
+    assert(ps.ref_ife_gdsc[2] == 0U && (hw->camcc_regs[CAMCC_IFE_2_GDSCR / 4U] & 1U) == 1U);
+    assert(hw->camcc_regs[(CAMCC_PLL5_BASE + CAMCC_PLL_OPMODE) / 4U] == 0U);
+    assert(ps.ref_csid_clks == 0U);
+    assert((hw->camcc_regs[CAMCC_CSID_CBCR / 4U] & 1U) == 0U);
+    assert((hw->camcc_regs[CAMCC_CSID_CSIPHY_RX_CBCR / 4U] & 1U) == 0U);
+
+    /* Dual-IFE (IFE0 + IFE1) route power get/put cleanly powers down BOTH IFE0/PLL3 & IFE1/PLL4! */
+    assert(qcom_cam_hw_ife_route_power_get(&ops, &ps, 0, 0U, 1, 1U, QCOM_CAM_CLK_TURBO) == 0);
+    assert(ps.ref_csid_clks == 1U && ps.ref_ife_gdsc[0] == 1U && ps.ref_ife_gdsc[1] == 1U);
+    assert((hw->camcc_regs[CAMCC_IFE_0_GDSCR / 4U] & 1U) == 0U);
+    assert((hw->camcc_regs[CAMCC_IFE_1_GDSCR / 4U] & 1U) == 0U);
+    qcom_cam_hw_ife_route_power_put(&ops, &ps, 0, 0U, 1, 1U);
+    assert(ps.ref_csid_clks == 0U && ps.ref_ife_gdsc[0] == 0U && ps.ref_ife_gdsc[1] == 0U);
+    assert((hw->camcc_regs[CAMCC_IFE_0_GDSCR / 4U] & 1U) == 1U);
+    assert((hw->camcc_regs[CAMCC_IFE_1_GDSCR / 4U] & 1U) == 1U);
+    assert(hw->camcc_regs[(CAMCC_PLL3_BASE + CAMCC_PLL_OPMODE) / 4U] == 0U);
+    assert(hw->camcc_regs[(CAMCC_PLL4_BASE + CAMCC_PLL_OPMODE) / 4U] == 0U);
+
     free(hw);
 }
 

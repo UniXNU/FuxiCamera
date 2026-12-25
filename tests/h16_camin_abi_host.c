@@ -1049,9 +1049,20 @@ static void test_ipe_upscaling_and_meta_budget(void)
     assert(sbuf != NULL);
     uint32_t sbytes = 0U, sstripes = 0U;
     assert(qcom_cam_ipe_build_striping_blob(&scfg, sbuf, QCOM_CAM_ICPW_CAP_IPE_STRIPE, &sbytes, &sstripes) == 0);
+    /* P0-2 / P0-3: Verify authentic CAMERA_ICP.elf MNDS indices [1..6] (Disp Y/C, Video Y/C, App Y/C;
+     * [0] unused!) and transposed DWARF lineRange[42][2] ports 20 (DISP), 21 (VIDEO), 30 (APP)! */
     const QcomCamIpeStripingOutMultiFrame *mf = (const QcomCamIpeStripingOutMultiFrame *)sbuf;
-    assert(mf->frame.passes[0].mndsPass[2].en == 1U);
-    assert(mf->frame.passes[0].mndsPass[2].output_l == 960U);
+    assert(mf->frame.passes[0].mndsPass[0].en == 0U && mf->frame.passes[0].mndsPass[0].output_l == 0U);
+    assert(mf->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y].output_l == 1440U);
+    assert(mf->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C].output_l == 720U);
+    assert(mf->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].en == 1U);
+    assert(mf->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].output_l == 960U);
+    assert(mf->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].en == 1U);
+    assert(mf->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].output_l == 480U);
+    assert(mf->frame.passes[0].lineRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][0]  == 0U);
+    assert(mf->frame.passes[0].lineRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][1]  == 1439U);
+    assert(mf->frame.passes[0].lineRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][0] == 0U);
+    assert(mf->frame.passes[0].lineRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][1] == 959U);
     free(sbuf);
 
     /* P0 #2: Verify full 79-slot META fits cleanly inside FUXI_H16_META_BUF_SIZE (0x16000 B)! */

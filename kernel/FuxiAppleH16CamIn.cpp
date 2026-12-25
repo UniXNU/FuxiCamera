@@ -248,6 +248,7 @@ struct PendingMetaItem {
     IOMemoryMap             *map;         /* +1 retained (may be nullptr) */
     uint8_t                 *va;
     IOByteCount              len;
+    uint64_t                 batch_tag;   /* Non-zero while owned by in-progress SEL 6 batch for rollback */
     uint64_t                 callback;
     uint64_t                 refcon;
     mach_port_t              wake_port;
@@ -256,10 +257,13 @@ struct PendingMetaItem {
 
 /* Queued SecondaryScaler (pt = 0x09) item awaiting dual-scaler pairing onto IPE VIDEO_OUT. */
 struct PendingSecItem {
-    bool                     attaching;   /* Guard while qcom_camera_attach_zero_copy_video is in flight */
-    uint8_t                  pad0[3];
+    bool                     attaching;      /* Guard while qcom_camera_attach_zero_copy_video is in flight */
+    bool                     flush_pending;  /* Set by drainChannelPendingQueues if flushed while attaching */
+    uint8_t                  pad0[2];
+    IOReturn                 flush_status;   /* Completion status when flush_pending == true */
     uint32_t                 surface_id;
     uint64_t                 cookie;
+    uint64_t                 batch_tag;      /* Non-zero while owned by in-progress SEL 6 batch for rollback */
     AppleH16CamInUserClient *owner;
     task_t                   owner_task;
     uint32_t                 pool_id;
@@ -333,6 +337,7 @@ struct InflightHwJob {
     /* Optional paired 79-slot META/STILL_META surface (CPU-written on HW completion) */
     uint32_t                 meta_surface_id;
     uint32_t                 meta_pool_id;
+    uint64_t                 meta_batch_tag;
     OSObject                *meta_surface; /* +1 retained */
     IOMemoryMap             *meta_map;     /* +1 retained */
     uint8_t                 *meta_va;
@@ -970,12 +975,68 @@ class AppleH16CamIn : public IOService {
         return false;
     }
 
+    static bool metaFifoPushFrontLocked(MetaFifo &q, const PendingMetaItem &item) {
+        if (q.count >= kPendingMetaCap) return false;
+        q.head = (q.head + kPendingMetaCap - 1U) % kPendingMetaCap;
+        q.items[q.head] = item;
+        q.count++;
+        return true;
+    }
+
+    static bool metaFifoPopByBatchTagLocked(MetaFifo &q, uint64_t batch_tag, PendingMetaItem *out) {
+        if (q.count == 0U || batch_tag == 0ULL) return false;
+        for (uint32_t k = 0U; k < q.count; ++k) {
+            const uint32_t idx = (q.head + k) % kPendingMetaCap;
+            if (q.items[idx].batch_tag == batch_tag) {
+                *out = q.items[idx];
+                for (uint32_t s = k; s > 0U; --s) {
+                    const uint32_t dst = (q.head + s) % kPendingMetaCap;
+                    const uint32_t src = (q.head + s - 1U) % kPendingMetaCap;
+                    q.items[dst] = q.items[src];
+                }
+                memset(&q.items[q.head], 0, sizeof(q.items[q.head]));
+                q.head = (q.head + 1U) % kPendingMetaCap;
+                q.count--;
+                return true;
+            }
+        }
+        return false;
+    }
+
     static bool secFifoPushLocked(SecFifo &q, const PendingSecItem &item) {
         if (q.count >= kPendingSecCap) return false;
         q.items[q.tail] = item;
         q.tail = (q.tail + 1U) % kPendingSecCap;
         q.count++;
         return true;
+    }
+
+    static bool secFifoPushFrontLocked(SecFifo &q, const PendingSecItem &item) {
+        if (q.count >= kPendingSecCap) return false;
+        q.head = (q.head + kPendingSecCap - 1U) % kPendingSecCap;
+        q.items[q.head] = item;
+        q.count++;
+        return true;
+    }
+
+    static bool secFifoPopByBatchTagLocked(SecFifo &q, uint64_t batch_tag, PendingSecItem *out) {
+        if (q.count == 0U || batch_tag == 0ULL) return false;
+        for (uint32_t k = 0U; k < q.count; ++k) {
+            const uint32_t idx = (q.head + k) % kPendingSecCap;
+            if (!q.items[idx].attaching && q.items[idx].batch_tag == batch_tag) {
+                *out = q.items[idx];
+                for (uint32_t s = k; s > 0U; --s) {
+                    const uint32_t dst = (q.head + s) % kPendingSecCap;
+                    const uint32_t src = (q.head + s - 1U) % kPendingSecCap;
+                    q.items[dst] = q.items[src];
+                }
+                memset(&q.items[q.head], 0, sizeof(q.items[q.head]));
+                q.head = (q.head + 1U) % kPendingSecCap;
+                q.count--;
+                return true;
+            }
+        }
+        return false;
     }
 
     static bool secFifoPopLocked(SecFifo &q, AppleH16CamInUserClient *owner, bool skip_attaching,
@@ -1077,6 +1138,23 @@ class AppleH16CamIn : public IOService {
                         dbatch[dn++] = det;
                     }
                     sn++;
+                }
+                if (sn == 0U) {
+                    /* Mark any SecondaryScaler currently inside unlocked qcom_camera_attach_zero_copy_video()
+                     * so Pass 2 immediately aborts, releases in_flight_dma, and runs deferred SEL 82 unmap
+                     * upon re-acquiring fLock (and never dereferences a dying owner during client teardown!). */
+                    SecFifo &sq = fChQueues[c].secondary;
+                    for (uint32_t k = 0U; k < sq.count; ++k) {
+                        const uint32_t pos = (sq.head + k) % kPendingSecCap;
+                        if (sq.items[pos].attaching &&
+                            (owner_filter == nullptr || sq.items[pos].owner == owner_filter)) {
+                            sq.items[pos].flush_pending = true;
+                            sq.items[pos].flush_status  = status;
+                            if (owner_filter != nullptr) {
+                                sq.items[pos].owner = nullptr;
+                            }
+                        }
+                    }
                 }
                 IOLockUnlock(fLock);
                 if (sn == 0U) break;
@@ -1996,7 +2074,162 @@ public:
 
         resolveSurfaceRoot();
 
+        auto rollbackBatch = [&](uint64_t batch_tag) {
+            if (batch_tag == 0ULL) return;
+            for (;;) {
+                PendingMetaItem mbatch[16]{};
+                DetachedSurface dbatch[16]{};
+                uint32_t mn = 0U, sn = 0U, dn = 0U;
+                IOLockLock(fLock);
+                for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS && mn < 16U; ++c) {
+                    while (mn < 16U && metaFifoPopByBatchTagLocked(fChQueues[c].meta, batch_tag, &mbatch[mn])) mn++;
+                    while (mn < 16U && metaFifoPopByBatchTagLocked(fChQueues[c].still_meta, batch_tag, &mbatch[mn])) mn++;
+                    while (mn < 16U && metaFifoPopByBatchTagLocked(fChQueues[c].aux_meta, batch_tag, &mbatch[mn])) mn++;
+                }
+                for (uint32_t j = 0U; j < kPendingBufCap && mn < 16U; ++j) {
+                    if (fInflightJobs[j].valid && fInflightJobs[j].has_meta &&
+                        fInflightJobs[j].meta_batch_tag == batch_tag) {
+                        mbatch[mn].surface            = fInflightJobs[j].meta_surface;
+                        mbatch[mn].map                = fInflightJobs[j].meta_map;
+                        fInflightJobs[j].has_meta       = false;
+                        fInflightJobs[j].meta_batch_tag = 0ULL;
+                        fInflightJobs[j].meta_surface   = nullptr;
+                        fInflightJobs[j].meta_map       = nullptr;
+                        fInflightJobs[j].meta_va        = nullptr;
+                        fInflightJobs[j].meta_len       = 0U;
+                        mn++;
+                    }
+                }
+                for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS && sn < 16U; ++c) {
+                    PendingSecItem s{};
+                    while (sn < 16U && secFifoPopByBatchTagLocked(fChQueues[c].secondary, batch_tag, &s)) {
+                        DetachedSurface det{};
+                        if (releasePreMapDmaLocked(s.premap_idx, s.surface_id, s.owner_task, &det)) {
+                            dbatch[dn++] = det;
+                        }
+                        sn++;
+                    }
+                }
+                IOLockUnlock(fLock);
+                if (mn == 0U && sn == 0U) break;
+                const uint32_t undone = mn + sn;
+                __atomic_sub_fetch(&fTotalBufsSent, undone, __ATOMIC_RELAXED);
+                __atomic_sub_fetch(&native_h16_stats[6], static_cast<int32_t>(undone), __ATOMIC_RELAXED);
+                for (uint32_t i = 0U; i < mn; ++i) {
+                    if (mbatch[i].map)     mbatch[i].map->release();
+                    if (mbatch[i].surface) mbatch[i].surface->release();
+                }
+                for (uint32_t i = 0U; i < dn; ++i) {
+                    teardownDetachedSurface(dbatch[i]);
+                }
+            }
+        };
+
+        /* Phase 0: Validate ALL channels, pre-map ALL pixel surfaces, verify hw_direct_ok & FIFO/slot
+         * headroom BEFORE mutating any queue or submitting HW jobs (prevents partial-batch deque desync!). */
+        uint32_t need_meta[FUXI_H16_MAX_CHANNELS]{};
+        uint32_t need_still_meta[FUXI_H16_MAX_CHANNELS]{};
+        uint32_t need_aux_meta[FUXI_H16_MAX_CHANNELS]{};
+        uint32_t need_sec[FUXI_H16_MAX_CHANNELS]{};
+        uint32_t need_pri = 0U;
+
         IOReturn result = kIOReturnSuccess;
+        for (uint32_t idx = 0U; idx < count; ++idx) {
+            const FuxiH16SendBufferItem &it = items[idx];
+            const uint32_t ch = FUXI_H16_POOL_CH(it.pool_id);
+            if (ch >= FUXI_H16_MAX_CHANNELS) {
+                result = kIOReturnBadArgument;
+                break;
+            }
+            if (isPrimaryMetaPool(it.pool_id)) {
+                if (FUXI_H16_POOL_TYPE(it.pool_id) == FUXI_H16_POOL_TYPE_STILL_META) {
+                    need_still_meta[ch]++;
+                } else {
+                    need_meta[ch]++;
+                }
+            } else if (isAuxMetaPool(it.pool_id)) {
+                need_aux_meta[ch]++;
+            } else {
+                if (isSecondaryScalerPool(it.pool_id)) {
+                    need_sec[ch]++;
+                } else {
+                    need_pri++;
+                }
+                uint32_t pm_idx = kPreMapCap;
+                IOLockLock(fLock);
+                PreMappedSurface *pm = findPreMappedLocked(it.surface_id, task, &pm_idx);
+                IOLockUnlock(fLock);
+                if (!pm) {
+                    const IOReturn pm_rc = preMapSurface(it.surface_id, task);
+                    if (pm_rc != kIOReturnSuccess) {
+                        result = pm_rc;
+                        break;
+                    }
+                }
+            }
+        }
+
+        uint64_t batch_tag = 0ULL;
+        if (result == kIOReturnSuccess) {
+            IOLockLock(fLock);
+            for (uint32_t idx = 0U; idx < count; ++idx) {
+                const FuxiH16SendBufferItem &it = items[idx];
+                if (isPrimaryMetaPool(it.pool_id) || isAuxMetaPool(it.pool_id)) continue;
+                uint32_t pm_idx = kPreMapCap;
+                PreMappedSurface *pm = findPreMappedLocked(it.surface_id, task, &pm_idx);
+                if (!pm || pm->is_meta_surface || pm->iova_base == 0ULL || pm->pending_unmap) {
+                    result = kIOReturnNoResources;
+                    break;
+                }
+                if (!pm->hw_direct_ok) {
+                    result = (pm->pixel_format != kFmt420f && pm->pixel_format != kFmt420v)
+                                 ? kIOReturnUnsupported
+                                 : kIOReturnBadArgument;
+                    __atomic_store_n(&fLastZcRc, -4, __ATOMIC_RELAXED);
+                    break;
+                }
+            }
+            if (result == kIOReturnSuccess) {
+                uint32_t free_inflight = 0U;
+                uint32_t unpaired_meta[FUXI_H16_MAX_CHANNELS]{};
+                uint32_t unpaired_still_meta[FUXI_H16_MAX_CHANNELS]{};
+                for (uint32_t j = 0U; j < kPendingBufCap; ++j) {
+                    if (!fInflightJobs[j].valid) {
+                        free_inflight++;
+                    } else if (!fInflightJobs[j].has_meta && fInflightJobs[j].owner == client &&
+                               fInflightJobs[j].channel < FUXI_H16_MAX_CHANNELS) {
+                        if (fInflightJobs[j].is_still) {
+                            unpaired_still_meta[fInflightJobs[j].channel]++;
+                        } else {
+                            unpaired_meta[fInflightJobs[j].channel]++;
+                        }
+                    }
+                }
+                if (free_inflight < need_pri) {
+                    result = kIOReturnNoResources;
+                } else {
+                    for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; ++c) {
+                        if (fChQueues[c].meta.count + need_meta[c] > kPendingMetaCap + unpaired_meta[c] ||
+                            fChQueues[c].still_meta.count + need_still_meta[c] > kPendingMetaCap + unpaired_still_meta[c] ||
+                            fChQueues[c].aux_meta.count + need_aux_meta[c] > kPendingMetaCap ||
+                            fChQueues[c].secondary.count + need_sec[c] > kPendingSecCap) {
+                            result = kIOReturnNoResources;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (result == kIOReturnSuccess) {
+                batch_tag = fNextJobCookie++;
+                if (batch_tag == 0ULL) batch_tag = fNextJobCookie++;
+            }
+            IOLockUnlock(fLock);
+        }
+
+        if (result != kIOReturnSuccess) {
+            IOFree(items, max_bytes);
+            return result;
+        }
 
         /* Pass 1: Enqueue / attach ALL META, STILL_META, and AuxMeta items first (NO early completion!). */
         for (uint32_t idx = 0U; idx < count; ++idx) {
@@ -2026,6 +2259,7 @@ public:
             mi.map        = mmap;
             mi.va         = mva;
             mi.len        = mlen;
+            mi.batch_tag  = batch_tag;
             mi.callback   = it.callback;
             mi.refcon     = it.refcon;
             mi.wake_port  = args->asyncWakePort;
@@ -2054,6 +2288,7 @@ public:
                     jb.has_meta        = true;
                     jb.meta_surface_id = mi.surface_id;
                     jb.meta_pool_id    = mi.pool_id;
+                    jb.meta_batch_tag  = batch_tag;
                     jb.meta_surface    = mi.surface;
                     jb.meta_map        = mi.map;
                     jb.meta_va         = mi.va;
@@ -2080,7 +2315,13 @@ public:
             __atomic_add_fetch(&native_h16_stats[6], 1, __ATOMIC_RELAXED);
         }
 
-        /* Pass 2: Pin & enqueue (or late-attach) ALL SecondaryScaler (pt = 0x09) items. */
+        /* Pass 2: Pin & enqueue ALL SecondaryScaler (pt = 0x09) items into per-channel FIFO.
+         * Late-attach onto pre-existing Primary jobs is deferred to Pass 4 (ONLY after Pass 3 succeeds)
+         * so a Pass 3 HW submission failure can roll back the entire batch atomically! */
+        uint32_t pass2_sec_ch[kMaxSendItems]{};
+        uint64_t pass2_sec_cookie[kMaxSendItems]{};
+        uint32_t pass2_sec_cnt = 0U;
+
         for (uint32_t idx = 0U; idx < count && result == kIOReturnSuccess; ++idx) {
             const FuxiH16SendBufferItem &it = items[idx];
             if (!isSecondaryScalerPool(it.pool_id)) continue;
@@ -2092,25 +2333,12 @@ public:
             }
 
             uint32_t pm_idx = kPreMapCap;
-            IOLockLock(fLock);
-            PreMappedSurface *pm = findPreMappedLocked(it.surface_id, task, &pm_idx);
-            IOLockUnlock(fLock);
-            if (!pm) {
-                const IOReturn pm_rc = preMapSurface(it.surface_id, task);
-                if (pm_rc != kIOReturnSuccess) {
-                    result = pm_rc;
-                    break;
-                }
-            }
-
             PendingSecItem sec{};
-            uint64_t cand_cookie = 0ULL;
-            uint32_t cand_stream = QCOM_CAM_ACTIVE_STREAMS;
             IOReturn reject_rc = kIOReturnNoResources;
             bool queued = false;
 
             IOLockLock(fLock);
-            pm = findPreMappedLocked(it.surface_id, task, &pm_idx);
+            PreMappedSurface *pm = findPreMappedLocked(it.surface_id, task, &pm_idx);
             if (pm && !pm->is_meta_surface && pm->iova_base != 0ULL && !pm->pending_unmap) {
                 if (!pm->hw_direct_ok) {
                     reject_rc = (pm->pixel_format != kFmt420f && pm->pixel_format != kFmt420v)
@@ -2121,38 +2349,27 @@ public:
                     uint64_t sc = fNextJobCookie++;
                     if (sc == 0ULL) sc = fNextJobCookie++;
 
-                    /* Check if an existing PrimaryScaler job on (ch, client) can accept late VIDEO_OUT attach. */
-                    uint64_t best_cookie = 0xFFFFFFFFFFFFFFFFULL;
-                    for (uint32_t j = 0U; j < kPendingBufCap; ++j) {
-                        if (fInflightJobs[j].valid && !fInflightJobs[j].is_still &&
-                            !fInflightJobs[j].has_sec && fInflightJobs[j].channel == ch &&
-                            fInflightJobs[j].owner == client &&
-                            FUXI_H16_POOL_TYPE(fInflightJobs[j].px_pool_id) == FUXI_H16_POOL_TYPE_PRIMARY &&
-                            fInflightJobs[j].cookie < best_cookie) {
-                            best_cookie = fInflightJobs[j].cookie;
-                            cand_cookie = fInflightJobs[j].cookie;
-                            cand_stream = fInflightJobs[j].stream_idx;
-                        }
-                    }
-
                     __atomic_add_fetch(&pm->in_flight_dma, 1U, __ATOMIC_ACQ_REL);
-                    sec.attaching    = (cand_cookie != 0ULL);
-                    sec.surface_id   = it.surface_id;
-                    sec.cookie       = sc;
-                    sec.owner        = client;
-                    sec.owner_task   = task;
-                    sec.pool_id      = it.pool_id;
-                    sec.premap_idx   = pm_idx;
-                    sec.pixel_format = pm->pixel_format;
-                    sec.y_stride     = pm->p0_str;
-                    sec.uv_stride    = pm->p1_str;
-                    sec.w            = static_cast<uint16_t>(pm->p0_w);
-                    sec.h            = static_cast<uint16_t>(pm->p0_h);
-                    sec.y_iova       = pm->iova_base + static_cast<uint64_t>(pm->p0_off);
-                    sec.uv_iova      = pm->iova_base + static_cast<uint64_t>(pm->p1_off);
-                    sec.callback     = it.callback;
-                    sec.refcon       = it.refcon;
-                    sec.wake_port    = args->asyncWakePort;
+                    sec.attaching     = false;
+                    sec.flush_pending = false;
+                    sec.flush_status  = kIOReturnSuccess;
+                    sec.surface_id    = it.surface_id;
+                    sec.cookie        = sc;
+                    sec.batch_tag     = batch_tag;
+                    sec.owner         = client;
+                    sec.owner_task    = task;
+                    sec.pool_id       = it.pool_id;
+                    sec.premap_idx    = pm_idx;
+                    sec.pixel_format  = pm->pixel_format;
+                    sec.y_stride      = pm->p0_str;
+                    sec.uv_stride     = pm->p1_str;
+                    sec.w             = static_cast<uint16_t>(pm->p0_w);
+                    sec.h             = static_cast<uint16_t>(pm->p0_h);
+                    sec.y_iova        = pm->iova_base + static_cast<uint64_t>(pm->p0_off);
+                    sec.uv_iova       = pm->iova_base + static_cast<uint64_t>(pm->p1_off);
+                    sec.callback      = it.callback;
+                    sec.refcon        = it.refcon;
+                    sec.wake_port     = args->asyncWakePort;
                     H16AsyncHelper::setRef(sec.async_ref, args->asyncWakePort, it.callback, it.refcon);
                     queued = secFifoPushLocked(fChQueues[ch].secondary, sec);
                 }
@@ -2163,59 +2380,13 @@ public:
                 result = reject_rc;
                 break;
             }
+            if (pass2_sec_cnt < kMaxSendItems) {
+                pass2_sec_ch[pass2_sec_cnt]     = ch;
+                pass2_sec_cookie[pass2_sec_cnt] = sec.cookie;
+                pass2_sec_cnt++;
+            }
             __atomic_add_fetch(&fTotalBufsSent, 1U, __ATOMIC_RELAXED);
             __atomic_add_fetch(&native_h16_stats[6], 1, __ATOMIC_RELAXED);
-
-            if (cand_cookie != 0ULL && cand_stream < QCOM_CAM_ACTIVE_STREAMS) {
-                QcomCamZeroCopyTarget vfields{};
-                vfields.video_y_iova       = sec.y_iova;
-                vfields.video_uv_iova      = sec.uv_iova;
-                vfields.video_y_stride     = sec.y_stride;
-                vfields.video_uv_stride    = sec.uv_stride;
-                vfields.video_width        = sec.w;
-                vfields.video_height       = sec.h;
-                vfields.video_pixel_format = sec.pixel_format;
-                vfields.video_job_cookie   = sec.cookie;
-
-                const int arc = qcom_camera_attach_zero_copy_video(cand_stream, cand_cookie, &vfields);
-                IOLockLock(fLock);
-                if (arc == 0) {
-                    /* Attached into zc_queue: move from secondary FIFO to InflightHwJob if still live
-                     * (if HW already completed it, onHwFrameComplete already popped sec.cookie!). */
-                    PendingSecItem claimed{};
-                    if (secFifoPopByCookieLocked(fChQueues[ch].secondary, sec.cookie, &claimed)) {
-                        for (uint32_t j = 0U; j < kPendingBufCap; ++j) {
-                            if (fInflightJobs[j].valid && fInflightJobs[j].cookie == cand_cookie &&
-                                !fInflightJobs[j].has_sec) {
-                                InflightHwJob &jb = fInflightJobs[j];
-                                jb.has_sec        = true;
-                                jb.sec_cookie     = claimed.cookie;
-                                jb.sec_surface_id = claimed.surface_id;
-                                jb.sec_pool_id    = claimed.pool_id;
-                                jb.sec_premap_idx = claimed.premap_idx;
-                                jb.sec_w          = claimed.w;
-                                jb.sec_h          = claimed.h;
-                                jb.sec_callback   = claimed.callback;
-                                jb.sec_refcon     = claimed.refcon;
-                                jb.sec_wake_port  = claimed.wake_port;
-                                memcpy(jb.sec_async_ref, claimed.async_ref, sizeof(jb.sec_async_ref));
-                                break;
-                            }
-                        }
-                    }
-                } else {
-                    /* Primary was already popped by HW; clear attaching flag so the next Primary picks it up. */
-                    SecFifo &sq = fChQueues[ch].secondary;
-                    for (uint32_t k = 0U; k < sq.count; ++k) {
-                        const uint32_t pos = (sq.head + k) % kPendingSecCap;
-                        if (sq.items[pos].cookie == sec.cookie) {
-                            sq.items[pos].attaching = false;
-                            break;
-                        }
-                    }
-                }
-                IOLockUnlock(fLock);
-            }
         }
 
         /* Pass 3: Pin & dispatch PrimaryScaler / StillImage / StillYCC pixel items with paired META + SecondaryScaler. */
@@ -2233,18 +2404,6 @@ public:
                 break;
             }
 
-            uint32_t pm_idx = kPreMapCap;
-            IOLockLock(fLock);
-            PreMappedSurface *pm = findPreMappedLocked(px_it.surface_id, task, &pm_idx);
-            IOLockUnlock(fLock);
-            if (!pm) {
-                const IOReturn pm_rc = preMapSurface(px_it.surface_id, task);
-                if (pm_rc != kIOReturnSuccess) {
-                    result = pm_rc;
-                    break;
-                }
-            }
-
             IOLockLock(fCtrlLock);
             uint32_t stream_idx = fuxi_h16_ctrl_active_stream(fCtrl, ch);
             int use_flash = 0;
@@ -2257,9 +2416,15 @@ public:
             int job_slot = -1;
             uint64_t cookie = 0ULL;
             uint32_t px_fmt = 0U;
+            uint32_t pm_idx = kPreMapCap;
+            PendingMetaItem popped_mi{};
+            bool has_mi = false;
+            bool popped_mi_from_still = false;
+            PendingSecItem popped_sec{};
+            bool has_sec = false;
 
             IOLockLock(fLock);
-            pm = findPreMappedLocked(px_it.surface_id, task, &pm_idx);
+            PreMappedSurface *pm = findPreMappedLocked(px_it.surface_id, task, &pm_idx);
             IOReturn reject_rc = kIOReturnNoResources;
             if (pm && !pm->is_meta_surface && pm->iova_base != 0ULL && !pm->pending_unmap) {
                 if (!pm->hw_direct_ok) {
@@ -2315,50 +2480,56 @@ public:
                     H16AsyncHelper::setRef(jb.px_async_ref, args->asyncWakePort, px_it.callback, px_it.refcon);
 
                     /* Pop a queued META/STILL_META item from this channel's FIFO. */
-                    PendingMetaItem mi{};
-                    bool has_mi = metaFifoPopLocked(
-                        wants_still ? fChQueues[ch].still_meta : fChQueues[ch].meta, client, &mi);
-                    if (!has_mi && wants_still && ptype == FUXI_H16_POOL_TYPE_PRIMARY) {
-                        has_mi = metaFifoPopLocked(fChQueues[ch].meta, client, &mi);
+                    if (wants_still) {
+                        has_mi = metaFifoPopLocked(fChQueues[ch].still_meta, client, &popped_mi);
+                        popped_mi_from_still = has_mi;
+                        if (!has_mi && ptype == FUXI_H16_POOL_TYPE_PRIMARY) {
+                            has_mi = metaFifoPopLocked(fChQueues[ch].meta, client, &popped_mi);
+                            popped_mi_from_still = false;
+                        }
+                    } else {
+                        has_mi = metaFifoPopLocked(fChQueues[ch].meta, client, &popped_mi);
+                        popped_mi_from_still = false;
                     }
                     if (has_mi) {
                         jb.has_meta        = true;
-                        jb.meta_surface_id = mi.surface_id;
-                        jb.meta_pool_id    = mi.pool_id;
-                        jb.meta_surface    = mi.surface;
-                        jb.meta_map        = mi.map;
-                        jb.meta_va         = mi.va;
-                        jb.meta_len        = mi.len;
-                        jb.meta_callback   = mi.callback;
-                        jb.meta_refcon     = mi.refcon;
-                        jb.meta_wake_port  = mi.wake_port;
-                        memcpy(jb.meta_async_ref, mi.async_ref, sizeof(jb.meta_async_ref));
+                        jb.meta_surface_id = popped_mi.surface_id;
+                        jb.meta_pool_id    = popped_mi.pool_id;
+                        jb.meta_batch_tag  = popped_mi.batch_tag;
+                        jb.meta_surface    = popped_mi.surface;
+                        jb.meta_map        = popped_mi.map;
+                        jb.meta_va         = popped_mi.va;
+                        jb.meta_len        = popped_mi.len;
+                        jb.meta_callback   = popped_mi.callback;
+                        jb.meta_refcon     = popped_mi.refcon;
+                        jb.meta_wake_port  = popped_mi.wake_port;
+                        memcpy(jb.meta_async_ref, popped_mi.async_ref, sizeof(jb.meta_async_ref));
                     }
 
                     /* Pop a queued SecondaryScaler (pt = 0x09) item onto IPE VIDEO_OUT for single-pass dual-scaler! */
-                    PendingSecItem sec{};
                     if (!wants_still && ptype == FUXI_H16_POOL_TYPE_PRIMARY &&
-                        secFifoPopLocked(fChQueues[ch].secondary, client, true, &sec)) {
-                        tgt.video_y_iova       = sec.y_iova;
-                        tgt.video_uv_iova      = sec.uv_iova;
-                        tgt.video_y_stride     = sec.y_stride;
-                        tgt.video_uv_stride    = sec.uv_stride;
-                        tgt.video_width        = sec.w;
-                        tgt.video_height       = sec.h;
-                        tgt.video_pixel_format = sec.pixel_format;
-                        tgt.video_job_cookie   = sec.cookie;
+                        secFifoPopLocked(fChQueues[ch].secondary, client, true, &popped_sec)) {
+                        has_sec = true;
+                        tgt.video_y_iova       = popped_sec.y_iova;
+                        tgt.video_uv_iova      = popped_sec.uv_iova;
+                        tgt.video_y_stride     = popped_sec.y_stride;
+                        tgt.video_uv_stride    = popped_sec.uv_stride;
+                        tgt.video_width        = popped_sec.w;
+                        tgt.video_height       = popped_sec.h;
+                        tgt.video_pixel_format = popped_sec.pixel_format;
+                        tgt.video_job_cookie   = popped_sec.cookie;
 
                         jb.has_sec        = true;
-                        jb.sec_cookie     = sec.cookie;
-                        jb.sec_surface_id = sec.surface_id;
-                        jb.sec_pool_id    = sec.pool_id;
-                        jb.sec_premap_idx = sec.premap_idx;
-                        jb.sec_w          = sec.w;
-                        jb.sec_h          = sec.h;
-                        jb.sec_callback   = sec.callback;
-                        jb.sec_refcon     = sec.refcon;
-                        jb.sec_wake_port  = sec.wake_port;
-                        memcpy(jb.sec_async_ref, sec.async_ref, sizeof(jb.sec_async_ref));
+                        jb.sec_cookie     = popped_sec.cookie;
+                        jb.sec_surface_id = popped_sec.surface_id;
+                        jb.sec_pool_id    = popped_sec.pool_id;
+                        jb.sec_premap_idx = popped_sec.premap_idx;
+                        jb.sec_w          = popped_sec.w;
+                        jb.sec_h          = popped_sec.h;
+                        jb.sec_callback   = popped_sec.callback;
+                        jb.sec_refcon     = popped_sec.refcon;
+                        jb.sec_wake_port  = popped_sec.wake_port;
+                        memcpy(jb.sec_async_ref, popped_sec.async_ref, sizeof(jb.sec_async_ref));
                     }
                 }
             }
@@ -2397,13 +2568,201 @@ public:
             }
 
             if (sub_rc != 0) {
-                /* Roll back job & in_flight_dma cleanly via completion path with aborted status. */
+                /* Cleanly un-reserve this failed job without emitting spurious async completions while
+                 * returning kIOReturnNoResources; restore any earlier-batch META/Sec back to their FIFOs! */
                 __atomic_store_n(&fLastZcRc, static_cast<int32_t>(sub_rc), __ATOMIC_RELAXED);
-                onHwFrameComplete(stream_idx, &tgt, sub_rc);
+                DetachedSurface rdet[2]{};
+                uint32_t rdet_cnt = 0U;
+                OSObject *rel_msurf = nullptr;
+                IOMemoryMap *rel_mmap = nullptr;
+                uint32_t undone = 0U;
+
+                IOLockLock(fLock);
+                if (fInflightJobs[job_slot].valid && fInflightJobs[job_slot].cookie == cookie) {
+                    memset(&fInflightJobs[job_slot], 0, sizeof(fInflightJobs[job_slot]));
+                    undone++;
+                    if (releasePreMapDmaLocked(pm_idx, px_it.surface_id, task, &rdet[rdet_cnt])) {
+                        rdet_cnt++;
+                    }
+                    if (has_mi) {
+                        if (popped_mi.batch_tag == batch_tag) {
+                            rel_mmap  = popped_mi.map;
+                            rel_msurf = popped_mi.surface;
+                            undone++;
+                        } else if (!metaFifoPushFrontLocked(
+                                       popped_mi_from_still ? fChQueues[ch].still_meta : fChQueues[ch].meta,
+                                       popped_mi)) {
+                            rel_mmap  = popped_mi.map;
+                            rel_msurf = popped_mi.surface;
+                        }
+                    }
+                    if (has_sec) {
+                        if (popped_sec.batch_tag == batch_tag) {
+                            undone++;
+                            if (releasePreMapDmaLocked(popped_sec.premap_idx, popped_sec.surface_id,
+                                                       popped_sec.owner_task, &rdet[rdet_cnt])) {
+                                rdet_cnt++;
+                            }
+                        } else if (!secFifoPushFrontLocked(fChQueues[ch].secondary, popped_sec)) {
+                            if (releasePreMapDmaLocked(popped_sec.premap_idx, popped_sec.surface_id,
+                                                       popped_sec.owner_task, &rdet[rdet_cnt])) {
+                                rdet_cnt++;
+                            }
+                        }
+                    }
+                }
+                IOLockUnlock(fLock);
+
+                if (undone > 0U) {
+                    __atomic_sub_fetch(&fTotalBufsSent, undone, __ATOMIC_RELAXED);
+                    __atomic_sub_fetch(&native_h16_stats[6], static_cast<int32_t>(undone), __ATOMIC_RELAXED);
+                }
+                if (rel_mmap)  rel_mmap->release();
+                if (rel_msurf) rel_msurf->release();
+                for (uint32_t k = 0U; k < rdet_cnt; ++k) {
+                    teardownDetachedSurface(rdet[k]);
+                }
                 result = kIOReturnNoResources;
                 break;
             }
             __atomic_store_n(&fLastZcRc, 0, __ATOMIC_RELAXED);
+        }
+
+        /* Pass 4: Late-attach any SecondaryScaler items still unconsumed after Pass 3 onto existing
+         * unpaired PrimaryScaler jobs (with P1-1 attaching / flush_pending race protection!). */
+        if (result == kIOReturnSuccess) {
+            for (uint32_t s_i = 0U; s_i < pass2_sec_cnt; ++s_i) {
+                const uint32_t ch = pass2_sec_ch[s_i];
+                const uint64_t sc = pass2_sec_cookie[s_i];
+                if (ch >= FUXI_H16_MAX_CHANNELS || sc == 0ULL) continue;
+
+                PendingSecItem sec{};
+                uint64_t cand_cookie = 0ULL;
+                uint32_t cand_stream = QCOM_CAM_ACTIVE_STREAMS;
+
+                IOLockLock(fLock);
+                SecFifo &sq = fChQueues[ch].secondary;
+                int found_pos = -1;
+                for (uint32_t k = 0U; k < sq.count; ++k) {
+                    const uint32_t pos = (sq.head + k) % kPendingSecCap;
+                    if (sq.items[pos].cookie == sc && !sq.items[pos].attaching) {
+                        found_pos = static_cast<int>(pos);
+                        break;
+                    }
+                }
+                if (found_pos >= 0) {
+                    uint64_t best_cookie = 0xFFFFFFFFFFFFFFFFULL;
+                    for (uint32_t j = 0U; j < kPendingBufCap; ++j) {
+                        if (fInflightJobs[j].valid && !fInflightJobs[j].is_still &&
+                            !fInflightJobs[j].has_sec && fInflightJobs[j].channel == ch &&
+                            fInflightJobs[j].owner == client &&
+                            FUXI_H16_POOL_TYPE(fInflightJobs[j].px_pool_id) == FUXI_H16_POOL_TYPE_PRIMARY &&
+                            fInflightJobs[j].cookie < best_cookie) {
+                            best_cookie = fInflightJobs[j].cookie;
+                            cand_cookie = fInflightJobs[j].cookie;
+                            cand_stream = fInflightJobs[j].stream_idx;
+                        }
+                    }
+                    if (cand_cookie != 0ULL && cand_stream < QCOM_CAM_ACTIVE_STREAMS) {
+                        sq.items[found_pos].attaching = true;
+                        sec = sq.items[found_pos];
+                    }
+                }
+                IOLockUnlock(fLock);
+
+                if (cand_cookie != 0ULL && cand_stream < QCOM_CAM_ACTIVE_STREAMS) {
+                    QcomCamZeroCopyTarget vfields{};
+                    vfields.video_y_iova       = sec.y_iova;
+                    vfields.video_uv_iova      = sec.uv_iova;
+                    vfields.video_y_stride     = sec.y_stride;
+                    vfields.video_uv_stride    = sec.uv_stride;
+                    vfields.video_width        = sec.w;
+                    vfields.video_height       = sec.h;
+                    vfields.video_pixel_format = sec.pixel_format;
+                    vfields.video_job_cookie   = sec.cookie;
+
+                    const int arc = qcom_camera_attach_zero_copy_video(cand_stream, cand_cookie, &vfields);
+                    PendingSecItem flushed_sec{};
+                    bool do_flush_abort  = false;
+                    bool do_flush_send   = false;
+                    DetachedSurface flushed_det{};
+                    bool has_flushed_det = false;
+
+                    IOLockLock(fLock);
+                    if (arc == 0) {
+                        /* Attached into zc_queue: move from secondary FIFO to InflightHwJob if still live
+                         * (if HW already completed it, onHwFrameComplete already popped sec.cookie!). */
+                        PendingSecItem claimed{};
+                        if (secFifoPopByCookieLocked(fChQueues[ch].secondary, sec.cookie, &claimed)) {
+                            bool attached_to_job = false;
+                            for (uint32_t j = 0U; j < kPendingBufCap; ++j) {
+                                if (fInflightJobs[j].valid && fInflightJobs[j].cookie == cand_cookie &&
+                                    !fInflightJobs[j].has_sec) {
+                                    InflightHwJob &jb = fInflightJobs[j];
+                                    jb.has_sec        = true;
+                                    jb.sec_cookie     = claimed.cookie;
+                                    jb.sec_surface_id = claimed.surface_id;
+                                    jb.sec_pool_id    = claimed.pool_id;
+                                    jb.sec_premap_idx = claimed.premap_idx;
+                                    jb.sec_w          = claimed.w;
+                                    jb.sec_h          = claimed.h;
+                                    jb.sec_callback   = claimed.callback;
+                                    jb.sec_refcon     = claimed.refcon;
+                                    jb.sec_wake_port  = claimed.wake_port;
+                                    memcpy(jb.sec_async_ref, claimed.async_ref, sizeof(jb.sec_async_ref));
+                                    attached_to_job = true;
+                                    break;
+                                }
+                            }
+                            if (!attached_to_job) {
+                                /* Primary job was already flushed/removed before we re-acquired fLock! */
+                                flushed_sec     = claimed;
+                                do_flush_abort  = true;
+                                do_flush_send   = (claimed.owner != nullptr);
+                                has_flushed_det = releasePreMapDmaLocked(claimed.premap_idx, claimed.surface_id,
+                                                                         claimed.owner_task, &flushed_det);
+                            }
+                        }
+                    } else {
+                        /* Primary was already popped by HW; if flushed while attaching, abort immediately! */
+                        SecFifo &sq2 = fChQueues[ch].secondary;
+                        for (uint32_t k = 0U; k < sq2.count; ++k) {
+                            const uint32_t pos = (sq2.head + k) % kPendingSecCap;
+                            if (sq2.items[pos].cookie == sec.cookie) {
+                                if (sq2.items[pos].flush_pending) {
+                                    PendingSecItem claimed{};
+                                    if (secFifoPopByCookieLocked(sq2, sec.cookie, &claimed)) {
+                                        flushed_sec     = claimed;
+                                        do_flush_abort  = true;
+                                        do_flush_send   = (claimed.owner != nullptr);
+                                        has_flushed_det = releasePreMapDmaLocked(claimed.premap_idx, claimed.surface_id,
+                                                                                 claimed.owner_task, &flushed_det);
+                                    }
+                                } else {
+                                    sq2.items[pos].attaching = false;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    IOLockUnlock(fLock);
+
+                    if (do_flush_abort) {
+                        if (do_flush_send) {
+                            io_user_reference_t a[4] = { 0ULL, 0ULL, flushed_sec.surface_id, 0ULL };
+                            const IOReturn fst = flushed_sec.flush_pending ? flushed_sec.flush_status : kIOReturnAborted;
+                            (void)H16AsyncHelper::sendResult(flushed_sec.async_ref, fst, a, 3U);
+                        }
+                        __atomic_add_fetch(&fTotalBufsReturned, 1U, __ATOMIC_RELAXED);
+                        __atomic_add_fetch(&native_h16_stats[7], 1, __ATOMIC_RELAXED);
+                        if (has_flushed_det) {
+                            teardownDetachedSurface(flushed_det);
+                        }
+                    }
+                }
+            }
+        } else {
+            rollbackBatch(batch_tag);
         }
         IOFree(items, max_bytes);
         return result;

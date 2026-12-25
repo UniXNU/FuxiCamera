@@ -963,6 +963,9 @@ typedef struct QcomCamIcpPilOps {
     int  (*set_gdsc_hw_mode)(void *ctx, uint32_t core_mask, int hw_mode);
     void (*dma_wmb)(void *ctx);
     void (*dma_rmb)(void *ctx);
+    /* Optional IRQ-safe spinlock serializing HFI Q0/Q1/Q2 & sessions[] across threads + GIC_SPI 463 ISR */
+    uint64_t (*lock_irqsave)(void *ctx);
+    void     (*unlock_irqrestore)(void *ctx, uint64_t flags);
 } QcomCamIcpPilOps;
 
 typedef struct QcomCamIcpMemMap {

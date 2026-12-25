@@ -82,9 +82,14 @@ static int   gIrqMaskCalls   = 0;
 static int   gIrqUnmaskCalls = 0;
 
 /* Tracked HLOS ICP HFI uncached 7 MiB slab & stream stats slabs */
-static uint8_t *gIcpHfiBuf       = nullptr;
-static uint8_t *gStatsSlabs[16]{};
-static uint32_t gStatsSlabCnt    = 0U;
+static uint8_t     *gIcpHfiBuf           = nullptr;
+static IOOptionBits gIcpHfiAllocOpts     = 0U;
+static IOOptionBits gIcpHfiMapOpts       = 0U;
+static uint8_t     *gIcpWorkSlabs[4]{};
+static uint32_t     gIcpWorkSlabCnt      = 0U;
+static bool         gMockIcpDropSysInit  = false;
+static uint8_t     *gStatsSlabs[16]{};
+static uint32_t     gStatsSlabCnt        = 0U;
 
 /* Mock pending ICP FRAME_PROCESS queue (held in-flight until test completes them!) */
 struct MockIcpFrameJob {
@@ -302,6 +307,7 @@ static void mockIcpPumpControlCmds()
 
         const uint32_t ptype = rx[1];
         if (ptype == QCOM_CAM_HFI_CMD_SYS_INIT) {
+            if (gMockIcpDropSysInit) continue;
             uint32_t ack[14]{};
             ack[0] = 56U;
             ack[1] = QCOM_CAM_HFI_MSG_SYS_INIT_DONE;
@@ -669,6 +675,9 @@ public:
         if (bytes_ == QCOM_CAM_SMMU_ICP_FW_SIZE) {
             gIcpHfiBuf = static_cast<uint8_t *>(buf_);
         }
+        if (bytes_ == QCOM_CAM_ICP_WORK_SLAB_BYTES && gIcpWorkSlabCnt < 4U) {
+            gIcpWorkSlabs[gIcpWorkSlabCnt++] = static_cast<uint8_t *>(buf_);
+        }
         if (bytes_ == QCOM_CAM_STATS_SLAB_BYTES && gStatsSlabCnt < 16U) {
             gStatsSlabs[gStatsSlabCnt++] = static_cast<uint8_t *>(buf_);
         }
@@ -676,6 +685,9 @@ public:
     }
     ~FakeBufDesc() override {
         if (buf_ == gIcpHfiBuf) gIcpHfiBuf = nullptr;
+        for (uint32_t i = 0U; i < gIcpWorkSlabCnt; i++) {
+            if (gIcpWorkSlabs[i] == buf_) gIcpWorkSlabs[i] = nullptr;
+        }
         for (uint32_t i = 0U; i < gStatsSlabCnt; i++) {
             if (gStatsSlabs[i] == buf_) gStatsSlabs[i] = nullptr;
         }
@@ -688,7 +700,10 @@ public:
         if (length) *length = bytes_;
         return pa_;
     }
-    IOMemoryMap *createMappingInTask(task_t, uint64_t, IOOptionBits) override {
+    IOMemoryMap *createMappingInTask(task_t, uint64_t, IOOptionBits mapOpts) override {
+        if (bytes_ == QCOM_CAM_SMMU_ICP_FW_SIZE) {
+            gIcpHfiMapOpts = mapOpts;
+        }
         return new FakeMap(buf_, bytes_);
     }
     void release() override { delete this; }
@@ -699,12 +714,15 @@ private:
 };
 
 IOBufferMemoryDescriptor *IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-    task_t, IOOptionBits, size_t capacity, uint64_t physicalMask)
+    task_t, IOOptionBits allocOpts, size_t capacity, uint64_t physicalMask)
 {
     assert(physicalMask == 0x0000000FFFFFF000ULL ||
            physicalMask == 0x000000FFFFFFF000ULL ||
            physicalMask == 0x000000FFFFFFFF00ULL);
     assert((capacity & 4095U) == 0U && capacity >= 4096U);
+    if (capacity == QCOM_CAM_SMMU_ICP_FW_SIZE) {
+        gIcpHfiAllocOpts = allocOpts;
+    }
     static std::atomic<uint64_t> nextPa{ 0x0000000240000000ULL };
     const uint64_t stride = (capacity <= 4096U) ? 0x10000ULL
                                                 : ((capacity + 0xFFFFFULL) & ~0xFFFFFULL);

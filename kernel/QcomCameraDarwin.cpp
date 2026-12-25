@@ -166,6 +166,7 @@ struct CameraBridge {
     IOLock           *hwLock = nullptr;
     IOLock           *cciLock[2]{};
     IOSimpleLock     *irqLock = nullptr;
+    IOSimpleLock     *icpLock = nullptr;
     MmioRegion        reg[QCOM_CAM_REG_COUNT]{};
     MmioRegion        cmdDb{};
     DmaBuf            icpHfiUncached{}; /* 7 MiB CB_ICP 0xC000_0000 fw_uncached (SECHEAP/QTBL/Q0/Q1/Q2/SFR) */
@@ -273,7 +274,7 @@ inline void dcacheInval(const void *addr, size_t len)
 void dmaWriteBarrier(void *)
 {
 #if defined(__aarch64__) && !defined(QCOM_CAM_HOST_STUB)
-    __asm__ volatile("dsb ishst" ::: "memory");
+    __asm__ volatile("dsb oshst" ::: "memory");
 #else
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 #endif
@@ -282,10 +283,27 @@ void dmaWriteBarrier(void *)
 void dmaReadBarrier(void *)
 {
 #if defined(__aarch64__) && !defined(QCOM_CAM_HOST_STUB)
-    __asm__ volatile("dsb ishld" ::: "memory");
+    __asm__ volatile("dsb oshld" ::: "memory");
 #else
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 #endif
+}
+
+uint64_t icpLockIrqSave(void *ctx)
+{
+    auto *b = static_cast<CameraBridge *>(ctx);
+    if (b && b->icpLock) {
+        return static_cast<uint64_t>(IOSimpleLockLockDisableInterrupt(b->icpLock));
+    }
+    return 0ull;
+}
+
+void icpUnlockIrqRestore(void *ctx, uint64_t flags)
+{
+    auto *b = static_cast<CameraBridge *>(ctx);
+    if (b && b->icpLock) {
+        IOSimpleLockUnlockEnableInterrupt(b->icpLock, static_cast<IOInterruptState>(flags));
+    }
 }
 
 inline size_t frameInvalBytes(const QcomCamStreamState &s)
@@ -577,9 +595,10 @@ bool allocAllLocks()
     gCam.cciLock[0] = IOLockAlloc();
     gCam.cciLock[1] = IOLockAlloc();
     gCam.irqLock    = IOSimpleLockAlloc();
+    gCam.icpLock    = IOSimpleLockAlloc();
     bool ok = (gCam.boardLock != nullptr && gCam.hwLock != nullptr &&
                gCam.cciLock[0] != nullptr && gCam.cciLock[1] != nullptr &&
-               gCam.irqLock != nullptr);
+               gCam.irqLock != nullptr && gCam.icpLock != nullptr);
     for (uint32_t i = 0u; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
         gCam.streamLock[i] = IOLockAlloc();
         if (!gCam.streamLock[i]) ok = false;
@@ -612,6 +631,10 @@ void freeAllLocks()
     if (gCam.irqLock) {
         IOSimpleLockFree(gCam.irqLock);
         gCam.irqLock = nullptr;
+    }
+    if (gCam.icpLock) {
+        IOSimpleLockFree(gCam.icpLock);
+        gCam.icpLock = nullptr;
     }
 }
 
@@ -676,12 +699,13 @@ void releaseDmaBudget(size_t bytes)
     __atomic_sub_fetch(&gCam.totalDmaBytes, bytes, __ATOMIC_RELEASE);
 }
 
-bool allocDmaBuf(DmaBuf &d, size_t bytes, uint64_t physMask = kDmaMask40Page)
+bool allocDmaBuf(DmaBuf &d, size_t bytes, uint64_t physMask = kDmaMask40Page, IOOptionBits mapCacheOpt = 0u)
 {
     const size_t sz = align4k(bytes);
     if (sz == 0u || !tryReserveDmaBudget(sz)) return false;
     const IOOptionBits opts = static_cast<IOOptionBits>(kIODirectionInOut) |
-                              static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous);
+                              static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) |
+                              mapCacheOpt;
     d.desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, opts, sz, physMask);
     if (!d.desc) {
         releaseDmaBudget(sz);
@@ -702,7 +726,7 @@ bool allocDmaBuf(DmaBuf &d, size_t bytes, uint64_t physMask = kDmaMask40Page)
         releaseDmaBudget(sz);
         return false;
     }
-    d.map = d.desc->createMappingInTask(kernel_task, 0u, static_cast<IOOptionBits>(kIOMapAnywhere));
+    d.map = d.desc->createMappingInTask(kernel_task, 0u, static_cast<IOOptionBits>(kIOMapAnywhere) | mapCacheOpt);
     if (!d.map) {
         d.desc->complete();
         d.desc->release();
@@ -724,8 +748,22 @@ bool allocDmaBuf(DmaBuf &d, size_t bytes, uint64_t physMask = kDmaMask40Page)
         releaseDmaBudget(sz);
         return false;
     }
-    memset(d.va, 0, sz);
-    dcacheCleanInv(d.va, sz);
+    if (mapCacheOpt != 0u) {
+        /* Evict any stale WB-cacheable lines from the physical page allocator before writing through
+         * the Normal-NC (WC) mapping, then zero with explicit 32-bit stores (never DC ZVA!) + dsb sy. */
+        dcacheCleanInv(d.va, sz);
+        volatile uint32_t *wp = reinterpret_cast<volatile uint32_t *>(d.va);
+        const size_t nwords = sz / sizeof(uint32_t);
+        for (size_t i = 0u; i < nwords; i++) wp[i] = 0u;
+#if defined(__aarch64__) && !defined(QCOM_CAM_HOST_STUB)
+        __asm__ volatile("dsb sy" ::: "memory");
+#else
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+    } else {
+        memset(d.va, 0, sz);
+        dcacheCleanInv(d.va, sz);
+    }
     return true;
 }
 
@@ -983,7 +1021,10 @@ void ensureIcpBootedLocked()
 {
     if (&fuxi_cam_load_icp_pil == nullptr || !gCam.pipe.smmu_ready) return;
     if (!gCam.icpHfiMapped) {
-        if (!allocDmaBuf(gCam.icpHfiUncached, QCOM_CAM_SMMU_ICP_FW_SIZE, smmuPageMask())) {
+        /* Map CB_ICP 0xC000_0000 fw_uncached (7 MiB) as ARM64 Normal Non-Cacheable (WC) matching
+         * SMMU QCOM_CAM_SMMU_MEM_NC_OS (MAIR 0x44) with zero mismatched-attribute cache aliasing! */
+        if (!allocDmaBuf(gCam.icpHfiUncached, QCOM_CAM_SMMU_ICP_FW_SIZE, smmuPageMask(),
+                         static_cast<IOOptionBits>(kIOMapWriteCombineCache))) {
             return;
         }
         if (qcom_cam_smmu_map_icp_fw(&gCam.pipe.smmu, gCam.icpHfiUncached.pa,
@@ -1002,6 +1043,8 @@ void ensureIcpBootedLocked()
             gCam.icpPil.shutdown_pil      = icpShutdownPil;
             gCam.icpPil.dma_wmb           = dmaWriteBarrier;
             gCam.icpPil.dma_rmb           = dmaReadBarrier;
+            gCam.icpPil.lock_irqsave      = icpLockIrqSave;
+            gCam.icpPil.unlock_irqrestore = icpUnlockIrqRestore;
         } else {
             freeDmaBuf(gCam.icpHfiUncached);
             return;

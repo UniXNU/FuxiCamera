@@ -63,6 +63,11 @@ typedef struct FakeIcpHw {
     uint64_t cb_last_frame_cookie;
     uint32_t cb_last_scratch;
     uint32_t cb_last_cdm;
+
+    /* P0-5: Spinlock serialization & callback-unlocked verification */
+    uint32_t lock_depth;
+    uint32_t lock_acquires;
+    uint32_t lock_releases;
 } FakeIcpHw;
 
 static uint32_t icp_mock_rd32(void *ctx, uint32_t region, uint32_t off)
@@ -154,21 +159,41 @@ static int mock_set_gdsc_hw(void *ctx, uint32_t core_mask, int hw_mode)
 static void mock_wmb(void *ctx) { ((FakeIcpHw *)ctx)->wmb_calls++; }
 static void mock_rmb(void *ctx) { ((FakeIcpHw *)ctx)->rmb_calls++; }
 
+static uint64_t mock_icp_lock_irqsave(void *ctx)
+{
+    FakeIcpHw *hw = (FakeIcpHw *)ctx;
+    assert(hw->lock_depth == 0U); /* Must NEVER recursively re-acquire non-reentrant spinlock! */
+    hw->lock_depth++;
+    hw->lock_acquires++;
+    return 0x5AULL;
+}
+
+static void mock_icp_unlock_irqrestore(void *ctx, uint64_t flags)
+{
+    FakeIcpHw *hw = (FakeIcpHw *)ctx;
+    assert(flags == 0x5AULL && hw->lock_depth == 1U);
+    hw->lock_depth--;
+    hw->lock_releases++;
+}
+
 static void cb_sys_init(void *ctx, uint32_t err, const QcomCamHfiSystemSupported *caps)
 {
     FakeIcpHw *hw = (FakeIcpHw *)ctx;
+    assert(hw->lock_depth == 0U); /* P0-5: Callbacks MUST run strictly outside icp_lock! */
     assert(err == 0U && caps != NULL);
     hw->cb_sys_init_cnt++;
 }
 static void cb_create(void *ctx, uint32_t slot, uint32_t h, uint32_t err)
 {
     FakeIcpHw *hw = (FakeIcpHw *)ctx;
+    assert(hw->lock_depth == 0U);
     (void)slot; (void)h; (void)err;
     hw->cb_create_cnt++;
 }
 static void cb_config(void *ctx, uint32_t slot, uint32_t scratch, uint32_t cdm, uint32_t err)
 {
     FakeIcpHw *hw = (FakeIcpHw *)ctx;
+    assert(hw->lock_depth == 0U);
     (void)slot; (void)err;
     hw->cb_config_cnt++;
     hw->cb_last_scratch = scratch;
@@ -177,6 +202,7 @@ static void cb_config(void *ctx, uint32_t slot, uint32_t scratch, uint32_t cdm, 
 static void cb_frame(void *ctx, uint32_t slot, uint64_t cookie, uint32_t err, uint32_t ha, uint32_t hs)
 {
     FakeIcpHw *hw = (FakeIcpHw *)ctx;
+    assert(hw->lock_depth == 0U);
     (void)slot; (void)err; (void)ha; (void)hs;
     hw->cb_frame_cnt++;
     hw->cb_last_frame_cookie = cookie;
@@ -184,12 +210,14 @@ static void cb_frame(void *ctx, uint32_t slot, uint64_t cookie, uint32_t err, ui
 static void cb_destroy(void *ctx, uint32_t slot, uint32_t err)
 {
     FakeIcpHw *hw = (FakeIcpHw *)ctx;
+    assert(hw->lock_depth == 0U);
     (void)slot; (void)err;
     hw->cb_destroy_cnt++;
 }
 static void cb_error(void *ctx, uint32_t sid, uint32_t eid, uint32_t d1, uint32_t d2)
 {
     FakeIcpHw *hw = (FakeIcpHw *)ctx;
+    assert(hw->lock_depth == 0U);
     (void)sid; (void)eid; (void)d1; (void)d2;
     hw->cb_error_cnt++;
 }
@@ -263,13 +291,15 @@ static void test_icp_pil_hfi_and_sessions(void)
     ops.udelay = icp_mock_udelay;
 
     QcomCamIcpPilOps pil = {
-        .ctx              = hw,
+        .ctx               = hw,
         .load_and_auth_pil = mock_pil_load,
-        .shutdown_pil     = mock_pil_shutdown,
-        .set_remote_state = NULL,
-        .set_gdsc_hw_mode = mock_set_gdsc_hw,
-        .dma_wmb          = mock_wmb,
-        .dma_rmb          = mock_rmb,
+        .shutdown_pil      = mock_pil_shutdown,
+        .set_remote_state  = NULL,
+        .set_gdsc_hw_mode  = mock_set_gdsc_hw,
+        .dma_wmb           = mock_wmb,
+        .dma_rmb           = mock_rmb,
+        .lock_irqsave      = mock_icp_lock_irqsave,
+        .unlock_irqrestore = mock_icp_unlock_irqrestore,
     };
 
     QcomCamIcpEventCallbacks cbs = {
@@ -359,6 +389,7 @@ static void test_icp_pil_hfi_and_sessions(void)
     assert(ctx.last_pong_cookie == 0xCAFEBABE12345678ULL);
     assert(hw->ob_irq_clear_latched == 1U);
     assert(hw->cb_sys_init_cnt == 1U);
+    assert(hw->lock_depth == 0U && hw->lock_acquires > 0U && hw->lock_acquires == hw->lock_releases);
 
     /* Test CPAS_PWR_CTRL (+0x40 IPE0 / +0x48 BPS0) GDSC HW handover + HFI_PROPERTY_SYS_IPEBPS_PC (5) */
     hw->cpas[SM8550_CPAS_TOP_IPE0_PWR_CTRL / 4U] = 1U;
@@ -781,24 +812,38 @@ static void test_ipe680_multi_output_and_iq(void)
 
     mo.scratch_iova   = 0xC3000000U;
     mo.scratch_bytes  = 0x40000U;
+    mo.ltm_stats_iova  = 0xC3100000U; /* Intentionally supplied to verify YUV TOPO_DEFAULT omits Bayer-only slot 60! */
+    mo.ltm_stats_bytes = 780U;
     mo.eis_margin_x   = 272U;
     mo.eis_margin_y   = 152U;
     mo.max_batch_size = 1U;
     mo.topology       = QCOM_CAM_IPE_TOPO_DEFAULT;
+    mo.tnr_enable     = 0U;
 
     QcomCamIpeConfigIo *cfg_io = (QcomCamIpeConfigIo *)calloc(1U, sizeof(*cfg_io));
     QcomCamIpeIqSettingsBlob *iq_blob = (QcomCamIpeIqSettingsBlob *)calloc(1U, sizeof(*iq_blob));
     QcomCamIpeFrameProcess *fp = (QcomCamIpeFrameProcess *)calloc(1U, sizeof(*fp));
     assert(cfg_io && iq_blob && fp);
 
+    /* P0-7: Non-TNR config omits slots 4 & 10 AND YUV TOPO_DEFAULT ALWAYS omits Bayer-only slot 60 (BLTM_STATS)! */
     assert(qcom_cam_ipe_build_config_io(&mo, cfg_io) == 0);
     assert(cfg_io->cmdData.images[QCOM_CAM_IPE_IN_FULL].info.format == QCOM_CAM_ICP_FMT_UBWC_TP_10);
     assert(cfg_io->cmdData.images[QCOM_CAM_IPE_IN_FULL].info.ubwcVersion == QCOM_CAM_ICP_UBWC_V4);
+    assert(cfg_io->cmdData.images[QCOM_CAM_IPE_IN_FULL_REF].info.format  == 0U);
+    assert(cfg_io->cmdData.images[QCOM_CAM_IPE_OUT_FULL_REF].info.format == 0U);
+    assert(cfg_io->cmdData.images[QCOM_CAM_IPE_OUT_LTM_STATS].info.format == 0U);
     assert(cfg_io->cmdData.images[QCOM_CAM_IPE_OUT_DISPLAY].info.format == QCOM_CAM_ICP_FMT_LINEAR_NV12);
     assert(cfg_io->cmdData.images[QCOM_CAM_IPE_OUT_VIDEO].info.format   == QCOM_CAM_ICP_FMT_LINEAR_NV12);
     assert(cfg_io->cmdData.images[QCOM_CAM_IPE_OUT_APP].info.format     == QCOM_CAM_ICP_FMT_LINEAR_NV12);
     assert(cfg_io->cmdData.images[QCOM_CAM_IPE_OUT_DISPLAY].metadataBufferLayout[0].bufferStride == 0U);
     assert(cfg_io->cmdData.stabilizationMargins.widthPixels == 272U);
+
+    /* Enabling tnr_enable=1 populates slots 4 & 10 while STILL keeping slot 60 zero on YUV TOPO_DEFAULT! */
+    mo.tnr_enable = 1U;
+    assert(qcom_cam_ipe_build_config_io(&mo, cfg_io) == 0);
+    assert(cfg_io->cmdData.images[QCOM_CAM_IPE_IN_FULL_REF].info.format  == QCOM_CAM_ICP_FMT_UBWC_TP_10);
+    assert(cfg_io->cmdData.images[QCOM_CAM_IPE_OUT_FULL_REF].info.format == QCOM_CAM_ICP_FMT_UBWC_TP_10);
+    assert(cfg_io->cmdData.images[QCOM_CAM_IPE_OUT_LTM_STATS].info.format == 0U);
 
     /* Verify IQ blob encodes 420f full range on Display and 420v video range on Video */
     p.sensor_id = QCOM_CAM_REAR_MAIN;
@@ -839,6 +884,9 @@ static void test_ipe680_multi_output_and_iq(void)
     assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_DISPLAY].bufferPtr[0] == 0xF8C00000U);
     assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_VIDEO].bufferPtr[0]   == 0xF9000000U);
     assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_APP].bufferPtr[0]     == 0xFA000000U);
+    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_LTM_STATS].bufferPtr[0] == 0U);
+    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_IN_FULL_REF].bufferPtr[0]   == 0xC4000000U);
+    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_FULL_REF].bufferPtr[0]  == 0xC5000000U);
     assert(fp->cmdData.frameSets[0].cdmProgramArrayIca1Addr == 0xC0890000U);
     assert(fp->cmdData.frameSets[0].icaGeoParameters.ica1[0].forceWarpOn == 1U);
 
@@ -1023,18 +1071,83 @@ static void test_ipe_bps_striping_continuity(void)
     assert(imf->frame.passes[0].stripesArrayOffset == sizeof(QcomCamIpeStripingOutMultiFrame));
     assert(imf->totalSize == total_b);
 
+    /* P0-2 / P0-3: Verify authentic DWARF lineRange[42][2], pixelRange[42][2], striping ports 20/21/30,
+     * and MNDS [1..6] Luma+Chroma ([0] unused!) on dual-scaler where Video (3840x2160) > Display (1920x1080)! */
+    memset(&scfg, 0, sizeof(scfg));
+    scfg.in_width     = 4384U;
+    scfg.in_height    = 2464U;
+    scfg.out_width    = 3840U;
+    scfg.out_height   = 2160U;
+    scfg.disp_width   = 1920U;
+    scfg.disp_height  = 1080U;
+    scfg.video_width  = 3840U;
+    scfg.video_height = 2160U;
+    scfg.app_width    = 640U;
+    scfg.app_height   = 480U;
+    scfg.num_passes   = 1U;
+    assert(qcom_cam_ipe_build_striping_blob(&scfg, blob, 131072U, &total_b, &full_ns) == 0);
+    assert(full_ns == 16U);
+    const QcomCamIpeStripingOutPass *p0 = &imf->frame.passes[0];
+    assert(p0->lineRange[0][0] == 0U && p0->lineRange[0][1] == 2159U);
+    assert(p0->lineRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][0]  == 0U &&
+           p0->lineRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][1]  == 1079U);
+    assert(p0->lineRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][0] == 0U &&
+           p0->lineRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][1] == 2159U);
+    assert(p0->lineRange[QCOM_CAM_IPE_STRIPE_PORT_APP_OUT][0]   == 0U &&
+           p0->lineRange[QCOM_CAM_IPE_STRIPE_PORT_APP_OUT][1]   == 479U);
+    assert(p0->mndsPass[0].en == 0U && p0->mndsPass[0].output_l == 0U);
+    assert(p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y].en == 1U && p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y].output_l == 1080U);
+    assert(p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C].en == 1U && p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C].output_l == 540U);
+    assert(p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].en == 0U && p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].output_l == 2160U);
+    assert(p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].en == 0U && p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].output_l == 1080U);
+    assert(p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_Y].en == 1U && p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_Y].output_l == 480U);
+    assert(p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_C].en == 1U && p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_C].output_l == 240U);
+
+    const QcomCamIpeStripingOutStripe *ist = (const QcomCamIpeStripingOutStripe *)(blob + p0->stripesArrayOffset);
+    for (uint32_t s = 0U; s < full_ns; s++) {
+        /* Fetch ports 0..19 carry halo-expanded input spans; write ports 20/21/30 tile scaled outputs seamlessly! */
+        assert(ist[s].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_MAIN_FETCH][0] <= ist[s].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][0]);
+        assert(ist[s].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_MAIN_FETCH][1] >= ist[s].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][1]);
+        assert(ist[s].mndsStripe[0].en == 0U && ist[s].mndsStripe[0].output_l == 0U);
+        assert(ist[s].mndsStripe[QCOM_CAM_IPE_MNDS_IDX_DISP_Y].en == 1U);
+        assert(ist[s].mndsStripe[QCOM_CAM_IPE_MNDS_IDX_DISP_C].en == 1U);
+        assert(ist[s].mndsStripe[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].en == 0U);
+        assert(ist[s].mndsStripe[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].en == 0U);
+        if (s > 0U) {
+            assert(ist[s].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][0] ==
+                   (uint16_t)(ist[s - 1U].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][1] + 1U));
+            assert((ist[s].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][0] & 1U) == 0U);
+            assert(ist[s].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][0] ==
+                   (uint16_t)(ist[s - 1U].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][1] + 1U));
+            assert(ist[s].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_APP_OUT][0] ==
+                   (uint16_t)(ist[s - 1U].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_APP_OUT][1] + 1U));
+        }
+    }
+    assert(ist[0].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][0] == 0U);
+    assert(ist[full_ns - 1U].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][1] == 1919U);
+    assert(ist[0].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][0] == 0U);
+    assert(ist[full_ns - 1U].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][1] == 3839U);
+    assert(ist[0].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_APP_OUT][0] == 0U);
+    assert(ist[full_ns - 1U].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_APP_OUT][1] == 639U);
+
     /* Verify portrait 90 deg rotation reduces 4K (3840x2160 -> out 2160x3840) IPE stripes from 16 -> 9! */
     scfg.in_width        = 3840U;
     scfg.in_height       = 2160U;
     scfg.out_width       = 2160U;
     scfg.out_height      = 3840U;
+    scfg.disp_width      = 0U;
+    scfg.disp_height     = 0U;
+    scfg.video_width     = 0U;
+    scfg.video_height    = 0U;
+    scfg.app_width       = 0U;
+    scfg.app_height      = 0U;
     scfg.num_passes      = 1U;
     scfg.ica_rotation_en = 1U;
     assert(qcom_cam_ipe_build_striping_blob(&scfg, blob, 131072U, &total_b, &full_ns) == 0);
     assert(full_ns == 9U);
     assert(total_b == (uint32_t)(sizeof(QcomCamIpeStripingOutMultiFrame) + 9U * sizeof(QcomCamIpeStripingOutStripe)));
 
-    /* BPS 50MP striping blob */
+    /* BPS 50MP striping blob (verify authentic DWARF lineRange[7][2] & pixelRange[7][2]) */
     scfg.in_width        = 8192U;
     scfg.in_height       = 6144U;
     scfg.ica_rotation_en = 0U;
@@ -1043,6 +1156,12 @@ static void test_ipe_bps_striping_continuity(void)
     const QcomCamBpsStripingOutMultiFrame *bmf = (const QcomCamBpsStripingOutMultiFrame *)blob;
     assert(bmf->frame.passes[0].numStripes == 22U);
     assert(bmf->frame.passes[0].stripesArrayOffset == sizeof(QcomCamBpsStripingOutMultiFrame));
+    assert(bmf->frame.passes[0].lineRange[0][0] == 0U && bmf->frame.passes[0].lineRange[0][1] == 6143U);
+    assert(bmf->frame.passes[0].lineRange[6][0] == 0U && bmf->frame.passes[0].lineRange[6][1] == 6143U);
+    const QcomCamBpsStripingOutStripe *bst = (const QcomCamBpsStripingOutStripe *)(blob + bmf->frame.passes[0].stripesArrayOffset);
+    assert(bst[0].pixelRange[0][0] == 0U && bst[21].pixelRange[1][1] == 8191U);
+    assert(bst[1].pixelRange[0][0] < bst[1].pixelRange[1][0]); /* Port 0 has 32px left halo; Port 1 is disjoint! */
+    assert(bst[1].pixelRange[1][0] == (uint16_t)(bst[0].pixelRange[1][1] + 1U));
 
     free(blob);
     printf("[PASS] test_ipe_bps_striping_continuity\n");

@@ -1152,17 +1152,19 @@ int qcom_cam_ipe_build_config_io(const QcomCamIpeMultiOutCfg *cfg, QcomCamIpeCon
 
     /* Slot 0: Primary UBWC 4.0 TP10 input */
     fill_image_desc_ubwc_in(&io->images[QCOM_CAM_IPE_IN_FULL], &cfg->input_full);
-    /* Slots 4 & 10: TF22 TNR Ref input/output (same UBWC 4.0 TP10 geometry) */
-    fill_image_desc_ubwc_in(&io->images[QCOM_CAM_IPE_IN_FULL_REF], &cfg->input_full);
-    fill_image_desc_ubwc_in(&io->images[QCOM_CAM_IPE_OUT_FULL_REF], &cfg->input_full);
+    /* Slots 4 & 10: TF22 TNR Ref input/output ONLY when TNR is enabled (never NULL IOVAs on non-TNR stills!) */
+    if (cfg->tnr_enable != 0U) {
+        fill_image_desc_ubwc_in(&io->images[QCOM_CAM_IPE_IN_FULL_REF], &cfg->input_full);
+        fill_image_desc_ubwc_in(&io->images[QCOM_CAM_IPE_OUT_FULL_REF], &cfg->input_full);
+    }
 
     /* Simultaneous zero-copy outputs: Display (slot 8) + Video (slot 9) + App (slot 51) */
     fill_image_desc_out(&io->images[QCOM_CAM_IPE_OUT_DISPLAY], &cfg->disp_out);
     fill_image_desc_out(&io->images[QCOM_CAM_IPE_OUT_VIDEO],   &cfg->video_out);
     fill_image_desc_out(&io->images[QCOM_CAM_IPE_OUT_APP],     &cfg->app_out);
 
-    /* Optional LTM DC stats output (slot 60) */
-    if (cfg->ltm_stats_bytes > 0U) {
+    /* Slot 60 (IPE_OUTPUT_IMAGE_BLTM_STATS) is Bayer-only: NEVER enable on YUV TOPOLOGY_TYPE_DEFAULT! */
+    if (cfg->ltm_stats_bytes > 0U && cfg->topology != QCOM_CAM_IPE_TOPO_DEFAULT) {
         io->images[QCOM_CAM_IPE_OUT_LTM_STATS].info.format                 = QCOM_CAM_ICP_FMT_LTM_DC_STATS;
         io->images[QCOM_CAM_IPE_OUT_LTM_STATS].bufferLayout[0].bufferStride = cfg->ltm_stats_bytes;
         io->images[QCOM_CAM_IPE_OUT_LTM_STATS].bufferLayout[0].bufferHeight = 1U;
@@ -1292,12 +1294,14 @@ int qcom_cam_ipe_build_frame_process(const QcomCamIpeMultiOutCfg *mo,
         fs->buffers[QCOM_CAM_IPE_OUT_APP].bufferPtr[1] = mo->app_out.uv_iova;
     }
 
-    /* Scratch & LTM stats */
-    fs->buffers[QCOM_CAM_IPE_IO_SCRATCH].bufferPtr[0]   = mo->scratch_iova;
-    fs->buffers[QCOM_CAM_IPE_OUT_LTM_STATS].bufferPtr[0] = mo->ltm_stats_iova;
+    /* Scratch (slot 16); slot 60 (BLTM_STATS) is Bayer-only and omitted on YUV TOPOLOGY_TYPE_DEFAULT! */
+    fs->buffers[QCOM_CAM_IPE_IO_SCRATCH].bufferPtr[0] = mo->scratch_iova;
+    if (mo->topology != QCOM_CAM_IPE_TOPO_DEFAULT && mo->ltm_stats_iova != 0U) {
+        fs->buffers[QCOM_CAM_IPE_OUT_LTM_STATS].bufferPtr[0] = mo->ltm_stats_iova;
+    }
 
-    /* TNR reference ping-pong ring */
-    if (tnr_ring) {
+    /* TNR reference ping-pong ring (only bound when TNR is enabled) */
+    if (mo->tnr_enable != 0U && tnr_ring) {
         qcom_cam_ipe_tnr_ring_bind(tnr_ring, fs, NULL);
     }
 
@@ -1743,6 +1747,24 @@ static void fill_mnds_1d(QcomCamStripingMnds1d *m, uint32_t in_len, uint32_t out
     m->overlap                    = overlap;
 }
 
+static void calc_scaled_stripe_span(const QcomCamStripeSpan *sp, uint32_t pw, uint32_t out_w,
+                                    uint32_t *out_s0, uint32_t *out_s1)
+{
+    uint32_t s0 = sp->is_first ? 0U : (((uint32_t)sp->out_first * out_w) / pw);
+    uint32_t s1 = sp->is_last  ? out_w : ((((uint32_t)sp->out_last + 1U) * out_w) / pw);
+    /* Keep interior stripe boundaries 2-pixel aligned for NV12 4:2:0 chroma continuity. */
+    if (!sp->is_first) s0 &= ~1U;
+    if (!sp->is_last)  s1 &= ~1U;
+    if (s1 <= s0) {
+        s0 = ((uint32_t)sp->out_first * out_w) / pw;
+        s1 = (((uint32_t)sp->out_last + 1U) * out_w) / pw;
+        if (s1 <= s0 && s0 < out_w) s1 = s0 + 1U;
+    }
+    if (s1 > out_w) s1 = out_w;
+    *out_s0 = s0;
+    *out_s1 = s1;
+}
+
 int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
                                      uint8_t *out_buf, uint32_t cap_bytes,
                                      uint32_t *out_total_bytes, uint32_t *out_full_stripes)
@@ -1803,18 +1825,35 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
         pp->LTMDCEnable        = (p == 0U) ? 1 : 0;
         pp->LTMIPEnable        = (p == 0U) ? 1 : 0;
 
-        for (uint32_t port = 0U; port < 42U; port++) {
-            pp->lineRange[0][port] = 0U;
-            pp->lineRange[1][port] = (uint16_t)(ph - 1U);
+        const uint32_t disp_w = (p == 0U && cfg->disp_width)   ? cfg->disp_width   : pw;
+        const uint32_t disp_h = (p == 0U && cfg->disp_height)  ? cfg->disp_height  : ph;
+        const uint32_t vid_w  = (p == 0U && cfg->video_width)  ? cfg->video_width  : pw;
+        const uint32_t vid_h  = (p == 0U && cfg->video_height) ? cfg->video_height : ph;
+        const uint32_t app_w  = (p == 0U && cfg->app_width)    ? cfg->app_width    : disp_w;
+        const uint32_t app_h  = (p == 0U && cfg->app_height)   ? cfg->app_height   : disp_h;
+
+        /* Authentic DWARF DIE 0x29afe layout: lineRange[42][2] ([port][0]=firstLine, [port][1]=lastLine). */
+        for (uint32_t port = 0U; port < QCOM_CAM_IPE_STRIPE_PORT_COUNT; port++) {
+            pp->lineRange[port][0] = 0U;
+            pp->lineRange[port][1] = (uint16_t)(ph - 1U);
         }
-        /* Vertical MNDS pass config for Display [0], Video [2], App [4] on Full pass */
         if (p == 0U) {
-            const uint32_t disp_h = cfg->disp_height  ? cfg->disp_height  : ph;
-            const uint32_t vid_h  = cfg->video_height ? cfg->video_height : ph;
-            const uint32_t app_h  = cfg->app_height   ? cfg->app_height   : ph;
-            fill_mnds_1d(&pp->mndsPass[0], ph, disp_h, 0U, 0U, disp_h, 0U);
-            fill_mnds_1d(&pp->mndsPass[2], ph, vid_h,  0U, 0U, vid_h,  0U);
-            fill_mnds_1d(&pp->mndsPass[4], ph, app_h,  0U, 0U, app_h,  0U);
+            pp->lineRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][1]  = (uint16_t)(disp_h - 1U);
+            pp->lineRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][1] = (uint16_t)(vid_h  - 1U);
+            pp->lineRange[QCOM_CAM_IPE_STRIPE_PORT_APP_OUT][1]   = (uint16_t)(app_h  - 1U);
+
+            /* Authentic CAMERA_ICP.elf mndsInstMapping_52 @ 0xebb30 = {1..6} (Disp Y/C, Video Y/C, App Y/C);
+             * index [0] is unused by IPE 680 firmware! */
+            const uint32_t ph_c     = (ph     > 1U) ? (ph     >> 1) : 1U;
+            const uint32_t disp_h_c = (disp_h > 1U) ? (disp_h >> 1) : 1U;
+            const uint32_t vid_h_c  = (vid_h  > 1U) ? (vid_h  >> 1) : 1U;
+            const uint32_t app_h_c  = (app_h  > 1U) ? (app_h  >> 1) : 1U;
+            fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y],  ph,   disp_h,   0U, 0U, disp_h,   0U);
+            fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C],  ph_c, disp_h_c, 0U, 0U, disp_h_c, 0U);
+            fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y], ph,   vid_h,    0U, 0U, vid_h,    0U);
+            fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C], ph_c, vid_h_c,  0U, 0U, vid_h_c,  0U);
+            fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_Y],   ph,   app_h,    0U, 0U, app_h,    0U);
+            fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_C],   ph_c, app_h_c,  0U, 0U, app_h_c,  0U);
         }
 
         QcomCamIpeStripingOutStripe *s_arr = (QcomCamIpeStripingOutStripe *)(out_buf + stripe_cursor);
@@ -1822,11 +1861,35 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
             QcomCamIpeStripingOutStripe *st = &s_arr[s];
             const QcomCamStripeSpan *sp = &spans[s];
 
-            for (uint32_t port = 0U; port < 42U; port++) {
-                /* Input ports receive halo-expanded span; output ports receive exact disjoint span. */
-                const int is_out = (port >= 8U && port <= 13U) || (port == 24U);
-                st->pixelRange[0][port] = is_out ? sp->out_first : sp->in_first;
-                st->pixelRange[1][port] = is_out ? sp->out_last  : sp->in_last;
+            uint32_t disp_s0 = sp->out_first, disp_s1 = (uint32_t)sp->out_last + 1U;
+            uint32_t vid_s0  = sp->out_first, vid_s1  = (uint32_t)sp->out_last + 1U;
+            uint32_t app_s0  = sp->out_first, app_s1  = (uint32_t)sp->out_last + 1U;
+            if (p == 0U) {
+                calc_scaled_stripe_span(sp, pw, disp_w, &disp_s0, &disp_s1);
+                calc_scaled_stripe_span(sp, pw, vid_w,  &vid_s0,  &vid_s1);
+                calc_scaled_stripe_span(sp, pw, app_w,  &app_s0,  &app_s1);
+            }
+
+            /* Authentic DWARF DIE 0x801a8 layout: pixelRange[42][2] ([port][0]=firstPixel, [port][1]=lastPixel).
+             * Fetch ports [0..19] receive halo-expanded spans; write ports [20..41] receive disjoint spans
+             * with scaled output coordinates on DISP_OUT (20), VIDEO_OUT (21), and APP_OUT (30). */
+            for (uint32_t port = 0U; port < QCOM_CAM_IPE_STRIPE_PORT_COUNT; port++) {
+                if (port < QCOM_CAM_IPE_STRIPE_PORT_FIRST_WRITE) {
+                    st->pixelRange[port][0] = sp->in_first;
+                    st->pixelRange[port][1] = sp->in_last;
+                } else if (p == 0U && port == QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT) {
+                    st->pixelRange[port][0] = (uint16_t)disp_s0;
+                    st->pixelRange[port][1] = (uint16_t)((disp_s1 > 0U) ? (disp_s1 - 1U) : 0U);
+                } else if (p == 0U && port == QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT) {
+                    st->pixelRange[port][0] = (uint16_t)vid_s0;
+                    st->pixelRange[port][1] = (uint16_t)((vid_s1 > 0U) ? (vid_s1 - 1U) : 0U);
+                } else if (p == 0U && port == QCOM_CAM_IPE_STRIPE_PORT_APP_OUT) {
+                    st->pixelRange[port][0] = (uint16_t)app_s0;
+                    st->pixelRange[port][1] = (uint16_t)((app_s1 > 0U) ? (app_s1 - 1U) : 0U);
+                } else {
+                    st->pixelRange[port][0] = sp->out_first;
+                    st->pixelRange[port][1] = sp->out_last;
+                }
             }
             st->stripe[0][0]        = sp->is_first;
             st->stripe[0][1]        = sp->is_last;
@@ -1840,24 +1903,30 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
             st->cropStripe[0].firstOut = (int16_t)sp->left_overlap;
             st->cropStripe[0].lastOut  = (int16_t)(sp->left_overlap + (sp->out_last - sp->out_first));
 
-            /* Horizontal MNDS stripe phase continuity for Display, Video & App ports */
+            /* Horizontal MNDS stripe phase continuity for Disp [1,2], Video [3,4], App [5,6] (Luma + Chroma). */
             if (p == 0U) {
-                const uint32_t disp_w = cfg->disp_width  ? cfg->disp_width  : pw;
-                const uint32_t vid_w  = cfg->video_width ? cfg->video_width : pw;
-                const uint32_t app_w  = cfg->app_width   ? cfg->app_width   : pw;
-                const uint32_t disp_s0 = (sp->out_first * disp_w) / pw;
-                const uint32_t disp_s1 = (((uint32_t)sp->out_last + 1U) * disp_w) / pw;
-                const uint32_t vid_s0  = (sp->out_first * vid_w) / pw;
-                const uint32_t vid_s1  = (((uint32_t)sp->out_last + 1U) * vid_w) / pw;
-                const uint32_t app_s0  = (sp->out_first * app_w) / pw;
-                const uint32_t app_s1  = (((uint32_t)sp->out_last + 1U) * app_w) / pw;
+                const uint32_t disp_len   = (disp_s1 > disp_s0) ? (disp_s1 - disp_s0) : 1U;
+                const uint32_t vid_len    = (vid_s1  > vid_s0)  ? (vid_s1  - vid_s0)  : 1U;
+                const uint32_t app_len    = (app_s1  > app_s0)  ? (app_s1  - app_s0)  : 1U;
+                const uint32_t pw_c       = (pw     > 1U) ? (pw     >> 1) : 1U;
+                const uint32_t disp_w_c   = (disp_w > 1U) ? (disp_w >> 1) : 1U;
+                const uint32_t vid_w_c    = (vid_w  > 1U) ? (vid_w  >> 1) : 1U;
+                const uint32_t app_w_c    = (app_w  > 1U) ? (app_w  >> 1) : 1U;
+                const uint32_t in_first_c = (uint32_t)sp->in_first >> 1;
+                const uint16_t ov_c       = (uint16_t)(sp->left_overlap >> 1);
 
-                fill_mnds_1d(&st->mndsStripe[0], pw, disp_w, sp->in_first, disp_s0,
-                             (disp_s1 > disp_s0) ? (disp_s1 - disp_s0) : 1U, sp->left_overlap);
-                fill_mnds_1d(&st->mndsStripe[2], pw, vid_w, sp->in_first, vid_s0,
-                             (vid_s1 > vid_s0) ? (vid_s1 - vid_s0) : 1U, sp->left_overlap);
-                fill_mnds_1d(&st->mndsStripe[4], pw, app_w, sp->in_first, app_s0,
-                             (app_s1 > app_s0) ? (app_s1 - app_s0) : 1U, sp->left_overlap);
+                fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_DISP_Y],  pw,   disp_w,
+                             sp->in_first, disp_s0, disp_len, sp->left_overlap);
+                fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_DISP_C],  pw_c, disp_w_c,
+                             in_first_c, disp_s0 >> 1, (disp_len > 1U) ? (disp_len >> 1) : 1U, ov_c);
+                fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y], pw,   vid_w,
+                             sp->in_first, vid_s0,  vid_len,  sp->left_overlap);
+                fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C], pw_c, vid_w_c,
+                             in_first_c, vid_s0  >> 1, (vid_len  > 1U) ? (vid_len  >> 1) : 1U, ov_c);
+                fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_APP_Y],   pw,   app_w,
+                             sp->in_first, app_s0,  app_len,  sp->left_overlap);
+                fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_APP_C],   pw_c, app_w_c,
+                             in_first_c, app_s0  >> 1, (app_len  > 1U) ? (app_len  >> 1) : 1U, ov_c);
             }
         }
         stripe_cursor += ns * (uint32_t)sizeof(QcomCamIpeStripingOutStripe);
@@ -1892,9 +1961,10 @@ int qcom_cam_bps_build_striping_blob(const QcomCamStripingCfg *cfg,
     QcomCamBpsStripingOutPass *pp = &mf->frame.passes[0];
     pp->numStripes         = (uint16_t)ns;
     pp->stripesArrayOffset = hdr_bytes;
-    for (uint32_t port = 0U; port < 7U; port++) {
-        pp->lineRange[0][port] = 0U;
-        pp->lineRange[1][port] = (uint16_t)(cfg->in_height - 1U);
+    /* Authentic DWARF DIE 0x2707e layout: lineRange[7][2] ([port][0]=firstLine, [port][1]=lastLine). */
+    for (uint32_t port = 0U; port < QCOM_CAM_BPS_STRIPE_PORT_COUNT; port++) {
+        pp->lineRange[port][0] = 0U;
+        pp->lineRange[port][1] = (uint16_t)(cfg->in_height - 1U);
     }
 
     QcomCamStripeSpan spans[QCOM_CAM_BPS680_MAX_STRIPES];
@@ -1906,12 +1976,13 @@ int qcom_cam_bps_build_striping_blob(const QcomCamStripingCfg *cfg,
         QcomCamBpsStripingOutStripe *st = &s_arr[s];
         const QcomCamStripeSpan *sp = &spans[s];
 
-        /* Port 0 = RAW input (with 32px Demosaic/ABF halo); Ports 1..6 = disjoint outputs */
+        /* Authentic DWARF DIE 0x384d1 layout: pixelRange[7][2].
+         * Port 0 = MAIN_FETCH (with 32px Demosaic/ABF halo); Ports 1..6 = disjoint outputs. */
         st->pixelRange[0][0] = sp->in_first;
-        st->pixelRange[1][0] = sp->in_last;
-        for (uint32_t port = 1U; port < 7U; port++) {
-            st->pixelRange[0][port] = sp->out_first;
-            st->pixelRange[1][port] = sp->out_last;
+        st->pixelRange[0][1] = sp->in_last;
+        for (uint32_t port = 1U; port < QCOM_CAM_BPS_STRIPE_PORT_COUNT; port++) {
+            st->pixelRange[port][0] = sp->out_first;
+            st->pixelRange[port][1] = sp->out_last;
         }
         st->stripe[0] = sp->is_first;
         st->stripe[1] = sp->is_last;

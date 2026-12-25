@@ -472,8 +472,8 @@ typedef struct QcomCamPowerState {
     uint32_t active_sensor_mask;   /* Bitmask of currently powered sensors */
     uint32_t ref_titan_top_gdsc;   /* Shared across all 4 streams (never collapsed) */
     uint32_t ref_ife_gdsc[3];      /* [0]=IFE0, [1]=IFE1, [2]=IFE2 */
-    uint32_t ref_ife_lite_clks;    /* Shared by Ultra (LITE0) + Front (LITE1) */
-    uint32_t ref_csid_clks;        /* Shared by Wide (CSID0) + Tele (CSID1) */
+    uint32_t ref_ife_lite_clks;    /* Shared by active IFE_LITE routes (LITE0/LITE1) */
+    uint32_t ref_csid_clks;        /* Shared by ALL active Full CSID0/1/2 routes */
     uint32_t ref_csiphy_ldoe;      /* L1E / L3E shared across all 4 CSIPHYs */
     uint32_t ref_rear_vio_l2c;     /* L2C (1.8V) shared by Wide + Ultra + Tele */
     uint32_t ref_rear_bob2;        /* BOB2 (3.104V) shared by Wide + Ultra + Tele */
@@ -487,7 +487,8 @@ typedef struct QcomCamPowerState {
     uint32_t never_off_blocked;    /* Guard counter incremented on any attempt to disable L14B/BOB1 */
     uint32_t tcs_idx;
     uint8_t  imx800_sram_valid;    /* 1 while IMX800 RST_WIDE stayed HIGH (LRC/QSC retained in SRAM) */
-    uint8_t  pad[3];
+    uint8_t  static_ife_mask;      /* Bitmask of sensors that acquired static IFE/CSID refs via sensor_power_get */
+    uint8_t  pad[2];
 } QcomCamPowerState;
 
 int      qcom_cam_cmd_db_find(const uint8_t *db, uint32_t sz, const char *name, QcomCamRpmhRes *out);
@@ -548,8 +549,19 @@ void     qcom_cam_tlmm_cfg(const QcomCamOps *ops, uint32_t gpio, uint32_t func, 
 int      qcom_cam_hw_power_up(const QcomCamOps *ops, const uint8_t *cmd_db, uint32_t db_sz,
                               uint32_t tcs_idx, QcomCamBringupState *st);
 void     qcom_cam_hw_power_state_init(QcomCamPowerState *ps, const QcomCamBringupState *st, uint32_t tcs_idx);
+int      qcom_cam_hw_sensor_power_get_ex(const QcomCamOps *ops, QcomCamPowerState *ps,
+                                         uint32_t sensor_id, int manage_ife_clks);
+void     qcom_cam_hw_sensor_power_put_ex(const QcomCamOps *ops, QcomCamPowerState *ps,
+                                         uint32_t sensor_id, int manage_ife_clks);
 int      qcom_cam_hw_sensor_power_get(const QcomCamOps *ops, QcomCamPowerState *ps, uint32_t sensor_id);
 void     qcom_cam_hw_sensor_power_put(const QcomCamOps *ops, QcomCamPowerState *ps, uint32_t sensor_id);
+int      qcom_cam_hw_ife_route_power_get(const QcomCamOps *ops, QcomCamPowerState *ps,
+                                         int is_lite, uint32_t primary_ife_idx,
+                                         int is_dual_ife, uint32_t secondary_ife_idx,
+                                         QcomCamClkCorner corner);
+void     qcom_cam_hw_ife_route_power_put(const QcomCamOps *ops, QcomCamPowerState *ps,
+                                         int is_lite, uint32_t primary_ife_idx,
+                                         int is_dual_ife, uint32_t secondary_ife_idx);
 void     qcom_cam_hw_power_down_safe(const QcomCamOps *ops);
 void     qcom_cam_hw_wake_sensors(const QcomCamOps *ops);
 void     qcom_cam_hw_idle_collapse(const QcomCamOps *ops, QcomCamPowerState *ps);
