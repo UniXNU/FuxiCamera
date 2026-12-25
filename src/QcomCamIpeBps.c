@@ -1178,7 +1178,7 @@ int qcom_cam_ipe_build_config_io(const QcomCamIpeMultiOutCfg *cfg, QcomCamIpeCon
     io->stabilizationMargins.widthPixels = cfg->eis_margin_x;
     io->stabilizationMargins.heightLines = cfg->eis_margin_y;
     io->secureMode                       = 0U;
-    io->icaMaxUpscalingQ16               = 0x00010000U; /* 1.0x Q16.16 */
+    io->icaMaxUpscalingQ16               = 0x00020000U; /* 2.0x Q16.16 (OV32C 3264x2448->4032x4032 1.65x, OV13B10 4000x3000->4032x3024) */
     io->maxBatchSize                     = (cfg->max_batch_size >= 1U && cfg->max_batch_size <= 16U)
                                                ? cfg->max_batch_size : 1U;
     io->topologyType                     = (uint32_t)cfg->topology;
@@ -1809,9 +1809,9 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
         }
         /* Vertical MNDS pass config for Display [0], Video [2], App [4] on Full pass */
         if (p == 0U) {
-            const uint32_t disp_h = cfg->disp_height ? cfg->disp_height : ph;
-            const uint32_t vid_h  = ph;
-            const uint32_t app_h  = cfg->app_height ? cfg->app_height : ph;
+            const uint32_t disp_h = cfg->disp_height  ? cfg->disp_height  : ph;
+            const uint32_t vid_h  = cfg->video_height ? cfg->video_height : ph;
+            const uint32_t app_h  = cfg->app_height   ? cfg->app_height   : ph;
             fill_mnds_1d(&pp->mndsPass[0], ph, disp_h, 0U, 0U, disp_h, 0U);
             fill_mnds_1d(&pp->mndsPass[2], ph, vid_h,  0U, 0U, vid_h,  0U);
             fill_mnds_1d(&pp->mndsPass[4], ph, app_h,  0U, 0U, app_h,  0U);
@@ -1842,18 +1842,20 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
 
             /* Horizontal MNDS stripe phase continuity for Display, Video & App ports */
             if (p == 0U) {
-                const uint32_t disp_w = cfg->disp_width ? cfg->disp_width : pw;
-                const uint32_t app_w  = cfg->app_width  ? cfg->app_width  : pw;
-                const uint32_t out_s_w = (uint32_t)(sp->out_last - sp->out_first + 1U);
+                const uint32_t disp_w = cfg->disp_width  ? cfg->disp_width  : pw;
+                const uint32_t vid_w  = cfg->video_width ? cfg->video_width : pw;
+                const uint32_t app_w  = cfg->app_width   ? cfg->app_width   : pw;
                 const uint32_t disp_s0 = (sp->out_first * disp_w) / pw;
                 const uint32_t disp_s1 = (((uint32_t)sp->out_last + 1U) * disp_w) / pw;
+                const uint32_t vid_s0  = (sp->out_first * vid_w) / pw;
+                const uint32_t vid_s1  = (((uint32_t)sp->out_last + 1U) * vid_w) / pw;
                 const uint32_t app_s0  = (sp->out_first * app_w) / pw;
                 const uint32_t app_s1  = (((uint32_t)sp->out_last + 1U) * app_w) / pw;
 
                 fill_mnds_1d(&st->mndsStripe[0], pw, disp_w, sp->in_first, disp_s0,
                              (disp_s1 > disp_s0) ? (disp_s1 - disp_s0) : 1U, sp->left_overlap);
-                fill_mnds_1d(&st->mndsStripe[2], pw, pw, sp->in_first, sp->out_first,
-                             out_s_w, sp->left_overlap);
+                fill_mnds_1d(&st->mndsStripe[2], pw, vid_w, sp->in_first, vid_s0,
+                             (vid_s1 > vid_s0) ? (vid_s1 - vid_s0) : 1U, sp->left_overlap);
                 fill_mnds_1d(&st->mndsStripe[4], pw, app_w, sp->in_first, app_s0,
                              (app_s1 > app_s0) ? (app_s1 - app_s0) : 1U, sp->left_overlap);
             }

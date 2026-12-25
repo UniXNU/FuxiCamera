@@ -377,7 +377,7 @@ static void test_smmu_4cb_driver(void)
                                        raw_segs, 5U,
                                        QCOM_CAM_SMMU_MEM_NC_OS, QCOM_CAM_SMMU_PERM_RW,
                                        &surf_iova, &surf_bytes) == QCOM_CAM_SMMU_OK);
-    assert(surf_iova == QCOM_CAM_SMMU_ICP_IO32_BASE); /* 0xF8C0_0000 fast-slot first */
+    assert(surf_iova == QCOM_CAM_SMMU_ICP_IO32_BASE); /* 0xE080_0000 fast-slot first */
     assert(surf_bytes == 81920ULL); /* 20 x 4 KiB pages */
     assert(hw.pt_cleans > cleans_before_map);
 
@@ -402,11 +402,22 @@ static void test_smmu_4cb_driver(void)
     assert(qcom_cam_smmu_free_iova(smmu, QCOM_CAM_SMMU_POOL_SHARED_ICP, sh_b, 4096ULL) == 0);
     assert(smmu->pools[QCOM_CAM_SMMU_POOL_SHARED_ICP].free_count == 1U); /* Coalesced back to 1 interval */
 
-    /* Spill into 40-bit pool (0x1_0000_0000) when requesting > remaining IO32 capacity (115 MiB) */
+    /* P0 #6: Verify rebalanced 32-bit SMMU pools (512 MiB SHARED_ICP + 503 MiB SURFACE_IO32)
+     * are page-aligned, non-overlapping, strictly < 4 GiB, and match ICP HFI CSR constants! */
+    assert(QCOM_CAM_SMMU_ICP_SHARED_BASE == 0x0000C0800000ULL);
+    assert(QCOM_CAM_SMMU_ICP_SHARED_SIZE == 0x000020000000ULL); /* 512 MiB */
+    assert(QCOM_CAM_SMMU_ICP_IO32_BASE   == 0x0000E0800000ULL);
+    assert(QCOM_CAM_SMMU_ICP_IO32_SIZE   == 0x00001F700000ULL); /* 503 MiB */
+    assert((QCOM_CAM_SMMU_ICP_SHARED_BASE + QCOM_CAM_SMMU_ICP_SHARED_SIZE) == QCOM_CAM_SMMU_ICP_IO32_BASE);
+    assert((QCOM_CAM_SMMU_ICP_IO32_BASE + QCOM_CAM_SMMU_ICP_IO32_SIZE) == 0x0000FFF00000ULL);
+    assert((QCOM_CAM_SMMU_ICP_IO32_BASE + QCOM_CAM_SMMU_ICP_IO32_SIZE) < 0x000100000000ULL);
+    assert((QCOM_CAM_SMMU_ICP_IO32_BASE & 0xFFFULL) == 0ULL && (QCOM_CAM_SMMU_ICP_IO32_SIZE & 0xFFFULL) == 0ULL);
+
+    /* Spill into 40-bit pool (0x1_0000_0000) when requesting > remaining IO32 capacity (503 MiB) */
     uint64_t spill_iova = 0ULL;
-    assert(qcom_cam_smmu_alloc_iova(smmu, QCOM_CAM_SMMU_POOL_SURFACE_AUTO, 0x07400000ULL, 4096ULL, &spill_iova) == 0);
+    assert(qcom_cam_smmu_alloc_iova(smmu, QCOM_CAM_SMMU_POOL_SURFACE_AUTO, 0x1F800000ULL, 4096ULL, &spill_iova) == 0);
     assert(spill_iova == QCOM_CAM_SMMU_ICP_IO40_BASE);
-    assert(qcom_cam_smmu_free_iova(smmu, QCOM_CAM_SMMU_POOL_SURFACE_AUTO, spill_iova, 0x07400000ULL) == 0);
+    assert(qcom_cam_smmu_free_iova(smmu, QCOM_CAM_SMMU_POOL_SURFACE_AUTO, spill_iova, 0x1F800000ULL) == 0);
 
     /* 8. Selective TLBIVAL (<= 512 pages: 20 pages) vs TLBIASID (> 512 pages: 513 pages) */
     const uint32_t cb_ife = smmu->domains[QCOM_CAM_SMMU_CB_IFE].cb_idx;

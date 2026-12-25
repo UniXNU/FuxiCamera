@@ -77,12 +77,12 @@ IOService       *IOService::waitForMatchingService(OSDictionary *, uint64_t) { r
 struct AsyncRecord {
     IOReturn            status;
     UInt32              count;
-    io_user_reference_t args[4];
+    io_user_reference_t args[8];
     mach_vm_address_t   cb;
     io_user_reference_t refcon;
 };
 static std::mutex  gAsyncMtx;
-static AsyncRecord gAsyncRecs[32]{};
+static AsyncRecord gAsyncRecs[128]{};
 static uint32_t    gAsyncRecCnt = 0U;
 
 void IOUserClient::setAsyncReference64(OSAsyncReference64 asyncRef, mach_port_t wakePort,
@@ -98,13 +98,13 @@ IOReturn IOUserClient::sendAsyncResult64(OSAsyncReference64 reference, IOReturn 
                                          io_user_reference_t args[], UInt32 numArgs)
 {
     std::lock_guard<std::mutex> lk(gAsyncMtx);
-    if (gAsyncRecCnt < 32U) {
+    if (gAsyncRecCnt < 128U) {
         AsyncRecord &r = gAsyncRecs[gAsyncRecCnt++];
         r.status = result;
         r.count  = numArgs;
         r.cb     = reference[1];
         r.refcon = reference[2];
-        for (UInt32 i = 0U; i < 4U && i < numArgs; i++) r.args[i] = args[i];
+        for (UInt32 i = 0U; i < 8U && i < numArgs; i++) r.args[i] = args[i];
     }
     return kIOReturnSuccess;
 }
@@ -210,7 +210,7 @@ struct MockIoSurface : public OSObject {
     void release() const override { const_cast<MockIoSurface *>(this)->refs--; }
 };
 
-static MockIoSurface *gMockSurfs[16]{};
+static MockIoSurface *gMockSurfs[64]{};
 
 extern "C" {
 OSObject *native_legacy_surface_lookup(OSObject *, uint32_t surface_id, task_t)
@@ -366,14 +366,14 @@ int main()
     assert(callScalarMethod(uc, 81U, &sidMeta, 1U, nullptr, 0U) == kIOReturnSuccess);
     assert(metaSurf.desc->map_calls.load() == 1U); /* Metadata surface CPU-mapped for 79-slot struct */
 
-    /* 2. SEL 6 (ISP_SendBuffers_gated): submit paired {pixel=101, PREVIEW} + {meta=102, META}! */
+    /* 2. SEL 6 (ISP_SendBuffers_gated): submit paired {pixel=101, PRIMARY} + {meta=102, META}! */
     FuxiH16SendBufferItem sendPair[2]{};
     sendPair[0].surface_id = 101U;
-    sendPair[0].pool_id    = (FUXI_H16_CH_REAR_WIDE << 8) | FUXI_H16_POOL_TYPE_PREVIEW;
+    sendPair[0].pool_id    = FUXI_H16_MAKE_POOL_ID(FUXI_H16_CH_REAR_WIDE, FUXI_H16_POOL_TYPE_PRIMARY);
     sendPair[0].callback   = 0x10001000ULL;
     sendPair[0].refcon     = 0xBEEF0001ULL;
     sendPair[1].surface_id = 102U;
-    sendPair[1].pool_id    = (FUXI_H16_CH_REAR_WIDE << 8) | FUXI_H16_POOL_TYPE_META;
+    sendPair[1].pool_id    = FUXI_H16_MAKE_POOL_ID(FUXI_H16_CH_REAR_WIDE, FUXI_H16_POOL_TYPE_META);
     sendPair[1].callback   = 0x10001000ULL;
     sendPair[1].refcon     = 0xBEEF0001ULL;
 
@@ -598,7 +598,7 @@ int main()
 
         FuxiH16SendBufferItem rejItem{};
         rejItem.surface_id = 103U;
-        rejItem.pool_id    = (FUXI_H16_CH_REAR_WIDE << 8) | FUXI_H16_POOL_TYPE_PREVIEW;
+        rejItem.pool_id    = FUXI_H16_MAKE_POOL_ID(FUXI_H16_CH_REAR_WIDE, FUXI_H16_POOL_TYPE_PRIMARY);
         IOExternalMethodArguments rejArgs{};
         rejArgs.selector           = 6U;
         rejArgs.asyncWakePort      = 0x777U;
@@ -635,6 +635,283 @@ int main()
         assert(qcom_camera_get_flash_mode(2U) == QCOM_CAM_FLASH_OFF);
         svc->fCtrl->ch[FUXI_H16_CH_REAR_ULTRAWIDE].backing_stream = savedBack;
         svc->fCtrl->streaming_mask = savedMask;
+    }
+
+    /* 4b. P0 #4 regression: SEL 13 GetClockInfo MUST return {mach_absolute_time(), mach_continuous_time()}! */
+    {
+        FuxiH16ClockInfo clk{};
+        IOExternalMethodArguments clkArgs{};
+        clkArgs.selector            = 13U;
+        clkArgs.structureOutput     = &clk;
+        clkArgs.structureOutputSize = sizeof(clk);
+        assert(uc->externalMethod(13U, &clkArgs, nullptr, nullptr, nullptr) == kIOReturnSuccess);
+        assert(clk.mach_absolute >= 1000000000ULL);
+        assert(clk.mach_continuous == clk.mach_absolute + 50000ULL);
+    }
+
+    /* 4c. P0 #2 & P0 #3 regression: Separate META-only SEL 6 batch (20 x 'yuvf' 5633x8 = 90,624 B)
+     * MUST NOT complete immediately; pairs FIFO with subsequent PrimaryScaler pixel job -> count=4! */
+    {
+        MockIoSurface metaPool[20]{};
+        const size_t yuvfMetaBytes = 11328ULL * 8ULL; /* 90,624 B ('yuvf' 5633x8, bpr=11328 >= 0x16000) */
+        FuxiH16SendBufferItem metaBatch[20]{};
+        for (uint32_t i = 0U; i < 20U; ++i) {
+            metaPool[i].id     = 200U + i;
+            metaPool[i].w      = 5633U;
+            metaPool[i].h      = 8U;
+            metaPool[i].stride = 11328U;
+            metaPool[i].fmt    = 0x79757666U; /* 'yuvf' -> isPixelSurface == false! */
+            metaPool[i].planes = 0U;
+            metaPool[i].desc   = new MockSurfaceDesc(yuvfMetaBytes, 0x0000000370000000ULL + i * 0x40000ULL, 1U, 0x00);
+            gMockSurfs[10 + i] = &metaPool[i];
+            uint64_t sid = metaPool[i].id;
+            assert(callScalarMethod(uc, 81U, &sid, 1U, nullptr, 0U) == kIOReturnSuccess);
+            assert(metaPool[i].desc->map_calls.load() == 1U); /* Classified as META, NOT pixel! */
+            metaBatch[i].surface_id = metaPool[i].id;
+            metaBatch[i].pool_id    = FUXI_H16_MAKE_POOL_ID(FUXI_H16_CH_REAR_WIDE, FUXI_H16_POOL_TYPE_META); /* 0x0000! */
+            metaBatch[i].callback   = 0x20001000ULL;
+            metaBatch[i].refcon     = 0xCAFE0001ULL;
+        }
+        uint32_t recsBefore = 0U;
+        {
+            std::lock_guard<std::mutex> lk(gAsyncMtx);
+            recsBefore = gAsyncRecCnt;
+        }
+        IOExternalMethodArguments mArgs{};
+        mArgs.selector           = 6U;
+        mArgs.asyncWakePort      = 0x777U;
+        mArgs.structureInput     = metaBatch;
+        mArgs.structureInputSize = sizeof(metaBatch);
+        assert(uc->externalMethod(6U, &mArgs, nullptr, nullptr, nullptr) == kIOReturnSuccess);
+        {
+            std::lock_guard<std::mutex> lk(gAsyncMtx);
+            assert(gAsyncRecCnt == recsBefore); /* ZERO early completions for primed META! */
+        }
+
+        /* Now submit standalone PrimaryScaler (pt=0x01) + SecondaryScaler (pt=0x09) -> P1 #2 dual-scaler count=5! */
+        MockIoSurface priSurf{};
+        priSurf.id = 301U; priSurf.w = pxW; priSurf.h = pxH; priSurf.stride = pxStr;
+        priSurf.fmt = 0x34323066U; priSurf.planes = 2U;
+        priSurf.p0_off = yOff; priSurf.p0_str = pxStr; priSurf.p0_w = pxW; priSurf.p0_h = pxH; priSurf.p0_sz = pxStr * 1088ULL;
+        priSurf.p1_off = uvOff; priSurf.p1_str = pxStr; priSurf.p1_h = pxH / 2U; priSurf.p1_sz = pxStr * 544ULL;
+        priSurf.desc = new MockSurfaceDesc(pxBytes, 0x0000000380000000ULL, 4U, 0x5A);
+
+        const uint32_t secW = 1280U, secH = 720U, secStr = 1280U;
+        const size_t secBytes = ((secStr * 720ULL + secStr * 360ULL) + 16383ULL) & ~static_cast<size_t>(16383ULL);
+        MockIoSurface secSurf{};
+        secSurf.id = 302U; secSurf.w = secW; secSurf.h = secH; secSurf.stride = secStr;
+        secSurf.fmt = 0x34323066U; secSurf.planes = 2U;
+        secSurf.p0_off = 0ULL; secSurf.p0_str = secStr; secSurf.p0_w = secW; secSurf.p0_h = secH; secSurf.p0_sz = secStr * 720ULL;
+        secSurf.p1_off = secStr * 720ULL; secSurf.p1_str = secStr; secSurf.p1_h = 360U; secSurf.p1_sz = secStr * 360ULL;
+        secSurf.desc = new MockSurfaceDesc(secBytes, 0x0000000384000000ULL, 2U, 0x3C);
+
+        gMockSurfs[30] = &priSurf;
+        gMockSurfs[31] = &secSurf;
+        uint64_t sidPri = 301ULL, sidSec = 302ULL;
+        assert(callScalarMethod(uc, 81U, &sidPri, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(callScalarMethod(uc, 81U, &sidSec, 1U, nullptr, 0U) == kIOReturnSuccess);
+
+        /* First: standalone PrimaryScaler -> pairs with primed META[0] (sid=200) -> count=4! */
+        FuxiH16SendBufferItem priOnly{};
+        priOnly.surface_id = 301U;
+        priOnly.pool_id    = FUXI_H16_MAKE_POOL_ID(FUXI_H16_CH_REAR_WIDE, FUXI_H16_POOL_TYPE_PRIMARY);
+        priOnly.callback   = 0x20001000ULL;
+        priOnly.refcon     = 0xCAFE0001ULL;
+        IOExternalMethodArguments pArgs{};
+        pArgs.selector = 6U; pArgs.asyncWakePort = 0x777U;
+        pArgs.structureInput = &priOnly; pArgs.structureInputSize = sizeof(priOnly);
+        assert(uc->externalMethod(6U, &pArgs, nullptr, nullptr, nullptr) == kIOReturnSuccess);
+
+        mockFireCsidSof(SM8550_CAM_SPI_CSID0, SM8550_CAM_PA_CSID0, sofTicks + 640000ULL);
+        mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
+        (void)qcom_camera_hw_process_pending();
+        assert(waitForMockIcpPending(1U));
+        assert(mockIcpCompleteNextFrame(0U));
+        for (int w = 0; w < 200; w++) {
+            (void)qcom_camera_hw_process_pending();
+            std::lock_guard<std::mutex> lk(gAsyncMtx);
+            if (gAsyncRecCnt >= recsBefore + 1U) break;
+            std::this_thread::yield();
+        }
+        {
+            std::lock_guard<std::mutex> lk(gAsyncMtx);
+            assert(gAsyncRecCnt == recsBefore + 1U);
+            assert(gAsyncRecs[recsBefore].status == kIOReturnSuccess);
+            assert(gAsyncRecs[recsBefore].count == 4U);
+            assert(gAsyncRecs[recsBefore].args[2] == 301ULL && gAsyncRecs[recsBefore].args[3] == 200ULL);
+        }
+        /* Verify META[0] populated with frameCounter == 2 (2nd ch0 frame) & Slot 13 OIS (> 0x14000 B)! */
+        assert(mockGetLe32(metaPool[0].desc->rawBytes() + 0x0CU) == 2U);
+        assert(mockGetLe32(metaPool[0].desc->rawBytes() + 0x14U + FUXI_H16_META_SLOT_OIS * 4U) > 0x5000U);
+
+        /* Second: Dual-Scaler! Submit PrimaryScaler (301) THEN SecondaryScaler (302) in separate SEL 6 calls
+         * -> late-attaches onto zc_queue & pairs with META[1] (201) -> ONE IPE pass -> count=5 {0,0,301,302,201}! */
+        assert(uc->externalMethod(6U, &pArgs, nullptr, nullptr, nullptr) == kIOReturnSuccess);
+        FuxiH16SendBufferItem secOnly{};
+        secOnly.surface_id = 302U;
+        secOnly.pool_id    = FUXI_H16_MAKE_POOL_ID(FUXI_H16_CH_REAR_WIDE, FUXI_H16_POOL_TYPE_SECONDARY);
+        secOnly.callback   = 0x20001000ULL;
+        secOnly.refcon     = 0xCAFE0001ULL;
+        IOExternalMethodArguments sArgs{};
+        sArgs.selector = 6U; sArgs.asyncWakePort = 0x777U;
+        sArgs.structureInput = &secOnly; sArgs.structureInputSize = sizeof(secOnly);
+        assert(uc->externalMethod(6U, &sArgs, nullptr, nullptr, nullptr) == kIOReturnSuccess);
+
+        mockFireCsidSof(SM8550_CAM_SPI_CSID0, SM8550_CAM_PA_CSID0, sofTicks + 1280000ULL);
+        mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
+        (void)qcom_camera_hw_process_pending();
+        assert(waitForMockIcpPending(1U));
+        assert(mockIcpPendingCount() == 1U); /* SINGLE IPE pass renders BOTH Primary + Secondary! */
+        assert(mockIcpCompleteNextFrame(0U));
+        for (int w = 0; w < 200; w++) {
+            (void)qcom_camera_hw_process_pending();
+            std::lock_guard<std::mutex> lk(gAsyncMtx);
+            if (gAsyncRecCnt >= recsBefore + 2U) break;
+            std::this_thread::yield();
+        }
+        {
+            std::lock_guard<std::mutex> lk(gAsyncMtx);
+            assert(gAsyncRecCnt == recsBefore + 2U);
+            assert(gAsyncRecs[recsBefore + 1U].status == kIOReturnSuccess);
+            assert(gAsyncRecs[recsBefore + 1U].count == 5U);
+            assert(gAsyncRecs[recsBefore + 1U].args[2] == 301ULL &&
+                   gAsyncRecs[recsBefore + 1U].args[3] == 302ULL &&
+                   gAsyncRecs[recsBefore + 1U].args[4] == 201ULL);
+        }
+        assert(mockGetLe32(metaPool[1].desc->rawBytes() + 0x0CU) == 3U); /* ch0 frameCounter == 3! */
+
+        /* Third: P1 #1 per-channel sequence counter interleaving with ch4 (UltraWide on VFE1 / stream 2)! */
+        uint64_t startUltra = (1ULL << FUXI_H16_CH_REAR_ULTRAWIDE);
+        assert(callScalarMethod(uc, 54U, &startUltra, 1U, nullptr, 0U) == kIOReturnSuccess);
+
+        MockIoSurface uPxSurf{}, uMeta0{}, uMeta1{};
+        uPxSurf.id = 401U; uPxSurf.w = pxW; uPxSurf.h = pxH; uPxSurf.stride = pxStr;
+        uPxSurf.fmt = 0x34323066U; uPxSurf.planes = 2U;
+        uPxSurf.p0_off = yOff; uPxSurf.p0_str = pxStr; uPxSurf.p0_w = pxW; uPxSurf.p0_h = pxH; uPxSurf.p0_sz = pxStr * 1088ULL;
+        uPxSurf.p1_off = uvOff; uPxSurf.p1_str = pxStr; uPxSurf.p1_h = pxH / 2U; uPxSurf.p1_sz = pxStr * 544ULL;
+        uPxSurf.desc = new MockSurfaceDesc(pxBytes, 0x0000000388000000ULL, 2U, 0x77);
+        uMeta0.id = 402U; uMeta0.w = 5633U; uMeta0.h = 8U; uMeta0.stride = 11328U; uMeta0.fmt = 0x79757666U;
+        uMeta0.desc = new MockSurfaceDesc(yuvfMetaBytes, 0x000000038C000000ULL, 1U, 0x00);
+        uMeta1.id = 403U; uMeta1.w = 5633U; uMeta1.h = 8U; uMeta1.stride = 11328U; uMeta1.fmt = 0x79757666U;
+        uMeta1.desc = new MockSurfaceDesc(yuvfMetaBytes, 0x000000038D000000ULL, 1U, 0x00);
+        gMockSurfs[32] = &uPxSurf; gMockSurfs[33] = &uMeta0; gMockSurfs[34] = &uMeta1;
+        uint64_t sidUPx = 401ULL, sidUM0 = 402ULL, sidUM1 = 403ULL;
+        assert(callScalarMethod(uc, 81U, &sidUPx, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(callScalarMethod(uc, 81U, &sidUM0, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(callScalarMethod(uc, 81U, &sidUM1, 1U, nullptr, 0U) == kIOReturnSuccess);
+
+        /* Prime ch4 META 402 & 403, then submit ch4 frame #1 -> ch0 frame #4 -> ch4 frame #2! */
+        FuxiH16SendBufferItem uMetaBatch[2]{};
+        uMetaBatch[0].surface_id = 402U; uMetaBatch[0].pool_id = FUXI_H16_MAKE_POOL_ID(FUXI_H16_CH_REAR_ULTRAWIDE, FUXI_H16_POOL_TYPE_META);
+        uMetaBatch[0].callback = 0x20002000ULL; uMetaBatch[0].refcon = 0xCAFE0004ULL;
+        uMetaBatch[1].surface_id = 403U; uMetaBatch[1].pool_id = FUXI_H16_MAKE_POOL_ID(FUXI_H16_CH_REAR_ULTRAWIDE, FUXI_H16_POOL_TYPE_META);
+        uMetaBatch[1].callback = 0x20002000ULL; uMetaBatch[1].refcon = 0xCAFE0004ULL;
+        IOExternalMethodArguments umArgs{};
+        umArgs.selector = 6U; umArgs.asyncWakePort = 0x777U;
+        umArgs.structureInput = uMetaBatch; umArgs.structureInputSize = sizeof(uMetaBatch);
+        assert(uc->externalMethod(6U, &umArgs, nullptr, nullptr, nullptr) == kIOReturnSuccess);
+
+        FuxiH16SendBufferItem uPxIt{};
+        uPxIt.surface_id = 401U; uPxIt.pool_id = FUXI_H16_MAKE_POOL_ID(FUXI_H16_CH_REAR_ULTRAWIDE, FUXI_H16_POOL_TYPE_PRIMARY);
+        uPxIt.callback = 0x20002000ULL; uPxIt.refcon = 0xCAFE0004ULL;
+        IOExternalMethodArguments upArgs{};
+        upArgs.selector = 6U; upArgs.asyncWakePort = 0x777U;
+        upArgs.structureInput = &uPxIt; upArgs.structureInputSize = sizeof(uPxIt);
+
+        /* ch4 frame #1 (QCOM_CAM_REAR_ULTRA routes to IFE2 / CSID2 / VFE2!) */
+        assert(uc->externalMethod(6U, &upArgs, nullptr, nullptr, nullptr) == kIOReturnSuccess);
+        mockFireCsidSof(SM8550_CAM_SPI_CSID2, SM8550_CAM_PA_CSID2, sofTicks + 1920000ULL);
+        mockFireVfeBusIrq(SM8550_CAM_SPI_VFE2, SM8550_CAM_PA_VFE2, (1U << IFE780_COMP_GRP_VIDEO_FULL));
+        (void)qcom_camera_hw_process_pending();
+        assert(waitForMockIcpPending(1U));
+        assert(mockIcpCompleteNextFrame(0U));
+        for (int w = 0; w < 200; w++) {
+            (void)qcom_camera_hw_process_pending();
+            std::lock_guard<std::mutex> lk(gAsyncMtx);
+            if (gAsyncRecCnt >= recsBefore + 3U) break;
+            std::this_thread::yield();
+        }
+        assert(mockGetLe32(uMeta0.desc->rawBytes() + 0x0CU) == 1U); /* ch4 seq == 1! */
+
+        /* Interleaved ch0 frame #4 (VFE0!) */
+        assert(uc->externalMethod(6U, &pArgs, nullptr, nullptr, nullptr) == kIOReturnSuccess);
+        mockFireCsidSof(SM8550_CAM_SPI_CSID0, SM8550_CAM_PA_CSID0, sofTicks + 2560000ULL);
+        mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
+        (void)qcom_camera_hw_process_pending();
+        assert(waitForMockIcpPending(1U));
+        assert(mockIcpCompleteNextFrame(0U));
+        for (int w = 0; w < 200; w++) {
+            (void)qcom_camera_hw_process_pending();
+            std::lock_guard<std::mutex> lk(gAsyncMtx);
+            if (gAsyncRecCnt >= recsBefore + 4U) break;
+            std::this_thread::yield();
+        }
+        assert(mockGetLe32(metaPool[2].desc->rawBytes() + 0x0CU) == 4U); /* ch0 seq == 4 (+1, ZERO cross-ch jump!) */
+
+        /* Interleaved ch4 frame #2 (VFE2!) */
+        assert(uc->externalMethod(6U, &upArgs, nullptr, nullptr, nullptr) == kIOReturnSuccess);
+        mockFireCsidSof(SM8550_CAM_SPI_CSID2, SM8550_CAM_PA_CSID2, sofTicks + 3200000ULL);
+        mockFireVfeBusIrq(SM8550_CAM_SPI_VFE2, SM8550_CAM_PA_VFE2, (1U << IFE780_COMP_GRP_VIDEO_FULL));
+        (void)qcom_camera_hw_process_pending();
+        assert(waitForMockIcpPending(1U));
+        assert(mockIcpCompleteNextFrame(0U));
+        for (int w = 0; w < 200; w++) {
+            (void)qcom_camera_hw_process_pending();
+            std::lock_guard<std::mutex> lk(gAsyncMtx);
+            if (gAsyncRecCnt >= recsBefore + 5U) break;
+            std::this_thread::yield();
+        }
+        assert(mockGetLe32(uMeta1.desc->rawBytes() + 0x0CU) == 2U); /* ch4 seq == 2 (+1, independent of ch0!) */
+
+        /* Stop ch4 -> resets ch4 seq to 0 cleanly */
+        assert(callScalarMethod(uc, 55U, &startUltra, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(svc->fChannelSeq[FUXI_H16_CH_REAR_ULTRAWIDE] == 0U);
+        assert(svc->fChannelSeq[FUXI_H16_CH_REAR_WIDE] == 4U);
+
+        /* Fourth: flushChannelBuffers() drains ALL remaining 17 queued ch0 META + 1 queued SecondaryScaler
+         * cleanly with kIOReturnAborted and releases in_flight_dma (deferred SEL 82 completes)! */
+        assert(uc->externalMethod(6U, &sArgs, nullptr, nullptr, nullptr) == kIOReturnSuccess);
+        assert(callScalarMethod(uc, 82U, &sidSec, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(secSurf.desc->complete_calls.load() == 0U); /* Deferred while SecondaryScaler sits in queue! */
+
+        uint32_t recsPreFlush = 0U;
+        {
+            std::lock_guard<std::mutex> lk(gAsyncMtx);
+            recsPreFlush = gAsyncRecCnt;
+        }
+        uint8_t retCmd[12]{};
+        mockPutLe16(retCmd + 4U, FUXI_CISP_CMD_CH_BUFFER_RETURN);
+        mockPutLe32(retCmd + 8U, FUXI_H16_CH_REAR_WIDE);
+        uint64_t retArgs[4] = { reinterpret_cast<uint64_t>(retCmd), sizeof(retCmd), 0ULL, 5ULL };
+        assert(callScalarMethod(uc, 10U, retArgs, 4U, nullptr, 0U) == kIOReturnSuccess);
+        {
+            std::lock_guard<std::mutex> lk(gAsyncMtx);
+            /* 17 remaining META + 1 queued SecondaryScaler = 18 aborted completions! */
+            assert(gAsyncRecCnt == recsPreFlush + 18U);
+            uint32_t abortedCnt = 0U;
+            bool sawSecAbort = false;
+            for (uint32_t k = recsPreFlush; k < gAsyncRecCnt; ++k) {
+                assert(gAsyncRecs[k].status == kIOReturnAborted);
+                if (gAsyncRecs[k].args[2] == 302ULL) sawSecAbort = true;
+                abortedCnt++;
+            }
+            assert(abortedCnt == 18U && sawSecAbort);
+        }
+        assert(secSurf.desc->complete_calls.load() == 1U); /* Deferred SEL 82 ran on flush! */
+
+        assert(callScalarMethod(uc, 82U, &sidPri, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(callScalarMethod(uc, 82U, &sidUPx, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(callScalarMethod(uc, 82U, &sidUM0, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(callScalarMethod(uc, 82U, &sidUM1, 1U, nullptr, 0U) == kIOReturnSuccess);
+        for (uint32_t i = 0U; i < 20U; ++i) {
+            uint64_t sid = metaPool[i].id;
+            assert(callScalarMethod(uc, 82U, &sid, 1U, nullptr, 0U) == kIOReturnSuccess);
+            metaPool[i].desc->release();
+            gMockSurfs[10 + i] = nullptr;
+        }
+        priSurf.desc->release(); secSurf.desc->release();
+        uPxSurf.desc->release(); uMeta0.desc->release(); uMeta1.desc->release();
+        gMockSurfs[30] = gMockSurfs[31] = gMockSurfs[32] = gMockSurfs[33] = gMockSurfs[34] = nullptr;
     }
 
     /* 5. Clean teardown: SEL 82 (meta), SEL 55 (StopCamera), SEL 12 (PowerOffCamera), clientClose -> idle collapse! */

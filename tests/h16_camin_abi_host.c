@@ -222,13 +222,22 @@ static void test_channel_mapping_ids_and_16_fields(void)
     assert(rd32(cmd010d, 0x16CU) == wide.field8c[2]);
     assert(rd32(cmd010d, 0x170U) == wide.field8c[1]);
     assert(rd32(cmd010d, 0x174U) == wide.field8c[3]);
-    /* V57 scaler limits, GDC/OpticalCenter, SensorDimensions (+0x132/+0x134) & ANST v2.1 (+0x13c) */
+    /* V57 scaler limits, GDC/OpticalCenter, SensorDimensions (+0x132/+0x134), ANST v2.1 (+0x13c),
+     * and authentic 0x010d metadata pool IDs & sizes (+0x64/+0x68/+0x74/+0xc4/+0x108/+0x10c/+0x140/+0x144). */
+    assert(rd32(cmd010d, 0x64U) == FUXI_H16_MAKE_POOL_ID(ch0, FUXI_H16_POOL_TYPE_META));
+    assert(rd32(cmd010d, 0x68U) == FUXI_H16_META_BUF_SIZE && FUXI_H16_META_BUF_SIZE == 0x16000U);
+    assert(rd32(cmd010d, 0x74U) == 0xFFFFFFFFU);
+    assert(rd32(cmd010d, 0xC4U) == FUXI_H16_MAKE_POOL_ID(ch0, FUXI_H16_POOL_TYPE_STILL_META));
     assert(rd32(cmd010d, 0x100U) == 8448U);
+    assert(rd32(cmd010d, 0x108U) == FUXI_H16_MAKE_POOL_ID(ch0, FUXI_H16_POOL_TYPE_PDE_META));
+    assert(rd32(cmd010d, 0x10CU) == FUXI_H16_AUX_META_BUF_SIZE && FUXI_H16_AUX_META_BUF_SIZE == 0x4000U);
     assert(rd32(cmd010d, 0x110U) == 2U && rd32(cmd010d, 0x114U) == 2U);
     assert(rd16(cmd010d, 0x11BU) == 0x0001U);
     assert(rd16(cmd010d, 0x132U) == 4224U && rd16(cmd010d, 0x134U) == 3024U);
     assert(cmd010d[0x138U] == 1U);
     assert(rd32(cmd010d, 0x13CU) == FUXI_H16_ANST_VERSION_2_1);
+    assert(rd32(cmd010d, 0x140U) == FUXI_H16_MAKE_POOL_ID(ch0, FUXI_H16_POOL_TYPE_AUX_META));
+    assert(rd32(cmd010d, 0x144U) == FUXI_H16_AUX_META_BUF_SIZE);
     assert(cmd010d[0x179U] == 0U);
     assert(rd32(cmd010d, 0x28U) == 16U);
     assert(rd32(cmd010d, 0x60U) == 16U && rd32(cmd010d, 0x60U) == fuxi_h16_channel_num_configs(ch0, 1U));
@@ -321,17 +330,26 @@ static void assert_v57_channel_table(uint32_t ch, QcomCamSensorId sid,
         assert(rd16(sc, 0x0AU) == exp[cfg].bin_enum);
         assert(rd32(sc, 0x0CU) == ((uint32_t)exp[cfg].max_fps << 8));
         assert(rd32(sc, 0x10U) == (1U << 8)); /* VideoMinFrameRate Q24.8 */
+        /* Authentic 0x0106 stream poolIDs (ZERO line_length_pclk / frame_length_lines clobber!) */
+        assert(rd32(sc, 0x14U) == FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_PRIMARY));
+        assert(rd32(sc, 0x18U) == 0U);
+        assert(rd32(sc, 0x3CU) == FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_RAW));
         assert(rd32(sc, 0x40U) == ((1U << count) - 1U)); /* NondisruptiveSwitchingConfigMask */
         assert(rd32(sc, 0x48U) == FUXI_H16_RAW_BIT_DEPTH_10); /* enum 1 = 10-bit */
+        assert(rd32(sc, 0x54U) == FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_INTERMEDIATE));
+        assert(rd32(sc, 0x58U) == FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_STILL));
         assert(sc[0x5CU] == 0U); /* SensorHDRMode == 0 */
+        assert(rd32(sc, 0x60U) == FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_SECONDARY));
         assert(rd32(sc, 0x64U) > rd32(sc, 0x68U) && rd32(sc, 0x68U) >= 10U);
         assert(rd32(sc, 0x6CU) == FUXI_H16_ISO_BASE_DEFAULT); /* plain integer 50U */
         assert(rd16(sc, 0x70U) >= 256U);
+        assert(rd32(sc, 0x78U) == FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_STILL_YCC));
         assert(sc[0x7CU] == 0U); /* no 2x horizontal width doubling */
         assert(rd32(sc, 0x88U) == exp[cfg].w);
         assert(rd32(sc, 0x8CU) == exp[cfg].h);
         assert(rd16(sc, 0x90U) == exp[cfg].sifr_en);
         assert(rd16(sc, 0x92U) == exp[cfg].sifr_bin);
+        assert(rd32(sc, 0xA0U) == FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_SIFR_AUX));
         assert(sc[0xA4U] == exp[cfg].quadra);
         assert(rd32(sc, 0xD0U) == 0U);
 
@@ -432,21 +450,77 @@ static void test_sensor_configs_288b_and_pools(void)
     FuxiH16SensorConfig tele_oob;
     assert(fuxi_h16_fill_sensor_config(FUXI_H16_CH_REAR_TELE, 6U, &tele_oob) == 0);
 
+    /* Verify ALL 11 poolIDs across 0x0106 (7 stream pools) + 0x010d (4 meta pools) are strictly unique
+     * per channel and strictly disjoint across all active channels (ZERO AddPool collisions!). */
+    {
+        const uint32_t active_chs[4] = {
+            FUXI_H16_CH_REAR_WIDE, FUXI_H16_CH_REAR_TELE, FUXI_H16_CH_FRONT, FUXI_H16_CH_REAR_ULTRAWIDE
+        };
+        uint32_t all_ids[4 * 11];
+        uint32_t all_cnt = 0U;
+        for (uint32_t c = 0U; c < 4U; ++c) {
+            const uint32_t ch = active_chs[c];
+            uint8_t cmd010d[400];
+            uint8_t cmd0106[288];
+            memset(cmd010d, 0, sizeof(cmd010d));
+            memset(cmd0106, 0, sizeof(cmd0106));
+            assert(fuxi_h16_fill_ch_info_cmd(ch, 1U, 0x0800U, NULL, cmd010d, sizeof(cmd010d)) == FUXI_H16_CISP_STATUS_OK);
+            assert(fuxi_h16_fill_sensor_config_cmd(ch, 0U, 1U, cmd0106, sizeof(cmd0106)) == FUXI_H16_CISP_STATUS_OK);
+            const uint8_t *sc = cmd0106 + 0x10U;
+            assert(rd32(cmd010d, 0x68U) == 0x16000U);
+            assert(rd32(cmd010d, 0x74U) == 0xFFFFFFFFU);
+            assert(rd32(cmd010d, 0x10CU) == 0x4000U && rd32(cmd010d, 0x144U) == 0x4000U);
+            const uint32_t ch_ids[11] = {
+                rd32(cmd010d, 0x64U),  /* 0x00 META */
+                rd32(sc, 0x14U),       /* 0x01 PrimaryScaler */
+                rd32(sc, 0x3CU),       /* 0x03 RAW */
+                rd32(sc, 0x54U),       /* 0x06 IntermediateTap */
+                rd32(sc, 0x58U),       /* 0x07 StillImage */
+                rd32(cmd010d, 0xC4U),  /* 0x08 StillMeta */
+                rd32(sc, 0x60U),       /* 0x09 SecondaryScaler */
+                rd32(sc, 0x78U),       /* 0x13 StillYCC */
+                rd32(cmd010d, 0x108U), /* 0x19 PDE_META */
+                rd32(sc, 0xA0U),       /* 0x1d SIFR/Aux */
+                rd32(cmd010d, 0x140U), /* 0x26 Aux Meta */
+            };
+            for (uint32_t k = 0U; k < 11U; ++k) {
+                assert(FUXI_H16_POOL_CH(ch_ids[k]) == ch);
+                all_ids[all_cnt++] = ch_ids[k];
+            }
+        }
+        assert(all_cnt == 44U);
+        for (uint32_t i = 0U; i < all_cnt; ++i) {
+            for (uint32_t j = i + 1U; j < all_cnt; ++j) {
+                assert(all_ids[i] != all_ids[j]);
+            }
+        }
+    }
+
     FuxiH16PoolEntry pools[32];
     const uint32_t n = fuxi_h16_build_pool_reply(FUXI_H16_CH_REAR_WIDE, pools, 32U);
-    assert(n == 20U);
+    assert(n == 24U);
     assert(pools[0].pool_type == FUXI_H16_POOL_TYPE_META);
-    assert(pools[1].pool_type == FUXI_H16_POOL_TYPE_VIDEO);
-    assert(pools[2].pool_type == FUXI_H16_POOL_TYPE_PREVIEW);
-    assert(pools[3].pool_type == FUXI_H16_POOL_TYPE_STILL);
-    assert(pools[4].pool_type == FUXI_H16_POOL_TYPE_STILL_RAW);
-    assert(pools[5].pool_type == FUXI_H16_POOL_TYPE_STILL_META);
+    assert(pools[1].pool_type == FUXI_H16_POOL_TYPE_PRIMARY);
+    assert(pools[2].pool_type == FUXI_H16_POOL_TYPE_FD);
+    assert(pools[3].pool_type == FUXI_H16_POOL_TYPE_RAW);
+    assert(pools[4].pool_type == FUXI_H16_POOL_TYPE_INTERMEDIATE);
+    assert(pools[5].pool_type == FUXI_H16_POOL_TYPE_STILL);
+    assert(pools[6].pool_type == FUXI_H16_POOL_TYPE_STILL_META);
+    assert(pools[7].pool_type == FUXI_H16_POOL_TYPE_SECONDARY);
+    assert(pools[8].pool_type == FUXI_H16_POOL_TYPE_STILL_YCC);
+    assert(pools[9].pool_type == FUXI_H16_POOL_TYPE_PDE_META);
     assert(FUXI_H16_POOL_CH(pools[0].pool_id) == FUXI_H16_CH_REAR_WIDE);
-    assert(FUXI_H16_POOL_TYPE(pools[3].pool_id) == FUXI_H16_POOL_TYPE_STILL);
-    assert(FUXI_H16_POOL_TYPE(pools[4].pool_id) == FUXI_H16_POOL_TYPE_STILL_RAW);
-    assert(FUXI_H16_POOL_TYPE(pools[5].pool_id) == FUXI_H16_POOL_TYPE_STILL_META);
+    assert(FUXI_H16_POOL_TYPE(pools[0].pool_id) == FUXI_H16_POOL_TYPE_META);
+    assert(FUXI_H16_POOL_TYPE(pools[5].pool_id) == FUXI_H16_POOL_TYPE_STILL);
+    assert(FUXI_H16_POOL_TYPE(pools[6].pool_id) == FUXI_H16_POOL_TYPE_STILL_META);
+    assert(FUXI_H16_POOL_TYPE(pools[7].pool_id) == FUXI_H16_POOL_TYPE_SECONDARY);
+    /* Verify META / STILL_META 0x0116 geometry matches 0x010d +0x68 = 0x16000 B (5633x8, stride=11328). */
+    assert(rd16((const uint8_t *)&pools[0], 0x04U) == 8U);
+    assert(rd16((const uint8_t *)&pools[0], 0x06U) == 5633U);
+    assert(rd32((const uint8_t *)&pools[0], 0x08U) == 11328U);
+    assert(rd32((const uint8_t *)&pools[0], 0x08U) * 8U >= FUXI_H16_META_BUF_SIZE);
     /* Verify every V57AP pool type has non-zero geometry and unique pool_id per channel. */
-    int saw_deghost_a = 0, saw_deghost_b = 0, saw_ltm = 0, saw_wseg = 0, saw_21 = 0;
+    int saw_deghost_a = 0, saw_deghost_b = 0, saw_ltm = 0, saw_wseg = 0, saw_21 = 0, saw_aux_meta = 0;
     for (uint32_t i = 0U; i < n; ++i) {
         const uint8_t *e = (const uint8_t *)&pools[i];
         const uint16_t h = (uint16_t)((uint16_t)e[0x04] | ((uint16_t)e[0x05] << 8));
@@ -463,17 +537,18 @@ static void test_sensor_configs_288b_and_pools(void)
         if (pools[i].pool_type == FUXI_H16_POOL_TYPE_DEGHOST_B) saw_deghost_b = 1;
         if (pools[i].pool_type == FUXI_H16_POOL_TYPE_PREPOST_LTM_THUMB) saw_ltm = 1;
         if (pools[i].pool_type == FUXI_H16_POOL_TYPE_WSEG_THUMB) saw_wseg = 1;
+        if (pools[i].pool_type == FUXI_H16_POOL_TYPE_AUX_META) saw_aux_meta = 1;
         if (pools[i].pool_type == FUXI_H16_POOL_TYPE_21) {
             assert(f18 == 0x23U);
             saw_21 = 1;
         }
     }
-    assert(saw_deghost_a && saw_deghost_b && saw_ltm && saw_wseg && saw_21);
+    assert(saw_deghost_a && saw_deghost_b && saw_ltm && saw_wseg && saw_21 && saw_aux_meta);
     FuxiH16PoolEntry pools_ch2[32];
     const uint32_t n2 = fuxi_h16_build_pool_reply(FUXI_H16_CH_REAR_ULTRAWIDE, pools_ch2, 32U);
-    assert(n2 == 20U);
-    assert(FUXI_H16_POOL_CH(pools_ch2[19].pool_id) == FUXI_H16_CH_REAR_ULTRAWIDE);
-    assert(pools_ch2[19].pool_id != pools[19].pool_id);
+    assert(n2 == 24U);
+    assert(FUXI_H16_POOL_CH(pools_ch2[23].pool_id) == FUXI_H16_CH_REAR_ULTRAWIDE);
+    assert(pools_ch2[23].pool_id != pools[23].pool_id);
     assert(fuxi_h16_build_pool_reply(FUXI_H16_CH_REAR_WIDE, pools, 4U) == 4U);
 }
 
@@ -936,6 +1011,69 @@ static void test_color_cal_eeprom_awb_override(void)
     free(ctrl);
 }
 
+static void test_ipe_upscaling_and_meta_budget(void)
+{
+    /* P0 #5: Verify IPE CONFIG_IO advertises icaMaxUpscalingQ16 = 2.0x (0x00020000). */
+    QcomCamIpeMultiOutCfg mo;
+    memset(&mo, 0, sizeof(mo));
+    mo.input_full.format = QCOM_CAM_ICP_FMT_UBWC_TP_10;
+    mo.input_full.width  = 3264U;
+    mo.input_full.height = 2448U;
+    mo.disp_out.enabled  = 1U;
+    mo.disp_out.format   = QCOM_CAM_ICP_FMT_LINEAR_NV12;
+    mo.disp_out.width    = 4032U;
+    mo.disp_out.height   = 4032U;
+    mo.disp_out.y_stride = 4032U;
+    mo.disp_out.uv_stride = 4032U;
+    mo.disp_out.y_scanline = 4032U;
+    mo.disp_out.uv_scanline = 2016U;
+    QcomCamIpeConfigIo *cfg_io = (QcomCamIpeConfigIo *)calloc(1U, sizeof(*cfg_io));
+    assert(cfg_io != NULL);
+    assert(qcom_cam_ipe_build_config_io(&mo, cfg_io) == 0);
+    assert(cfg_io->cmdData.icaMaxUpscalingQ16 == 0x00020000U);
+    free(cfg_io);
+
+    /* P1 #2: Verify IPE striping MNDS port 2 honors distinct SecondaryScaler video_width/height! */
+    QcomCamStripingCfg scfg;
+    memset(&scfg, 0, sizeof(scfg));
+    scfg.in_width     = 4096U;
+    scfg.in_height    = 3072U;
+    scfg.out_width    = 1920U;
+    scfg.out_height   = 1440U;
+    scfg.disp_width   = 1920U;
+    scfg.disp_height  = 1440U;
+    scfg.video_width  = 1280U;
+    scfg.video_height = 960U;
+    scfg.num_passes   = 1U;
+    uint8_t *sbuf = (uint8_t *)calloc(1U, QCOM_CAM_ICPW_CAP_IPE_STRIPE);
+    assert(sbuf != NULL);
+    uint32_t sbytes = 0U, sstripes = 0U;
+    assert(qcom_cam_ipe_build_striping_blob(&scfg, sbuf, QCOM_CAM_ICPW_CAP_IPE_STRIPE, &sbytes, &sstripes) == 0);
+    const QcomCamIpeStripingOutMultiFrame *mf = (const QcomCamIpeStripingOutMultiFrame *)sbuf;
+    assert(mf->frame.passes[0].mndsPass[2].en == 1U);
+    assert(mf->frame.passes[0].mndsPass[2].output_l == 960U);
+    free(sbuf);
+
+    /* P0 #2: Verify full 79-slot META fits cleanly inside FUXI_H16_META_BUF_SIZE (0x16000 B)! */
+    FuxiH16MetaSnapshot snap;
+    memset(&snap, 0, sizeof(snap));
+    snap.channel         = FUXI_H16_CH_REAR_WIDE;
+    snap.apple_sensor_id = FUXI_H16_APPLE_SID_V57_WIDE;
+    snap.raw_width       = 4096U;
+    snap.raw_height      = 3072U;
+    snap.out_width       = 1920U;
+    snap.out_height      = 1440U;
+    snap.frame_seq       = 1U;
+    snap.hall.count      = 4U;
+    uint8_t *meta = (uint8_t *)calloc(1U, FUXI_H16_META_BUF_SIZE);
+    assert(meta != NULL);
+    const size_t wrote = fuxi_h16_write_meta_buffer(meta, FUXI_H16_META_BUF_SIZE, &snap);
+    assert(wrote > 0x14000U && wrote <= FUXI_H16_META_BUF_SIZE);
+    assert(rd32(meta, 0x14U + FUXI_H16_META_SLOT_MOTION_INFO * 4U) > 0U);
+    assert(rd32(meta, 0x14U + FUXI_H16_META_SLOT_OIS * 4U) > 0U);
+    free(meta);
+}
+
 int main(void)
 {
     test_selector_table();
@@ -947,6 +1085,7 @@ int main(void)
     test_strided_nv12_and_bgra_isp();
     test_color_cal_ccm_ops3_and_err_diag();
     test_color_cal_eeprom_awb_override();
+    test_ipe_upscaling_and_meta_budget();
     printf("h16_camin_abi_host: ALL PASSED\n");
     return 0;
 }

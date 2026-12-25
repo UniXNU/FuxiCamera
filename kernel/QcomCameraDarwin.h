@@ -220,6 +220,8 @@ int      qcom_camera_smmu_map_surface(const QcomCamSmmuSgSeg *segs, size_t seg_c
 int      qcom_camera_smmu_unmap_surface(uint64_t iova, uint64_t bytes, uint32_t cb_mask);
 void     qcom_camera_set_completion_cb(QcomCamHwDoneFn cb, void *ctx);
 int      qcom_camera_submit_zero_copy_job(uint32_t idx, const QcomCamZeroCopyTarget *target);
+int      qcom_camera_attach_zero_copy_video(uint32_t idx, uint64_t primary_cookie,
+                                            const QcomCamZeroCopyTarget *video_fields);
 void     qcom_camera_flush_zero_copy_jobs(uint32_t idx, int status);
 int      qcom_camera_capture_still_zero_copy(uint32_t idx, const QcomCamZeroCopyTarget *target,
                                              uint32_t timeout_ms, uint32_t *out_flash_fired,

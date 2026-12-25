@@ -295,7 +295,7 @@ int main()
     assert(gDone.count == prevDone); /* Returned IOSurface NOT re-completed or corrupted! */
     assert(verifyAllBytesEqual(surfCanary, surfBytes, 0xA5));
 
-    /* 4b. P0-2 + P0-6 regression: IPE_CONFIG_IO reconfig on target dims/fmt change AND 4 disjoint per-slot FP IOVAs! */
+    /* 4b. P0-2 + P0-6 regression: 4 simultaneous disjoint per-slot FP IOVAs + clean post-drain IPE_CONFIG_IO reconfig! */
     {
         const uint32_t cfgBefore = gMockIcpConfigIoCnt;
         uint32_t seenFpIovas[4]{};
@@ -305,18 +305,18 @@ int main()
             t.uv_iova      = surfIova + uvOff;
             t.y_stride     = surfStr;
             t.uv_stride    = surfStr;
-            /* Frame 0..2 use 1280x720 '420v' (differs from scratch 1280x720 '420f'), Frame 3 uses 1920x1080 '420f' */
-            t.width        = (f < 3U) ? 1280U : surfW;
-            t.height       = (f < 3U) ? 720U  : surfH;
-            t.pixel_format = (f < 3U) ? 0x34323076U : 0x34323066U;
+            /* Frames 0..3 share 1280x720 '420v' (differs from scratch 1280x720 '420f') -> 1 reconfig, 4 simultaneous slots! */
+            t.width        = 1280U;
+            t.height       = 720U;
+            t.pixel_format = 0x34323076U;
             t.job_cookie   = 0x2000ULL + f;
             assert(qcom_camera_submit_zero_copy_job(0U, &t) == 0);
             mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
             (void)qcom_camera_hw_process_pending();
         }
         assert(waitForMockIcpPending(4U));
-        /* Must have reconfigured IPE twice: once for 1280x720 '420v', once for 1920x1080 '420f' (frames 1 & 2 reused!) */
-        assert(gMockIcpConfigIoCnt == cfgBefore + 2U);
+        /* Must have reconfigured IPE once for 1280x720 '420v' (frames 1..3 reused without stomping!). */
+        assert(gMockIcpConfigIoCnt == cfgBefore + 1U);
         /* All 4 in-flight IPE_FRAME_PROCESS IOVAs must be strictly disjoint (spaced by SLOT_STRIDE) */
         for (uint32_t f = 0U; f < 4U; f++) {
             const uint32_t idx = (gMockIcpPendingHead + f) % 32U;
@@ -333,6 +333,25 @@ int main()
             assert(mockIcpCompleteNextFrame(0U));
         }
         assert(waitForDoneCount(prevDone + 4U));
+        prevDone = gDone.count;
+
+        /* After all 4 in-flight frames drained, geometry change to 1920x1080 '420f' cleanly re-issues IPE_CONFIG_IO! */
+        QcomCamZeroCopyTarget t4{};
+        t4.y_iova       = surfIova + yOff;
+        t4.uv_iova      = surfIova + uvOff;
+        t4.y_stride     = surfStr;
+        t4.uv_stride    = surfStr;
+        t4.width        = surfW;
+        t4.height       = surfH;
+        t4.pixel_format = 0x34323066U;
+        t4.job_cookie   = 0x2004ULL;
+        assert(qcom_camera_submit_zero_copy_job(0U, &t4) == 0);
+        mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
+        (void)qcom_camera_hw_process_pending();
+        assert(waitForMockIcpPending(1U));
+        assert(gMockIcpConfigIoCnt == cfgBefore + 2U);
+        assert(mockIcpCompleteNextFrame(0U));
+        assert(waitForDoneCount(prevDone + 1U));
         prevDone = gDone.count;
     }
 
@@ -422,14 +441,101 @@ int main()
     qcom_camera_stop_stream(0U);
 
     /* 7. 4-Camera Concurrency (Wide + Front + Ultra + Tele -> IFE0 + IFE1 + IFE2 + IFE_LITE!) */
-    assert(qcom_camera_start_stream(0U, QCOM_CAM_MODE_VIDEO_16_9_30) == 0);
+    assert(qcom_camera_start_stream(0U, QCOM_CAM_MODE_STILL_4_3_30) == 0);
     assert(qcom_camera_start_stream(1U, QCOM_CAM_MODE_VIDEO_16_9_30) == 0);
-    assert(qcom_camera_start_stream(2U, QCOM_CAM_MODE_VIDEO_16_9_30) == 0);
+    assert(qcom_camera_start_stream(2U, QCOM_CAM_MODE_STILL_4_3_30) == 0);
     assert(qcom_camera_start_stream(3U, QCOM_CAM_MODE_VIDEO_16_9_30) == 0);
     qcom_camera_get_info(&info);
     assert(info.rear_streaming == 1U && info.front_streaming == 1U &&
            info.ultra_streaming == 1U && info.tele_streaming == 1U);
-    assert(qcom_camera_total_dma_bytes() <= 256U * 1024U * 1024U);
+    /* P0 #6: Simultaneous Wide 4:3 + Ultra 4:3 + Front + Tele fits cleanly inside 512 MiB DMA cap! */
+    assert(qcom_camera_total_dma_bytes() <= 512U * 1024U * 1024U);
+
+    /* P0 #6: pipeline_submit_ipe_frame() MUST reject >= 4 GiB IOVAs (never silently truncate to u32)! */
+    {
+        uint32_t doneBefore = 0U;
+        {
+            std::lock_guard<std::mutex> lk(gDone.mtx);
+            doneBefore = gDone.count;
+        }
+        const uint32_t icpBefore  = mockIcpPendingCount();
+        QcomCamZeroCopyTarget hiTgt{};
+        hiTgt.y_iova       = 0x0000000100000000ULL; /* >= 4 GiB! */
+        hiTgt.uv_iova      = 0x0000000100200000ULL;
+        hiTgt.y_stride     = 1920U;
+        hiTgt.uv_stride    = 1920U;
+        hiTgt.width        = 1920U;
+        hiTgt.height       = 1080U;
+        hiTgt.pixel_format = 0x34323066U;
+        hiTgt.job_cookie   = 0xBAD40B17ULL;
+        assert(qcom_camera_submit_zero_copy_job(0U, &hiTgt) == 0);
+        mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
+        assert(waitForDoneCount(doneBefore + 1U));
+        {
+            std::lock_guard<std::mutex> lk(gDone.mtx);
+            assert(gDone.last_status != 0);
+            assert(gDone.last_target.job_cookie == 0xBAD40B17ULL);
+        }
+        assert(mockIcpPendingCount() == icpBefore); /* ZERO truncated ICP frame submitted! */
+    }
+
+    /* P1 #2: Queue capacity 64U & in-flight IPE drain guard before geometry change! */
+    {
+        assert(QCOM_CAM_ZC_QUEUE_CAP == 64U);
+        uint32_t doneBefore = 0U;
+        {
+            std::lock_guard<std::mutex> lk(gDone.mtx);
+            doneBefore = gDone.count;
+        }
+        /* Submit frame 1 (1920x1080) and hold it in flight on ICP (do NOT complete yet). */
+        QcomCamZeroCopyTarget t1{};
+        t1.y_iova       = surfIova;
+        t1.uv_iova      = surfIova + 1920ULL * 1088ULL;
+        t1.y_stride     = 1920U;
+        t1.uv_stride    = 1920U;
+        t1.width        = 1920U;
+        t1.height       = 1080U;
+        t1.pixel_format = 0x34323066U;
+        t1.job_cookie   = 0x11110001ULL;
+        assert(qcom_camera_submit_zero_copy_job(0U, &t1) == 0);
+        mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
+        (void)qcom_camera_hw_process_pending();
+        assert(waitForMockIcpPending(1U));
+
+        /* Frame 2 requests different geometry (1280x720) while Frame 1 is STILL in flight:
+         * pipeline_ensure_ipe_configured() MUST NOT stomp IPE_CONFIG_IO while Frame 1 hasn't completed! */
+        QcomCamZeroCopyTarget t2 = t1;
+        t2.width      = 1280U;
+        t2.height     = 720U;
+        t2.y_stride   = 1280U;
+        t2.uv_stride  = 1280U;
+        t2.uv_iova    = surfIova + 1280ULL * 720ULL;
+        t2.job_cookie = 0x11110002ULL;
+        assert(qcom_camera_submit_zero_copy_job(0U, &t2) == 0);
+        mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
+        assert(waitForDoneCount(doneBefore + 1U));
+        {
+            std::lock_guard<std::mutex> lk(gDone.mtx);
+            assert(gDone.last_target.job_cookie == 0x11110002ULL);
+            assert(gDone.last_status != 0); /* Refused to stomp live IPE_CONFIG_IO! */
+        }
+        assert(mockIcpPendingCount() == 1U); /* Frame 1 still intact! */
+
+        /* Now complete Frame 1 -> reconfig to 1280x720 succeeds cleanly! */
+        assert(mockIcpCompleteNextFrame(0U));
+        assert(waitForDoneCount(doneBefore + 2U));
+        t2.job_cookie = 0x11110003ULL;
+        assert(qcom_camera_submit_zero_copy_job(0U, &t2) == 0);
+        mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
+        (void)qcom_camera_hw_process_pending();
+        assert(waitForMockIcpPending(1U));
+        assert(mockIcpCompleteNextFrame(0U));
+        assert(waitForDoneCount(doneBefore + 3U));
+        {
+            std::lock_guard<std::mutex> lk(gDone.mtx);
+            assert(gDone.last_target.job_cookie == 0x11110003ULL && gDone.last_status == 0);
+        }
+    }
 
     qcom_camera_stop_stream(0U);
     qcom_camera_stop_stream(1U);

@@ -39,8 +39,8 @@ extern "C" {
 #define QCOM_CAM_PD_RING_SLOTS     3U
 #define QCOM_CAM_TP10_RING_SLOTS   4U
 #define QCOM_CAM_CDM_PING_PONG     2U
-#define QCOM_CAM_ZC_QUEUE_CAP      16U
-#define QCOM_CAM_HW_DONE_RING_CAP  32U /* power of 2 */
+#define QCOM_CAM_ZC_QUEUE_CAP      64U
+#define QCOM_CAM_HW_DONE_RING_CAP  128U /* power of 2 (>= 2x ZC_QUEUE_CAP for multi-cam flushes) */
 #define QCOM_CAM_SLOT_FRESH_BIT    0x80000000U
 #define QCOM_CAM_SLOT_IDX_MASK     0x00000003U
 
@@ -215,8 +215,10 @@ typedef void (*QcomCamHwDoneFn)(void *ctx, uint32_t stream_idx,
                                 const QcomCamZeroCopyTarget *target, int status);
 
 typedef struct QcomCamHwDoneItem {
+    volatile uint32_t     ready;
     uint32_t              stream_idx;
     int32_t               status;
+    uint32_t              pad;
     QcomCamZeroCopyTarget target;
 } QcomCamHwDoneItem;
 
@@ -417,7 +419,6 @@ typedef struct QcomCamPipeline {
     QcomCamHwDoneItem      done_ring[QCOM_CAM_HW_DONE_RING_CAP];
     volatile uint32_t      done_head;
     volatile uint32_t      done_tail;
-    volatile uint32_t      done_ready_mask;
 
     QcomCamEepromCal       eeprom[QCOM_CAM_SENSOR_COUNT];
     QcomCamLscTable        lsc[QCOM_CAM_SENSOR_COUNT];
@@ -460,6 +461,11 @@ void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx);
 /* Zero-copy NC-OS IOSurface job queue & Path C BPS still submission */
 int  qcom_cam_pipeline_queue_zc_target(QcomCamPipeline *p, uint32_t idx,
                                        const QcomCamZeroCopyTarget *target);
+int  qcom_cam_pipeline_attach_zc_video(QcomCamPipeline *p, uint32_t idx, uint64_t primary_cookie,
+                                       uint64_t video_y_iova, uint64_t video_uv_iova,
+                                       uint32_t video_y_stride, uint32_t video_uv_stride,
+                                       uint32_t video_width, uint32_t video_height,
+                                       uint32_t video_pixel_format, uint64_t video_job_cookie);
 void qcom_cam_pipeline_flush_zc_queue(QcomCamPipeline *p, uint32_t idx, int status);
 int  qcom_cam_pipeline_submit_bps_still(QcomCamPipeline *p, uint32_t idx,
                                         const QcomCamZeroCopyTarget *target,

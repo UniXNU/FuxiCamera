@@ -343,27 +343,38 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_CAMERA_VIEW_MATRIX_GET    = 0x7005U, /* GetCameraViewMatrix (0x70 B) */
 };
 
-/* Buffer pool types reported by CISP_CMD 0x0116 & FrameReceiver */
-#define FUXI_H16_POOL_TYPE_META              0x00U
-#define FUXI_H16_POOL_TYPE_VIDEO             0x01U
-#define FUXI_H16_POOL_TYPE_PREVIEW           0x02U
-#define FUXI_H16_POOL_TYPE_STILL             0x03U
-#define FUXI_H16_POOL_TYPE_STILL_RAW         0x04U
-#define FUXI_H16_POOL_TYPE_STILL_META        0x08U
-#define FUXI_H16_POOL_TYPE_13                0x13U
+/* Authentic V57AP H16ISP.mediacapture 0x0116 poolType enum (0x269339dd0) & FrameReceiver pools */
+#define FUXI_H16_POOL_TYPE_META              0x00U /* META (0x010d +0x64, size +0x68 = 0x16000) */
+#define FUXI_H16_POOL_TYPE_PRIMARY           0x01U /* RENDERED / PrimaryScaler (0x0106 +0x14) */
+#define FUXI_H16_POOL_TYPE_FD                0x02U /* FD */
+#define FUXI_H16_POOL_TYPE_RAW               0x03U /* RAW (0x0106 +0x3c) */
+#define FUXI_H16_POOL_TYPE_INTERMEDIATE      0x06U /* INTERMEDIATE / IntermediateTap (0x0106 +0x54) */
+#define FUXI_H16_POOL_TYPE_STILL             0x07U /* CAPTURE_FULL_RES / StillImage (0x0106 +0x58) */
+#define FUXI_H16_POOL_TYPE_STILL_META        0x08U /* META_CAPTURE_FULL_RES / StillMeta (0x010d +0xc4) */
+#define FUXI_H16_POOL_TYPE_SECONDARY         0x09U /* RENDERED_SCL1 / SecondaryScaler (0x0106 +0x60) */
+#define FUXI_H16_POOL_TYPE_STILL_YCC         0x13U /* CAPTURE_FULL_RES_YCC / StillYCC (0x0106 +0x78) */
+#define FUXI_H16_POOL_TYPE_PDE_META          0x19U /* PDE_META (0x010d +0x108, size +0x10c = 0x4000) */
 #define FUXI_H16_POOL_TYPE_1A                0x1AU
+#define FUXI_H16_POOL_TYPE_SIFR_AUX          0x1DU /* SIFR/Aux (0x0106 +0xa0) */
 #define FUXI_H16_POOL_TYPE_20                0x20U
 #define FUXI_H16_POOL_TYPE_21                0x21U
 #define FUXI_H16_POOL_TYPE_DEGHOST_A         0x22U
 #define FUXI_H16_POOL_TYPE_23                0x23U
 #define FUXI_H16_POOL_TYPE_24                0x24U
 #define FUXI_H16_POOL_TYPE_25                0x25U
-#define FUXI_H16_POOL_TYPE_26                0x26U
+#define FUXI_H16_POOL_TYPE_AUX_META          0x26U /* Aux Meta (0x010d +0x140, size +0x144 = 0x4000) */
 #define FUXI_H16_POOL_TYPE_DEGHOST_B         0x27U
 #define FUXI_H16_POOL_TYPE_29                0x29U
 #define FUXI_H16_POOL_TYPE_PREPOST_LTM_THUMB 0x2AU
 #define FUXI_H16_POOL_TYPE_2C                0x2CU
 #define FUXI_H16_POOL_TYPE_WSEG_THUMB        0x2DU
+
+/* Proven 0x010d metadata pool buffer sizes (H16ISP 0x24ebc46f8..0x24ebc478c):
+ *   - META/StillMeta: 0x16000 B (90,112 B -> 'yuvf'/'yuvs' 5633x8, bpr=11328 -> 90,624 B;
+ *     fits all 7 populated slots through Slot 13 OIS ending at 0x149E0 B with 5,664 B margin).
+ *   - PDE/Aux Meta:   0x4000 B (16,384 B). */
+#define FUXI_H16_META_BUF_SIZE               0x16000U
+#define FUXI_H16_AUX_META_BUF_SIZE           0x04000U
 
 /* Stable pool IDs assigned per channel ((ch << 8) | ptype) so pool_type 0x00..0xFF never collides */
 #define FUXI_H16_MAKE_POOL_ID(ch, ptype)    ((uint16_t)(((uint32_t)(ch) << 8) | ((uint32_t)(ptype) & 0xFFU)))
@@ -386,10 +397,11 @@ typedef struct FuxiH16SelectorSpec {
     uint32_t flags;
 } FuxiH16SelectorSpec;
 
-/* SEL 13: GetClockInfo (16 bytes) */
+/* SEL 13: GetClockInfo (16 bytes; H16ISP 0x24eb97098 / 0x24ebfe39c..0x24ebfe454:
+ * {mach_absolute_time(), mach_continuous_time()} in 24 MHz Mach ticks). */
 typedef struct FuxiH16ClockInfo {
     uint64_t mach_absolute;
-    uint64_t continuous_delta;
+    uint64_t mach_continuous;
 } FuxiH16ClockInfo;
 
 /* SEL 14: GetChannelInfo (156 bytes, exact V57AP layout at pChannels[ch] + 0x13ac) */
@@ -467,7 +479,7 @@ typedef struct FuxiH16CispCmdHeader {
 
 /* CISP_CMD 0x0116 pool ID descriptor (32 bytes each, starting at reply +0x10) */
 typedef struct FuxiH16PoolEntry {
-    uint16_t pool_type;         /* +0x00: 0=meta, 1=video, 2=preview, 3=still, 4=stillRaw, 8=stillMeta */
+    uint16_t pool_type;         /* +0x00: authentic 0x269339dd0 enum (0=META, 1=PRIMARY, 2=FD, 3=RAW, 7=STILL, 8=STILL_META, 9=SECONDARY, ...) */
     uint16_t pool_id;           /* +0x02 */
     uint32_t words[7];          /* +0x04..0x1f */
 } FuxiH16PoolEntry;

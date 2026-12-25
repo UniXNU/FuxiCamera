@@ -60,7 +60,9 @@ volatile int32_t native_camera_hw_stats[12];
 
 namespace {
 
-constexpr size_t   kMaxTotalCamDmaBytes = 256u * 1024u * 1024u;
+/* Multi-cam simultaneous DMA budget: ch0 (~153 MiB) + ch4 (~143 MiB) + icpHfiUncached (7 MiB)
+ * = ~303 MiB, plus Tele pre-warm (~120 MiB) = ~423 MiB -> 512 MiB cap. */
+constexpr size_t   kMaxTotalCamDmaBytes = 512u * 1024u * 1024u;
 constexpr uint64_t kDmaMask36Page       = 0x0000000FFFFFF000ull; /* 36-bit PA (SM8550 apps_smmu OAS=36), 4 KiB aligned */
 constexpr uint64_t kDmaMask40Page       = 0x000000FFFFFFF000ull; /* 40-bit PA, 4 KiB aligned */
 constexpr uint32_t kDefaultTcsIdx       = 2u;
@@ -1445,6 +1447,21 @@ extern "C" int qcom_camera_submit_zero_copy_job(uint32_t idx, const QcomCamZeroC
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !target) return -1;
     IOLockLock(gCam.streamLock[idx]);
     const int rc = qcom_cam_pipeline_queue_zc_target(&gCam.pipe, idx, target);
+    IOLockUnlock(gCam.streamLock[idx]);
+    return rc;
+}
+
+extern "C" int qcom_camera_attach_zero_copy_video(uint32_t idx, uint64_t primary_cookie,
+                                                  const QcomCamZeroCopyTarget *video_fields)
+{
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !video_fields) return -1;
+    IOLockLock(gCam.streamLock[idx]);
+    const int rc = qcom_cam_pipeline_attach_zc_video(
+        &gCam.pipe, idx, primary_cookie,
+        video_fields->video_y_iova, video_fields->video_uv_iova,
+        video_fields->video_y_stride, video_fields->video_uv_stride,
+        video_fields->video_width, video_fields->video_height,
+        video_fields->video_pixel_format, video_fields->video_job_cookie);
     IOLockUnlock(gCam.streamLock[idx]);
     return rc;
 }
