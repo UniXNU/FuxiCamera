@@ -662,6 +662,8 @@ typedef struct QcomCamStripingCfg {
     uint32_t out_height;
     uint32_t disp_width;
     uint32_t disp_height;
+    uint32_t video_width;
+    uint32_t video_height;
     uint32_t app_width;
     uint32_t app_height;
     uint8_t  num_passes;      /* 1 = Full only; 4 = Full+DS4+DS16+DS64 */

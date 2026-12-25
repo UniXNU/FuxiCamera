@@ -39,7 +39,7 @@ extern "C" {
 #define QCOM_CAM_ICP_CSR_GP2_HOST_INIT     0x0028U /* Host writes 1 AFTER GP_4..GP_18 + wmb */
 #define QCOM_CAM_ICP_CSR_GP3_FW_INIT_DONE  0x002CU /* Host polls == 1 (timeout 1.5 s) */
 #define QCOM_CAM_ICP_CSR_GP4_SHARED_ADDR   0x0030U /* 0xC0800000 */
-#define QCOM_CAM_ICP_CSR_GP5_SHARED_SIZE   0x0034U /* 0x38400000 (900 MiB) */
+#define QCOM_CAM_ICP_CSR_GP5_SHARED_SIZE   0x0034U /* 0x20000000 (512 MiB) */
 #define QCOM_CAM_ICP_CSR_GP6_QTBL_ADDR     0x0038U /* 0xC0100000 */
 #define QCOM_CAM_ICP_CSR_GP7_SECHEAP_ADDR  0x003CU /* 0xC0000000 */
 #define QCOM_CAM_ICP_CSR_GP8_SECHEAP_SIZE  0x0040U /* 0x00100000 (1 MiB) */
@@ -47,7 +47,7 @@ extern "C" {
 #define QCOM_CAM_ICP_CSR_GP10_SFR_ADDR     0x0048U /* 0xC0500000 */
 #define QCOM_CAM_ICP_CSR_GP11_QDSS_ADDR    0x004CU /* 0xC0700000 */
 #define QCOM_CAM_ICP_CSR_GP12_QDSS_SIZE    0x0050U /* 0x00100000 (1 MiB) */
-#define QCOM_CAM_ICP_CSR_GP13_IO1_ADDR     0x0054U /* 0xF8C00000 */
+#define QCOM_CAM_ICP_CSR_GP13_IO1_ADDR     0x0054U /* 0xE0800000 */
 #define QCOM_CAM_ICP_CSR_GP14_IO1_SIZE     0x0058U
 #define QCOM_CAM_ICP_CSR_GP15_IO2_ADDR     0x005CU
 #define QCOM_CAM_ICP_CSR_GP16_IO2_SIZE     0x0060U
@@ -90,9 +90,9 @@ extern "C" {
 #define QCOM_CAM_ICP_IOVA_QDSS             0xC0700000U
 #define QCOM_CAM_ICP_SIZE_QDSS             0x00100000U /* 1 MiB */
 #define QCOM_CAM_ICP_IOVA_SHARED           0xC0800000U
-#define QCOM_CAM_ICP_SIZE_SHARED           0x38400000U /* 900 MiB */
-#define QCOM_CAM_ICP_IOVA_IO1              0xF8C00000U
-#define QCOM_CAM_ICP_SIZE_IO1_32BIT        0x07300000U /* 115 MiB 32-bit fast-slot */
+#define QCOM_CAM_ICP_SIZE_SHARED           0x20000000U /* 512 MiB (matches QCOM_CAM_SMMU_ICP_SHARED_SIZE) */
+#define QCOM_CAM_ICP_IOVA_IO1              0xE0800000U /* Matches QCOM_CAM_SMMU_ICP_IO32_BASE */
+#define QCOM_CAM_ICP_SIZE_IO1_32BIT        0x1F700000U /* 503 MiB 32-bit fast-slot (0xE080_0000..0xFFEF_FFFF) */
 #define QCOM_CAM_ICP_IOVA_FWUNCACHED       0xC0000000U
 #define QCOM_CAM_ICP_SIZE_FWUNCACHED       0x00700000U /* 7 MiB */
 
@@ -984,9 +984,9 @@ typedef struct QcomCamIcpMemMap {
     uint32_t qdss_iova;        /* Default: 0xC0700000 */
     uint32_t qdss_size;        /* Default: 0x00100000 */
     uint32_t shared_iova;      /* Default: 0xC0800000 */
-    uint32_t shared_size;      /* Default: 0x38400000 */
-    uint32_t io1_iova;         /* Default: 0xF8C00000 */
-    uint32_t io1_size;         /* Default: 0x07300000 */
+    uint32_t shared_size;      /* Default: 0x20000000 */
+    uint32_t io1_iova;         /* Default: 0xE0800000 */
+    uint32_t io1_size;         /* Default: 0x1F700000 */
     uint32_t io2_iova;         /* Default: 0 */
     uint32_t io2_size;         /* Default: 0 */
 } QcomCamIcpMemMap;

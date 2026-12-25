@@ -348,22 +348,27 @@ static const uint16_t kV57SensorDimH[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
     (uint16_t)S5K3K1_4X3_RAW_HEIGHT, /* QCOM_CAM_REAR_TELE  (ch1, 0x0973) */
 };
 
-static const uint16_t kPoolTypes[20] QCOM_CAM_RO_DATA = {
+/* Authentic V57AP H16ISP 0x0116 poolType enum (0x269339dd0) */
+static const uint16_t kPoolTypes[24] QCOM_CAM_RO_DATA = {
     FUXI_H16_POOL_TYPE_META,
-    FUXI_H16_POOL_TYPE_VIDEO,
-    FUXI_H16_POOL_TYPE_PREVIEW,
+    FUXI_H16_POOL_TYPE_PRIMARY,
+    FUXI_H16_POOL_TYPE_FD,
+    FUXI_H16_POOL_TYPE_RAW,
+    FUXI_H16_POOL_TYPE_INTERMEDIATE,
     FUXI_H16_POOL_TYPE_STILL,
-    FUXI_H16_POOL_TYPE_STILL_RAW,
     FUXI_H16_POOL_TYPE_STILL_META,
-    FUXI_H16_POOL_TYPE_13,
+    FUXI_H16_POOL_TYPE_SECONDARY,
+    FUXI_H16_POOL_TYPE_STILL_YCC,
+    FUXI_H16_POOL_TYPE_PDE_META,
     FUXI_H16_POOL_TYPE_1A,
+    FUXI_H16_POOL_TYPE_SIFR_AUX,
     FUXI_H16_POOL_TYPE_20,
     FUXI_H16_POOL_TYPE_21,
     FUXI_H16_POOL_TYPE_DEGHOST_A,
     FUXI_H16_POOL_TYPE_23,
     FUXI_H16_POOL_TYPE_24,
     FUXI_H16_POOL_TYPE_25,
-    FUXI_H16_POOL_TYPE_26,
+    FUXI_H16_POOL_TYPE_AUX_META,
     FUXI_H16_POOL_TYPE_DEGHOST_B,
     FUXI_H16_POOL_TYPE_29,
     FUXI_H16_POOL_TYPE_PREPOST_LTM_THUMB,
@@ -746,9 +751,18 @@ uint16_t fuxi_h16_fill_ch_info_cmd_plat(uint32_t plat_id, uint32_t ch, uint32_t 
     wr_u32(buf, 0x34U, ci.field60);
     wr_u8(buf,  0x3CU, (uint8_t)(ci.field70 & 0xFFU));
     wr_u32(buf, 0x60U, ncfg);
+    /* Authentic 0x010d ChannelInfo metadata pool IDs & sizes (H16ISP 0x24ebc9108..0x24ebc9138,
+     * 0x24ebfda64..0x24ebfda68, 0x24ebfcae4, 0x24ec07bcc, 0x24ebc46f8..0x24ebc478c):
+     *   +0x064: META poolID (pt = 0x00), +0x068: 0x16000 B (90,112 B -> 'yuvf'/'yuvs' 5633x8, bpr=11328)
+     *   +0x074: 0xFFFFFFFFU (cleanly skips unused poolType=3 at 0x24ebc4788: cmn w2, #1; b.eq skip)
+     *   +0x0c4: StillMeta poolID (pt = 0x08) */
+    wr_u32(buf, 0x64U, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_META));
+    wr_u32(buf, 0x68U, FUXI_H16_META_BUF_SIZE);
+    wr_u32(buf, 0x74U, 0xFFFFFFFFU);
     memcpy(buf + 0x84U, ci.sensor_sn, sizeof(ci.sensor_sn));
     wr_u16(buf, 0x9CU, ci.field84);
     memcpy(buf + 0x9EU, ci.module_sn, sizeof(ci.module_sn));
+    wr_u32(buf, 0xC4U, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_STILL_META));
     wr_u16(buf, 0xD0U, ci.field74);
     wr_u32(buf, 0xD4U, ci.field78);
     wr_u8(buf,  0xFCU, (uint8_t)(int8_t)ci.field80);
@@ -766,6 +780,9 @@ uint16_t fuxi_h16_fill_ch_info_cmd_plat(uint32_t plat_id, uint32_t ch, uint32_t 
         }
         /* +0x100 SecondaryScalerMaxWidth (H16ISP 0x24ec73e0c: MaxScalingFactor = min(+0x100/sensorOutW, 1.0f)). */
         wr_u32(buf, 0x100U, max_cfg_w);
+        /* +0x108/+0x10c PDE_META poolID (pt = 0x19) & size (0x4000 B) (H16ISP 0x24ebc46f8..0x24ebc478c). */
+        wr_u32(buf, 0x108U, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_PDE_META));
+        wr_u32(buf, 0x10CU, FUXI_H16_AUX_META_BUF_SIZE);
         /* +0x110 PrimaryScaler crop width alignment & +0x114 output width alignment (H16ISP 0x24eba9a88/0x24ebaaf84).
          * Linear 4:2:0 NV12 on Titan 780 requires even (multiple-of-2) width. */
         wr_u32(buf, 0x110U, 2U);
@@ -778,6 +795,9 @@ uint16_t fuxi_h16_fill_ch_info_cmd_plat(uint32_t plat_id, uint32_t ch, uint32_t 
         wr_u8(buf,  0x138U, 1U);
         /* V57 ANST / SemanticMask version (0x24eb974d8): major=2, minor=1 -> 2.1f >= 2.1f ([ch+0xbf1]=1). */
         wr_u32(buf, 0x13CU, FUXI_H16_ANST_VERSION_2_1);
+        /* +0x140/+0x144 Aux Meta poolID (pt = 0x26) & size (0x4000 B) (H16ISP 0x24ebc46f8..0x24ebc478c). */
+        wr_u32(buf, 0x140U, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_AUX_META));
+        wr_u32(buf, 0x144U, FUXI_H16_AUX_META_BUF_SIZE);
         /* +0x179 intentionally 0: linear uncompressed pixel formats (420f/420v/xf20/x420). */
     }
     memcpy(buf + 0x150U, ci.camera_snum, sizeof(ci.camera_snum));
@@ -838,7 +858,14 @@ int fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConf
                                       ? FUXI_H16_RAW_BIT_DEPTH_8
                                       : FUXI_H16_RAW_BIT_DEPTH_10;
 
-    /* Exact H16ISP.mediacapture InitSupportedFormatsForCaptureStream (0x24ec726a4) offsets. */
+    /* Exact H16ISP.mediacapture InitSupportedFormatsForCaptureStream (0x24ec726a4) & poolID offsets:
+     *   +0x14 (wire +0x24): PrimaryScaler   (0x24ec05528, 0x24ebc978c) -> pt = 0x01
+     *   +0x3c (wire +0x4c): RAW             (0x24ebc9044->0x24ebc9a68) -> pt = 0x03
+     *   +0x54 (wire +0x64): IntermediateTap (0x24ec5f5dc)              -> pt = 0x06
+     *   +0x58 (wire +0x68): StillImage      (0x24ebfd868, 0x24ebfeee4) -> pt = 0x07
+     *   +0x60 (wire +0x70): SecondaryScaler (0x24ec1b774)              -> pt = 0x09
+     *   +0x78 (wire +0x88): StillYCC        (0x24ec610e8)              -> pt = 0x13
+     *   +0xa0 (wire +0xb0): SIFR/Aux        (0x24ebc9a78)              -> pt = 0x1d */
     wr_u16(b, 0x00U, spec->width);                 /* sensorOutWidth */
     wr_u16(b, 0x02U, spec->height);                /* sensorOutHeight */
     wr_u16(b, 0x04U, spec->full_width);            /* fullResWidth (STRICTLY non-zero!) */
@@ -847,21 +874,26 @@ int fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConf
     wr_u16(b, 0x0AU, (uint16_t)spec->bin_enum);    /* VideoBinningFactorVertical   (log2: 0=1x, 1=2x, 2=4x) */
     wr_u32(b, 0x0CU, max_fps << 8);                /* VideoMaxFrameRate (Q24.8; bit-7 clean) */
     wr_u32(b, 0x10U, min_fps << 8);                /* VideoMinFrameRate (Q24.8) */
-    wr_u32(b, 0x14U, m->line_length_pclk);         /* Sensor line length pclk */
-    wr_u32(b, 0x18U, m->frame_length_lines);       /* Sensor frame length lines */
+    wr_u32(b, 0x14U, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_PRIMARY));
+    wr_u32(b, 0x3CU, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_RAW));
     const uint32_t nds_mask = (cnt >= 32U) ? 0xFFFFFFFFU : ((1U << cnt) - 1U);
     wr_u32(b, 0x40U, nds_mask);                    /* NondisruptiveSwitchingConfigMask (H16ISP 0x24eb95c4c->0x24eb9f958) */
     wr_u32(b, 0x48U, bit_depth);                   /* VideoRawBitDepth enum (1 = 10-bit) */
+    wr_u32(b, 0x54U, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_INTERMEDIATE));
+    wr_u32(b, 0x58U, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_STILL));
     wr_u8(b,  0x5CU, 0U);                          /* SensorHDRMode (0 = standard; V57 requires SensorHDR==False) */
+    wr_u32(b, 0x60U, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_SECONDARY));
     wr_u32(b, 0x64U, max_integ_us);                /* VideoMaxIntegrationTime (us) */
     wr_u32(b, 0x68U, min_integ_us);                /* VideoMinIntegrationTime (us) */
     wr_u32(b, 0x6CU, iso_base);                    /* ISOBase (plain unsigned int: 50 / 100) */
     wr_u16(b, 0x70U, max_gain_q8);                 /* DefaultAEMaxGain (Q8.8) */
+    wr_u32(b, 0x78U, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_STILL_YCC));
     wr_u8(b,  0x7CU, 0U);                          /* 2x horizontal width doubling disabled */
     wr_u32(b, 0x88U, (uint32_t)spec->width);       /* SensorWidth / VideoMaxWidth */
     wr_u32(b, 0x8CU, (uint32_t)spec->height);      /* SensorHeight / VideoMaxHeight */
     wr_u16(b, 0x90U, (uint16_t)spec->sifr_en);     /* SIFREnabled */
     wr_u16(b, 0x92U, (uint16_t)spec->sifr_bin);    /* SIFRBinningFactor */
+    wr_u32(b, 0xA0U, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_SIFR_AUX));
     wr_u8(b,  0xA4U, spec->quadra_bin);            /* QuadraBinningFactor (2 on 48MP cfg[2], else 0) */
     /* +0xd0 (w52) intentionally 0: linear uncompressed 420f/420v/BGRA (no Apple tile compression). */
     return 1;
@@ -907,9 +939,15 @@ uint32_t fuxi_h16_build_pool_reply(uint32_t ch, FuxiH16PoolEntry *entries, uint3
         uint32_t flags_18 = 4U;
 
         if (pt == FUXI_H16_POOL_TYPE_META || pt == FUXI_H16_POOL_TYPE_STILL_META) {
-            w = 16384U;
-            h = 1U;
-            stride = 16384U;
+            /* Matches 0x010d +0x068 = 0x16000 B (90,112 B): 'yuvf'/'yuvs' 5633x8, bpr=11328 -> 90,624 B. */
+            w = 5633U;
+            h = 8U;
+            stride = 11328U;
+        } else if (pt == FUXI_H16_POOL_TYPE_PDE_META || pt == FUXI_H16_POOL_TYPE_AUX_META) {
+            /* Matches 0x010d +0x10c/+0x144 = 0x4000 B (16,384 B). */
+            w = 1024U;
+            h = 8U;
+            stride = 2048U;
         } else if (pt == FUXI_H16_POOL_TYPE_PREPOST_LTM_THUMB ||
                    pt == FUXI_H16_POOL_TYPE_2C ||
                    pt == FUXI_H16_POOL_TYPE_WSEG_THUMB) {
@@ -926,7 +964,7 @@ uint32_t fuxi_h16_build_pool_reply(uint32_t ch, FuxiH16PoolEntry *entries, uint3
             h = 480U;
             stride = w;
             flags_18 = 0x23U;
-        } else if (pt == FUXI_H16_POOL_TYPE_STILL_RAW) {
+        } else if (pt == FUXI_H16_POOL_TYPE_RAW) {
             stride = ((w * 10U) + 7U) / 8U;
         }
 
@@ -2059,7 +2097,7 @@ int fuxi_h16_ctrl_ch_wants_still(const FuxiH16Controller *ctrl, uint32_t ch,
     if (ctrl == NULL || ch >= FUXI_H16_MAX_CHANNELS) return 0;
     const FuxiH16ChState *cs = &ctrl->ch[ch];
     const int is_still = (pool_type == FUXI_H16_POOL_TYPE_STILL ||
-                          pool_type == FUXI_H16_POOL_TYPE_STILL_RAW ||
+                          pool_type == FUXI_H16_POOL_TYPE_STILL_YCC ||
                           cs->still_pending_frames > 0U ||
                           cs->capture_path == (uint8_t)FUXI_H16_PATH_STILL) ? 1 : 0;
     if (is_still) {
@@ -2512,7 +2550,9 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
     switch (opcode) {
     case FUXI_CISP_CMD_SYS_INFO_GET:
         if (size >= 16U) {
-            wr_u32(buf, 8U, 600000000U);
+            /* H16ISP 0x24eb8f2a8..0x24eb8f41c: timeStampFrequency = 24 MHz (clockScale == 1.0,
+             * matching SM8550 24 MHz Mach timebase and META Slot 0 +0x188). */
+            wr_u32(buf, 8U, 24000000U);
             wr_u32(buf, 12U, ctrl->num_channels);
         }
         break;
@@ -3423,10 +3463,13 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
                 cs->capture_path = (uint8_t)FUXI_H16_PATH_VIDEO;
             }
             const QcomCamSensorId phys = (QcomCamSensorId)st;
-            const QcomCamModeId mode = fuxi_h16_select_mode_for_fps(
-                phys, fps, (cs->capture_path == (uint8_t)FUXI_H16_PATH_STILL) ? 1 : 0,
-                cs->out_w, cs->out_h);
-            if (!cs->tele_zoom_active) {
+            const QcomCamSensorModeDesc *cur = qcom_cam_sensor_mode_desc(phys, cs->base_mode);
+            /* Preserve the 0x0107-selected sensor mode (e.g. 4:3 Photo STILL_4_3_30) whenever it
+             * already supports the requested FPS; only switch when fps exceeds cur->max_fps! */
+            if (!cs->tele_zoom_active && (cur == NULL || fps > cur->max_fps)) {
+                const QcomCamModeId mode = fuxi_h16_select_mode_for_fps(
+                    phys, fps, (cs->capture_path == (uint8_t)FUXI_H16_PATH_STILL) ? 1 : 0,
+                    cs->out_w, cs->out_h);
                 cs->base_mode = mode;
                 if (!(ch == FUXI_H16_CH_REAR_WIDE && cs->zoom_q8 >= FUXI_H16_ZOOM_2X_ISZ_Q8 && fps <= 30U)) {
                     if (cs->active_mode != mode) {

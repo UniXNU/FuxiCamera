@@ -161,6 +161,7 @@ int main()
     assert(epoch == 1U);
     assert(sendCmd(ctrl, 2U, 0U, FUXI_CISP_CMD_SYS_INFO_GET, 0U, cmd, 28U) == FUXI_H16_RC_NO_POWER);
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_SYS_INFO_GET, 0U, cmd, 28U) == FUXI_H16_RC_SUCCESS);
+    assert(mockGetLe32(cmd + 8U) == 24000000U); /* P0 #4: 24 MHz timeStampFrequency (clockScale == 1.0) */
     assert(mockGetLe32(cmd + 12U) == 6U);
 
     /* 2. Authentic V57AP discovery + 47 SensorConfigs + 0x0814/0x0d02/0x200b/0x7005/0x7002 */
@@ -430,6 +431,7 @@ int main()
     uint32_t warmP = 0U;
     assert(fuxi_h16_ctrl_ch_wants_still(ctrl, 0U, FUXI_H16_POOL_TYPE_STILL, &useFlash, &warmP) == 1);
     assert(useFlash == 1 && warmP == 700U);
+    assert(fuxi_h16_ctrl_ch_wants_still(ctrl, 0U, FUXI_H16_POOL_TYPE_STILL_YCC, &useFlash, &warmP) == 1);
 
     /* Pin zero-copy still IOSurface in SMMU NC-OS -> Path C BPS 680 -> IPE 680 STILL_OUT! */
     QcomCamSmmuSgSeg stillSeg = { 0x0000000320000000ULL, 1920ULL * 1088ULL + 1920ULL * 544ULL };
@@ -854,6 +856,38 @@ int main()
         assert(mockGetLe32(gdcBuf + 0x890U) == FUXI_H16_GDC_CX_TELE_F32 &&
                mockGetLe32(gdcBuf + 0x894U) == FUXI_H16_GDC_CY_TELE_F32);
         free(gdcBuf);
+
+        /* P0 #5: 0x0208 SetMaxFrameRate preserves 0x0107 4:3 Photo mode (STILL_4_3_30) at 30fps,
+         * and switches cleanly to VIDEO_16_9_60 when fps exceeds cur->max_fps (60fps)! */
+        for (size_t ci = 0U; ci < 3U; ++ci) {
+            const uint32_t ch = v57Chs[ci];
+            const uint32_t st = v57Streams[ci];
+            mockPutLe32(cmd + 0x0CU, 0U); /* cfg[0] -> QCOM_CAM_MODE_STILL_4_3_30 on Wide/Ultra/Front */
+            assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_SET_CONFIG, ch, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+            assert(ctrl->ch[ch].base_mode == QCOM_CAM_MODE_STILL_4_3_30);
+            assert(qcom_camera_get_mode(st) == QCOM_CAM_MODE_STILL_4_3_30);
+
+            mockPutLe32(cmd + 0x0CU, 30U << 8); /* 30 fps <= STILL_4_3_30 max_fps(30) -> MUST preserve 4:3! */
+            assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_SET_MAX_FRAMERATE, ch, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+            assert(ctrl->ch[ch].base_mode == QCOM_CAM_MODE_STILL_4_3_30);
+            assert(ctrl->ch[ch].active_mode == QCOM_CAM_MODE_STILL_4_3_30);
+            assert(qcom_camera_get_mode(st) == QCOM_CAM_MODE_STILL_4_3_30);
+
+            mockPutLe32(cmd + 0x0CU, 60U << 8); /* 60 fps > 30 -> switches to VIDEO_16_9_60! */
+            assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_SET_MAX_FRAMERATE, ch, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+            assert(ctrl->ch[ch].base_mode == QCOM_CAM_MODE_VIDEO_16_9_60);
+            assert(ctrl->ch[ch].active_mode == QCOM_CAM_MODE_VIDEO_16_9_60);
+            assert(qcom_camera_get_mode(st) == QCOM_CAM_MODE_VIDEO_16_9_60);
+        }
+
+        /* P0 #1: fuxi_h16_ctrl_ch_wants_still() uses authentic 0x07 (STILL) / 0x13 (STILL_YCC), NOT 0x03 (RAW)! */
+        ctrl->ch[0].still_pending_frames = 0U;
+        ctrl->ch[0].capture_path = static_cast<uint8_t>(FUXI_H16_PATH_PREVIEW);
+        assert(fuxi_h16_ctrl_ch_wants_still(ctrl, 0U, FUXI_H16_POOL_TYPE_PRIMARY, nullptr, nullptr) == 0);
+        assert(fuxi_h16_ctrl_ch_wants_still(ctrl, 0U, FUXI_H16_POOL_TYPE_SECONDARY, nullptr, nullptr) == 0);
+        assert(fuxi_h16_ctrl_ch_wants_still(ctrl, 0U, FUXI_H16_POOL_TYPE_RAW, nullptr, nullptr) == 0);
+        assert(fuxi_h16_ctrl_ch_wants_still(ctrl, 0U, FUXI_H16_POOL_TYPE_STILL, nullptr, nullptr) == 1);
+        assert(fuxi_h16_ctrl_ch_wants_still(ctrl, 0U, FUXI_H16_POOL_TYPE_STILL_YCC, nullptr, nullptr) == 1);
     }
 
     assert(fuxi_h16_ctrl_power_off(ctrl) == FUXI_H16_RC_SUCCESS);

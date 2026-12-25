@@ -76,7 +76,7 @@ static int pipeline_done_push(QcomCamPipeline *p, uint32_t stream_idx,
             p->done_ring[slot].stream_idx = stream_idx;
             p->done_ring[slot].status     = status;
             p->done_ring[slot].target     = *target;
-            __atomic_or_fetch(&p->done_ready_mask, (1U << slot), __ATOMIC_RELEASE);
+            __atomic_store_n(&p->done_ring[slot].ready, 1U, __ATOMIC_RELEASE);
             return 1;
         }
     }
@@ -718,6 +718,16 @@ static void pipeline_ipe_cfg_record(QcomCamStreamHwState *hw, const QcomCamIpeMu
     hw->ipe_cfg_app_uv_stride  = mo->app_out.uv_stride;
 }
 
+static int pipeline_ipe_has_inflight(const QcomCamStreamHwState *hw)
+{
+    for (uint32_t k = 0U; k < QCOM_CAM_IPE_INFLIGHT_SLOTS; k++) {
+        if (__atomic_load_n(&hw->inflight_ipe_valid[k], __ATOMIC_ACQUIRE) != 0U) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int pipeline_ensure_ipe_configured(QcomCamPipeline *p, uint32_t idx,
                                           const QcomCamZeroCopyTarget *target,
                                           int use_bps_tp10)
@@ -754,6 +764,23 @@ static int pipeline_ensure_ipe_configured(QcomCamPipeline *p, uint32_t idx,
         return 0;
     }
 
+    /* Drain any in-flight IPE frames on this stream BEFORE re-issuing IPE_CONFIG_IO so we never
+     * stomp an active session geometry while earlier hardware frames are still executing! */
+    if (pipeline_ipe_has_inflight(hw)) {
+        uint32_t waited_us = 0U;
+        while (pipeline_ipe_has_inflight(hw) && waited_us < 40000U) {
+            QcomCamIcpIrqEvent iev;
+            if (qcom_cam_icp_handle_irq(&p->icp, &iev) != 0) {
+                continue;
+            }
+            if (p->ops.udelay) p->ops.udelay(p->ops.ctx, 100U);
+            waited_us += 100U;
+        }
+        if (pipeline_ipe_has_inflight(hw)) {
+            return -7; /* In-flight IPE did not drain before geometry change */
+        }
+    }
+
     hw->ipe_io_configured = 0U;
     QcomCamIpeConfigIo *cfg_io = (QcomCamIpeConfigIo *)(void *)(hw->bufs.icp_work_va + QCOM_CAM_ICPW_OFF_IPE_CFG);
     if (qcom_cam_ipe_build_config_io(&mo, cfg_io) != 0) return -4;
@@ -780,6 +807,13 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
     if (!m || !target || !hw->bufs.icp_work_va || hw->bufs.icp_work_bytes < QCOM_CAM_ICP_WORK_SLAB_BYTES) {
         return -1;
+    }
+    /* Guard against silent 32-bit IOVA truncation in ICP HFI frame buffers (all CB_ICP IPE targets
+     * MUST reside in the 32-bit POOL_SURFACE_IO32 aperture < 4 GiB). */
+    if (target->y_iova >= 0x100000000ULL || target->uv_iova >= 0x100000000ULL ||
+        target->video_y_iova >= 0x100000000ULL || target->video_uv_iova >= 0x100000000ULL ||
+        target->app_y_iova >= 0x100000000ULL || target->app_uv_iova >= 0x100000000ULL) {
+        return -7;
     }
     if (pipeline_ensure_ipe_configured(p, idx, target, use_bps_tp10) != 0) return -2;
 
@@ -947,6 +981,8 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     scfg.out_height      = target->height;
     scfg.disp_width      = target->width;
     scfg.disp_height     = target->height;
+    scfg.video_width     = target->video_width;
+    scfg.video_height    = target->video_height;
     scfg.app_width       = target->app_width;
     scfg.app_height      = target->app_height;
     scfg.num_passes      = 1U;
@@ -1849,6 +1885,38 @@ int qcom_cam_pipeline_queue_zc_target(QcomCamPipeline *p, uint32_t idx,
     return 0;
 }
 
+int qcom_cam_pipeline_attach_zc_video(QcomCamPipeline *p, uint32_t idx, uint64_t primary_cookie,
+                                      uint64_t video_y_iova, uint64_t video_uv_iova,
+                                      uint32_t video_y_stride, uint32_t video_uv_stride,
+                                      uint32_t video_width, uint32_t video_height,
+                                      uint32_t video_pixel_format, uint64_t video_job_cookie)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || primary_cookie == 0ULL) return -1;
+    if (video_y_iova == 0ULL || video_uv_iova == 0ULL ||
+        video_y_iova >= 0x100000000ULL || video_uv_iova >= 0x100000000ULL ||
+        video_width < 64U || video_height < 64U ||
+        (video_y_stride & 15U) != 0U || (video_uv_stride & 15U) != 0U) {
+        return -2;
+    }
+    QcomCamStreamHwState *hw = &p->streams[idx].hw;
+    for (uint32_t k = 0U; k < hw->zc_count; k++) {
+        const uint32_t pos = (hw->zc_head + k) % QCOM_CAM_ZC_QUEUE_CAP;
+        QcomCamZeroCopyTarget *t = &hw->zc_queue[pos];
+        if (t->job_cookie == primary_cookie && t->video_y_iova == 0ULL) {
+            t->video_y_iova       = video_y_iova;
+            t->video_uv_iova      = video_uv_iova;
+            t->video_y_stride     = video_y_stride;
+            t->video_uv_stride    = video_uv_stride;
+            t->video_width        = video_width;
+            t->video_height       = video_height;
+            t->video_pixel_format = video_pixel_format;
+            t->video_job_cookie   = video_job_cookie;
+            return 0;
+        }
+    }
+    return -3;
+}
+
 void qcom_cam_pipeline_flush_zc_queue(QcomCamPipeline *p, uint32_t idx, int status)
 {
     if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return;
@@ -2307,11 +2375,11 @@ uint32_t qcom_cam_pipeline_hw_drain_done(QcomCamPipeline *p)
     uint32_t head = __atomic_load_n(&p->done_head, __ATOMIC_ACQUIRE);
     while (head != __atomic_load_n(&p->done_tail, __ATOMIC_ACQUIRE)) {
         const uint32_t slot = head & (QCOM_CAM_HW_DONE_RING_CAP - 1U);
-        if ((__atomic_load_n(&p->done_ready_mask, __ATOMIC_ACQUIRE) & (1U << slot)) == 0U) {
+        if (__atomic_load_n(&p->done_ring[slot].ready, __ATOMIC_ACQUIRE) == 0U) {
             break;
         }
         QcomCamHwDoneItem item = p->done_ring[slot];
-        __atomic_and_fetch(&p->done_ready_mask, ~(1U << slot), __ATOMIC_ACQ_REL);
+        __atomic_store_n(&p->done_ring[slot].ready, 0U, __ATOMIC_RELEASE);
         head++;
         __atomic_store_n(&p->done_head, head, __ATOMIC_RELEASE);
         if (p->done_fn) {
