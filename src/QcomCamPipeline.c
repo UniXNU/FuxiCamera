@@ -1436,13 +1436,29 @@ static void pipeline_snapshot_icp_diag(QcomCamPipeline *p)
     hf->icp_ob_status  = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CIRQ, QCOM_CAM_ICP_CIRQ_OB_IRQ_STATUS);
     hf->icp_ob_mask    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CIRQ, QCOM_CAM_ICP_CIRQ_OB_IRQ_MASK);
     hf->icp_h2i_status = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CIRQ, QCOM_CAM_ICP_CIRQ_HOST2ICP_STATUS);
+    hf->icp_c120       = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CIRQ, 0x0120U);
+    hf->icp_c40        = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CIRQ, 0x0040U);
+    hf->icp_c44        = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CIRQ, 0x0044U);
+    hf->icp_c80        = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CIRQ, 0x0080U);
+    hf->icp_c600       = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CSR,  0x0600U);
     hf->icp_gp9        = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CSR, QCOM_CAM_ICP_CSR_GP9_API_VERSION);
     if (p->icp.mem.qtbl_va) {
+        const volatile QcomCamHfiQHdr *q0h = &p->icp.mem.qtbl_va->qhdr[0];
+        hf->icp_q0_hdr[0] = q0h->qhdr_status;
+        hf->icp_q0_hdr[1] = q0h->qhdr_start_addr;
+        hf->icp_q0_hdr[2] = q0h->qhdr_type;
+        hf->icp_q0_hdr[3] = q0h->qhdr_q_size;
+        hf->icp_q0_hdr[4] = q0h->qhdr_rx_req;
+        hf->icp_q0_hdr[5] = q0h->qhdr_write_idx;
         for (uint32_t q = 0U; q < 3U; q++) {
             const volatile QcomCamHfiQHdr *qh = &p->icp.mem.qtbl_va->qhdr[q];
             hf->icp_q_r[q] = qh->qhdr_read_idx;
             hf->icp_q_w[q] = qh->qhdr_write_idx;
         }
+    }
+    if (p->icp.mem.q0_cmd_va) {
+        hf->icp_q0_w[0] = p->icp.mem.q0_cmd_va[0];
+        hf->icp_q0_w[1] = p->icp.mem.q0_cmd_va[1];
     }
     hf->icp_q2_recs = 0U;
     hf->icp_q2_text[0] = '\0';
@@ -1520,6 +1536,9 @@ int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_p
         p->icp_boot_rc = -41;
         return -4;
     }
+    p->hw_fault.icp_h2i_imm = p->ops.rd32
+                                  ? p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CIRQ, QCOM_CAM_ICP_CIRQ_HOST2ICP_STATUS)
+                                  : 0U;
     pipeline_icp_poll_until_sys_init(p, 150000U); /* 150 ms SYS_INIT_DONE timeout */
     if (__atomic_load_n(&p->icp.sys_init_done, __ATOMIC_ACQUIRE) == 0U) {
         /* SYS_INIT never acknowledged: snapshot ICP + CB_ICP state before shutting down ICP. */
@@ -2794,6 +2813,26 @@ void qcom_cam_pipeline_snapshot_hw_fault(QcomCamPipeline *p, int include_vfe_cdm
                 hf->smmu_far[cb]    = fi.far;
             }
         }
+        hf->smmu_gfsr    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_APPS_SMMU, QCOM_CAM_SMMU_GR0_GFSR);
+        hf->smmu_gfsynr0 = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_APPS_SMMU, QCOM_CAM_SMMU_GR0_GFSYNR0);
+        const uint32_t gf_lo = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_APPS_SMMU, QCOM_CAM_SMMU_GR0_GFAR_LO);
+        const uint32_t gf_hi = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_APPS_SMMU, QCOM_CAM_SMMU_GR0_GFAR_HI);
+        hf->smmu_gfar    = (uint64_t)gf_lo | ((uint64_t)gf_hi << 32);
+
+        const QcomCamSmmuDomain *cdom = &p->smmu.domains[QCOM_CAM_SMMU_CB_CDM];
+        const uint32_t cbi = (uint32_t)cdom->cb_idx;
+        const uint32_t cbb = cdom->cb_mmio_base;
+        const uint32_t gr1 = p->smmu.page_size;
+        hf->cdm_cb_idx   = cbi;
+        hf->cdm_cb_sctlr = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_APPS_SMMU, cbb + QCOM_CAM_SMMU_CB_SCTLR);
+        hf->cdm_cb_tcr   = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_APPS_SMMU, cbb + QCOM_CAM_SMMU_CB_TCR);
+        hf->cdm_cb_cbar  = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_APPS_SMMU, gr1 + QCOM_CAM_SMMU_GR1_CBAR(cbi));
+        const uint32_t tt_lo = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_APPS_SMMU, cbb + QCOM_CAM_SMMU_CB_TTBR0_LO);
+        const uint32_t tt_hi = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_APPS_SMMU, cbb + QCOM_CAM_SMMU_CB_TTBR0_HI);
+        hf->cdm_cb_ttbr0 = (uint64_t)tt_lo | ((uint64_t)tt_hi << 32);
+        const uint32_t cdm_slot = (uint32_t)p->smmu.sid_smr_slot[7];
+        hf->cdm_sid_smr  = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_APPS_SMMU, QCOM_CAM_SMMU_GR0_SMR(cdm_slot));
+        hf->cdm_sid_s2cr = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_APPS_SMMU, QCOM_CAM_SMMU_GR0_S2CR(cdm_slot));
         hf->smmu_snap_valid = 1U;
     }
     if (!include_vfe_cdm) return;
