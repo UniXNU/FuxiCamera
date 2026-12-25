@@ -152,6 +152,13 @@ extern "C" {
 #define SM8550_CPAS_TOP_IPE0_PWR_CTRL      0x0040U
 #define SM8550_CPAS_TOP_BPS_PWR_STATUS     0x0044U
 #define SM8550_CPAS_TOP_BPS_PWR_CTRL       0x0048U
+#define SM8550_CPAS_TOP_QCHANNEL_CTRL      0x005CU /* camera.ko cam780_cpas100_qchannel_info */
+#define SM8550_CPAS_TOP_QCHANNEL_STATUS    0x0060U /* bit 0: Q-channel power-on active */
+
+/* CAMNOC SBM (Side-Band Manager) IRQ registers (camera.ko cam_cpas_v780_100_irq_sbm) */
+#define SM8550_CAMNOC_SBM_ENABLE           0x0240U
+#define SM8550_CAMNOC_SBM_STATUS           0x0248U
+#define SM8550_CAMNOC_SBM_CLEAR            0x0280U
 
 /* ---- APPS SMMU stream ID & mask ---- */
 #define SM8550_CAM_SMMU_SID          0x0800U
@@ -540,6 +547,7 @@ int      qcom_cam_hw_enable_sfe(const QcomCamOps *ops, uint32_t sfe_idx,
 void     qcom_cam_hw_disable_sfe(const QcomCamOps *ops, uint32_t sfe_idx);
 
 /* ---- CAMNOC 13-NIU QoS & Dynamic SmartQoS (camera.ko cam_cpas_v780_100_camnoc_specific) ---- */
+int      qcom_cam_cpas_qchannel_handshake(const QcomCamOps *ops, int power_on, int force_on);
 int      qcom_cam_camnoc_init_qos(const QcomCamOps *ops, QcomCamCamnocQosState *state);
 int      qcom_cam_camnoc_update_smart_qos(const QcomCamOps *ops, QcomCamCamnocQosState *state,
                                           const uint64_t bw_bps[SM8550_CAMNOC_SMART_QOS_RT_WR_CNT],

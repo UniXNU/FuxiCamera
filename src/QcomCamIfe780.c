@@ -1556,22 +1556,12 @@ int qcom_cam_ife780_emit_comp_groups(QcomCamCdmBuf *buf,
 
 int qcom_cam_ife780_reset(const QcomCamOps *ops, uint32_t vfe_region)
 {
-    if (!ops || !ops->wr32 || !ops->rd32) return -1;
-    ops->wr32(ops->ctx, vfe_region, IFE780_TOP_IRQ_MASK_0, 0x80000000U);
-    ops->wr32(ops->ctx, vfe_region, IFE780_GLOBAL_RESET_CMD, IFE780_GLOBAL_RESET_ALL);
-
-    int done = 0;
-    for (uint32_t i = 0U; i < 200U; i++) {
-        const uint32_t st = ops->rd32(ops->ctx, vfe_region, IFE780_TOP_IRQ_STATUS_0);
-        if ((st & 0x80000000U) != 0U) {
-            ops->wr32(ops->ctx, vfe_region, IFE780_TOP_IRQ_CLEAR_0, st);
-            ops->wr32(ops->ctx, vfe_region, IFE780_TOP_IRQ_CMD, 1U);
-            done = 1;
-            break;
-        }
-        if (ops->udelay) ops->udelay(ops->ctx, 50U);
-    }
-    return done ? 0 : -2;
+    if (!ops || !ops->rd32) return -1;
+    /* Verified verbatim in Xiaomi 13 camera.ko:
+     *   - cam_vfe_top_ver4_reset (0xbaa04) is a no-op (VFE780 has no GLOBAL_RESET_CMD IRQ bit 31)
+     *   - cam_vfe_top_ver4_init_hw (0xba964) verifies IFE_HW_VERSION (+0x000, 0x30010000 on fuxi). */
+    const uint32_t ver = ops->rd32(ops->ctx, vfe_region, IFE780_HW_VERSION);
+    return (ver != 0U && ver != 0xFFFFFFFFU) ? 0 : -2;
 }
 
 int qcom_cam_ife780_handle_bus_irq(const QcomCamOps *ops, uint32_t vfe_region,

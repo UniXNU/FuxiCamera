@@ -1582,7 +1582,7 @@ int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_p
         p->hw_fault.icp_c54_imm = 0U;
         p->hw_fault.icp_c80_imm = 0U;
     }
-    pipeline_icp_poll_until_sys_init(p, 150000U); /* 150 ms SYS_INIT_DONE timeout */
+    pipeline_icp_poll_until_sys_init(p, 500000U); /* 500 ms SYS_INIT_DONE timeout */
     if (__atomic_load_n(&p->icp.sys_init_done, __ATOMIC_ACQUIRE) == 0U) {
         /* SYS_INIT never acknowledged: snapshot ICP + CB_ICP state before shutting down ICP. */
         p->icp_gp3_last = p->ops.rd32 ? p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CSR, QCOM_CAM_ICP_CSR_GP3_FW_INIT_DONE) : 0U;
@@ -2928,6 +2928,9 @@ void qcom_cam_pipeline_snapshot_hw_fault(QcomCamPipeline *p, int include_vfe_cdm
         hf->camcc_core_ahb      = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CAMCC, CAMCC_CORE_AHB_CBCR);
         hf->camcc_camnoc_rcgr   = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CAMCC, CAMCC_CAMNOC_AXI_RCGR);
         hf->camcc_fast_ahb_rcgr = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CAMCC, CAMCC_FAST_AHB_RCGR);
+        hf->cpas_qchan_ctrl     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CPAS_TOP, SM8550_CPAS_TOP_QCHANNEL_CTRL);
+        hf->cpas_qchan_status   = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CPAS_TOP, SM8550_CPAS_TOP_QCHANNEL_STATUS);
+        hf->camnoc_sbm_st       = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CAMNOC, SM8550_CAMNOC_SBM_STATUS);
         hf->cdm_snap_valid    = 1U;
     }
 

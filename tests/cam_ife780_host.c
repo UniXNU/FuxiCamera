@@ -133,6 +133,7 @@ static uint32_t mock_ife_rd(const MockCdmState *st, uint32_t ife_idx, uint32_t o
  * Mock MMIO for Direct IFE Reset & BUS_WR Composite-Group IRQ Demux
  * ========================================================================= */
 typedef struct FakeIfeMmio {
+    uint32_t hw_version;
     uint32_t top_irq_mask0;
     uint32_t top_irq_status0;
     uint32_t top_irq_clear0;
@@ -150,6 +151,7 @@ static uint32_t fake_ife_rd32(void *ctx, uint32_t region, uint32_t off)
 {
     FakeIfeMmio *f = (FakeIfeMmio *)ctx;
     assert(region == QCOM_CAM_REG_VFE0 || region == QCOM_CAM_REG_VFE1 || region == QCOM_CAM_REG_VFE2);
+    if (off == IFE780_HW_VERSION) return f->hw_version;
     if (off == IFE780_TOP_IRQ_STATUS_0) {
         if (f->reset_poll_delay > 0U) {
             f->reset_poll_delay--;
@@ -674,10 +676,10 @@ static void test_bus_wr_ubwc_iosurface_and_irq(void)
     assert(mock_ife_rd(st, 0U, IFE780_BUS_COMP_GRP_CFG(3U)) == grps[3]);
     free(st);
 
-    /* Verify Direct MMIO Reset & BUS_WR Composite-Group IRQ Demux */
+    /* Verify VFE780 top init/reset (camera.ko cam_vfe_top_ver4_reset is a no-op; checks HW_VERSION) */
     FakeIfeMmio mmio;
     memset(&mmio, 0, sizeof(mmio));
-    mmio.reset_poll_delay = 2U;
+    mmio.hw_version = 0x30010000U;
     QcomCamOps ops;
     memset(&ops, 0, sizeof(ops));
     ops.ctx    = &mmio;
@@ -686,8 +688,11 @@ static void test_bus_wr_ubwc_iosurface_and_irq(void)
     ops.udelay = fake_udelay;
 
     assert(qcom_cam_ife780_reset(&ops, QCOM_CAM_REG_VFE0) == 0);
-    assert(mmio.global_reset_cmd == IFE780_GLOBAL_RESET_ALL);
-    assert(mmio.top_irq_status0 == 0U);
+    assert(mmio.global_reset_cmd == 0U);
+    assert(mmio.top_irq_mask0 == 0U);
+    mmio.hw_version = 0U;
+    assert(qcom_cam_ife780_reset(&ops, QCOM_CAM_REG_VFE0) == -2);
+    mmio.hw_version = 0x30010000U;
 
     mmio.bus_irq_status0 = IFE780_BUS_IRQ0_RUP_DONE |
                            IFE780_BUS_IRQ0_COMP_GRP(IFE780_COMP_GRP_DISPLAY_FULL) |
