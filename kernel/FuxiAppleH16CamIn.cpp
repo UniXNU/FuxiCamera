@@ -2093,6 +2093,75 @@ public:
         p11 = appendStr(f11, sizeof(f11), p11, "/");
         (void)appendHex32(f11, sizeof(f11), p11, hf.icp_gp[3]);
         setProperty("H16CamHw11", f11);
+
+        char f12[320];
+        f12[0] = '\0';
+        size_t p12 = 0U;
+        p12 = appendStr(f12, sizeof(f12), p12, "csr=");
+        for (uint32_t k = 0U; k < 8U; ++k) {
+            if (k > 0U) p12 = appendStr(f12, sizeof(f12), p12, "/");
+            p12 = appendHex32(f12, sizeof(f12), p12, hf.icp_csr[k]);
+        }
+        p12 = appendStr(f12, sizeof(f12), p12, " c70=");
+        p12 = appendHex32(f12, sizeof(f12), p12, hf.icp_c70);
+        p12 = appendStr(f12, sizeof(f12), p12, "/");
+        p12 = appendHex32(f12, sizeof(f12), p12, hf.icp_c74);
+        p12 = appendStr(f12, sizeof(f12), p12, " c84=");
+        p12 = appendHex32(f12, sizeof(f12), p12, hf.icp_c84);
+        p12 = appendStr(f12, sizeof(f12), p12, "/");
+        p12 = appendHex32(f12, sizeof(f12), p12, hf.icp_c88);
+        p12 = appendStr(f12, sizeof(f12), p12, "/");
+        p12 = appendHex32(f12, sizeof(f12), p12, hf.icp_c8c);
+        p12 = appendStr(f12, sizeof(f12), p12, "/");
+        p12 = appendHex32(f12, sizeof(f12), p12, hf.icp_c90);
+        p12 = appendStr(f12, sizeof(f12), p12, " wd=");
+        for (uint32_t k = 0U; k < 4U; ++k) {
+            if (k > 0U) p12 = appendStr(f12, sizeof(f12), p12, "/");
+            p12 = appendHex32(f12, sizeof(f12), p12, hf.icp_wd[k]);
+        }
+        setProperty("H16CamHw12", f12);
+
+        char f13[320];
+        f13[0] = '\0';
+        size_t p13 = 0U;
+        p13 = appendStr(f13, sizeof(f13), p13, "gcc=");
+        for (uint32_t k = 0U; k < 7U; ++k) {
+            if (k > 0U) p13 = appendStr(f13, sizeof(f13), p13, "/");
+            p13 = appendHex32(f13, sizeof(f13), p13, hf.gcc_cam[k]);
+        }
+        p13 = appendStr(f13, sizeof(f13), p13, " icpc=");
+        p13 = appendHex32(f13, sizeof(f13), p13, hf.camcc_icp_rcgr);
+        p13 = appendStr(f13, sizeof(f13), p13, "/");
+        p13 = appendHex32(f13, sizeof(f13), p13, hf.camcc_icp_cbcr);
+        p13 = appendStr(f13, sizeof(f13), p13, "/");
+        p13 = appendHex32(f13, sizeof(f13), p13, hf.camcc_icp_ahb);
+        p13 = appendStr(f13, sizeof(f13), p13, "/");
+        p13 = appendHex32(f13, sizeof(f13), p13, hf.camcc_drv_ahb);
+        p13 = appendStr(f13, sizeof(f13), p13, "/");
+        p13 = appendHex32(f13, sizeof(f13), p13, hf.camcc_slow_rcgr);
+        p13 = appendStr(f13, sizeof(f13), p13, "/");
+        p13 = appendHex32(f13, sizeof(f13), p13, hf.camcc_slow_cfg);
+        p13 = appendStr(f13, sizeof(f13), p13, "/");
+        p13 = appendHex32(f13, sizeof(f13), p13, hf.camcc_fast_cfg);
+        p13 = appendStr(f13, sizeof(f13), p13, "/");
+        p13 = appendHex32(f13, sizeof(f13), p13, hf.camcc_camnoc_cfg);
+        p13 = appendStr(f13, sizeof(f13), p13, "/");
+        p13 = appendHex32(f13, sizeof(f13), p13, hf.camcc_core_ahb_rb);
+        p13 = appendStr(f13, sizeof(f13), p13, " csid=");
+        p13 = appendU32(f13, sizeof(f13), p13, hf.csid_last_reg);
+        p13 = appendStr(f13, sizeof(f13), p13, "/");
+        p13 = appendHex32(f13, sizeof(f13), p13, hf.csid_last_top);
+        p13 = appendStr(f13, sizeof(f13), p13, "/");
+        p13 = appendHex32(f13, sizeof(f13), p13, hf.csid_last_rx);
+        p13 = appendStr(f13, sizeof(f13), p13, "/");
+        p13 = appendHex32(f13, sizeof(f13), p13, hf.csid_last_ipp);
+        p13 = appendStr(f13, sizeof(f13), p13, "/");
+        p13 = appendHex32(f13, sizeof(f13), p13, hf.csid_last_rdi);
+        p13 = appendStr(f13, sizeof(f13), p13, "/");
+        p13 = appendHex32(f13, sizeof(f13), p13, hf.csid_last_bd);
+        p13 = appendStr(f13, sizeof(f13), p13, "/");
+        (void)appendU32(f13, sizeof(f13), p13, hf.csid_nonsof_cnt);
+        setProperty("H16CamHw13", f13);
     }
 
     void noteCmdFail(uint16_t opcode, uint32_t size, int32_t rc) {
@@ -3194,6 +3263,8 @@ class AppleH16CamInUserClient : public IOUserClient {
     AppleH16CamIn *fProvider = nullptr;
     task_t         fTask = nullptr;
     bool           fIsOpen = false;
+    uint32_t       fPowerRefCount = 0U;
+    uint32_t       fStartedChMask = 0U;
     uint32_t       fClientType = 0U;
     uint32_t       fSyncEpoch = 0U;
     char           fProcName[32]{};
@@ -3254,6 +3325,15 @@ public:
 
     IOReturn clientClose() override {
         if (fProvider) {
+            if (fStartedChMask != 0U) {
+                const uint32_t mask = fStartedChMask;
+                fStartedChMask = 0U;
+                (void)fProvider->handleStopCamera(mask);
+            }
+            while (fPowerRefCount > 0U) {
+                fPowerRefCount--;
+                (void)fProvider->handlePowerOff();
+            }
             fProvider->cleanupClientResources(this, fTask);
             fProvider->publishDiagProperties();
             if (fIsOpen) {
@@ -3366,10 +3446,16 @@ public:
                 static_cast<uint32_t>(args->scalarInput[3]));
             return (rc == kIOReturnSuccess) ? rc : recordAndReturn(selector, 0xFFU, rc);
         }
-        case 11U: /* PowerOnCamera */
-            return recordAndReturn(selector, 0xFFU, fProvider->handlePowerOn(&fSyncEpoch));
-        case 12U: /* PowerOffCamera */
-            return recordAndReturn(selector, 0xFFU, fProvider->handlePowerOff());
+        case 11U: /* PowerOnCamera */ {
+            const IOReturn rc = fProvider->handlePowerOn(&fSyncEpoch);
+            if (rc == kIOReturnSuccess) fPowerRefCount++;
+            return recordAndReturn(selector, 0xFFU, rc);
+        }
+        case 12U: /* PowerOffCamera */ {
+            const IOReturn rc = fProvider->handlePowerOff();
+            if (rc == kIOReturnSuccess && fPowerRefCount > 0U) fPowerRefCount--;
+            return recordAndReturn(selector, 0xFFU, rc);
+        }
         case 13U: /* GetClockInfo -> 16B */ {
             IOLockLock(fProvider->fCtrlLock);
             const bool pwr = (ctrl->powered_on != 0U);
@@ -3501,12 +3587,18 @@ public:
         case 52U: /* PPMAdmissionCheck */
             args->scalarOutput[0] = args->scalarInput[2];
             return recordAndReturn(selector, 0xFFU, kIOReturnSuccess);
-        case 54U: /* StartCamera(channelMask) - supports single & multi-bit masks! */
-            return recordAndReturn(selector, 0xFFU,
-                                   fProvider->handleStartCamera(static_cast<uint32_t>(args->scalarInput[0])));
-        case 55U: /* StopCamera(channelMask) */
-            return recordAndReturn(selector, 0xFFU,
-                                   fProvider->handleStopCamera(static_cast<uint32_t>(args->scalarInput[0])));
+        case 54U: /* StartCamera(channelMask) - supports single & multi-bit masks! */ {
+            const uint32_t ch_mask = static_cast<uint32_t>(args->scalarInput[0]);
+            const IOReturn rc = fProvider->handleStartCamera(ch_mask);
+            if (rc == kIOReturnSuccess) fStartedChMask |= ch_mask;
+            return recordAndReturn(selector, 0xFFU, rc);
+        }
+        case 55U: /* StopCamera(channelMask) */ {
+            const uint32_t ch_mask = static_cast<uint32_t>(args->scalarInput[0]);
+            const IOReturn rc = fProvider->handleStopCamera(ch_mask);
+            if (rc == kIOReturnSuccess) fStartedChMask &= ~ch_mask;
+            return recordAndReturn(selector, 0xFFU, rc);
+        }
         case 68U: /* CreateMultiCameraSession (52B -> 0x3400) */ {
             FuxiH16MultiCamSessionIn mc_in{};
             uint32_t got = 0U;

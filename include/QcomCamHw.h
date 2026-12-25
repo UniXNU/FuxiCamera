@@ -441,6 +441,7 @@ typedef struct QcomCamBringupState {
     uint32_t ife1_cbcr;
     uint32_t ife2_cbcr;
     uint32_t cpas_ahb;
+    uint32_t core_ahb_rb;
     uint32_t camnoc_axi;
     uint32_t cci0_cbcr;
     uint32_t cci1_cbcr;
