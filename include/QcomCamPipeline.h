@@ -286,6 +286,30 @@ typedef struct QcomCamHwFaultDiag {
     uint32_t icp_c600;
     uint32_t icp_q0_hdr[6];
     uint32_t icp_q0_w[2];
+    uint32_t smmu_scr0;
+    uint32_t cdm_cb_cba2r;
+    uint32_t cdm_cb_tcr2;
+    uint32_t cdm_cb_mair0;
+    uint64_t cdm0_walk_pte;
+    uint32_t camcc_cpas_ahb;
+    uint32_t camcc_cpas_fast_ahb;
+    uint32_t camcc_camnoc_axi;
+    uint32_t camcc_core_ahb;
+    uint32_t camcc_camnoc_rcgr;
+    uint32_t camcc_fast_ahb_rcgr;
+    uint32_t cdm_titan_ver;
+    uint32_t cdm_core_dbug;
+    uint32_t cdm_comp_wait0;
+    uint32_t cdm_comp_wait1;
+    uint32_t cdm_fifo_base_rb;
+    uint32_t cdm_fifo_len_rb;
+    uint32_t icp_c50_imm;
+    uint32_t icp_c54_imm;
+    uint32_t icp_c80_imm;
+    uint32_t icp_c50_end;
+    uint32_t icp_c54_end;
+    uint32_t icp_c124_end;
+    uint32_t icp_gp[4];
 } QcomCamHwFaultDiag;
 
 /* Per-stream internal WB-IS hardware DMA workspace attached before start_hw_zero_copy */

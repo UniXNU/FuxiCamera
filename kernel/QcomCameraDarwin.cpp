@@ -1654,9 +1654,10 @@ extern "C" int qcom_camera_start(uint32_t idx)
                             : -99;
         const uint32_t *cw = reinterpret_cast<const uint32_t *>(w.cdm[0].va);
         for (uint32_t k = 0u; k < 4u; k++) hf.cdm0_w[k] = cw ? cw[k] : 0u;
-        hf.cdm0_pa      = w.cdm[0].pa;
-        hf.cdm0_walk_rc = wrc;
-        hf.cdm0_walk_pa = walk_pa;
+        hf.cdm0_pa       = w.cdm[0].pa;
+        hf.cdm0_walk_rc  = wrc;
+        hf.cdm0_walk_pa  = walk_pa;
+        hf.cdm0_walk_pte = walk_pte;
 #if defined(__aarch64__) && !defined(QCOM_CAM_HOST_STUB)
         if (w.cdm[0].va != nullptr) {
             uint64_t par = 0ull;
