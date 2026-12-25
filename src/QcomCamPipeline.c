@@ -1444,6 +1444,36 @@ static void pipeline_snapshot_icp_diag(QcomCamPipeline *p)
             hf->icp_q_w[q] = qh->qhdr_write_idx;
         }
     }
+    hf->icp_q2_recs = 0U;
+    hf->icp_q2_text[0] = '\0';
+    if (p->icp.mem.q2_dbg_va) {
+        const uint32_t w2 = hf->icp_q_w[2];
+        const uint32_t raw_n = (w2 < 16U) ? w2 : 16U;
+        for (uint32_t k = 0U; k < raw_n; k++) {
+            hf->icp_q2_raw[k] = p->icp.mem.q2_dbg_va[k];
+        }
+        /* Copy printable ASCII runs from Q2 directly BEFORE draining (works regardless of HFI framing). */
+        const uint32_t nbytes = (w2 > 0U && w2 <= 0x6400U) ? (w2 * 4U) : 0U;
+        const uint8_t *q2b = (const uint8_t *)p->icp.mem.q2_dbg_va;
+        uint32_t outp = 0U;
+        int prev_sep = 1;
+        for (uint32_t bi = 0U; bi < nbytes && outp + 1U < (uint32_t)sizeof(hf->icp_q2_text); bi++) {
+            const uint8_t c = q2b[bi];
+            if (c >= 0x20U && c <= 0x7EU) {
+                hf->icp_q2_text[outp++] = (char)c;
+                prev_sep = 0;
+            } else if (!prev_sep) {
+                hf->icp_q2_text[outp++] = '|';
+                prev_sep = 1;
+            }
+        }
+        hf->icp_q2_text[outp] = '\0';
+        QcomCamIcpDbgRecord recs[4];
+        uint32_t cnt = 0U;
+        if (qcom_cam_icp_drain_debug_queue(&p->icp, recs, 4U, &cnt) == QCOM_CAM_ICP_OK) {
+            hf->icp_q2_recs = cnt;
+        }
+    }
     if (p->smmu_ready) {
         QcomCamSmmuFaultInfo fi;
         if (qcom_cam_smmu_read_fault(&p->smmu, QCOM_CAM_SMMU_CB_ICP, 0, &fi) == QCOM_CAM_SMMU_OK) {
@@ -1803,7 +1833,8 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
             pxl.epoch0_line = (uint16_t)(m->raw_height / 2U);
             pxl.epoch1_line = (m->raw_height > 32U) ? (uint16_t)(m->raw_height - 32U) : 1U;
             (void)qcom_cam_csid_configure_pxl(&p->ops, core->csid_region, core->ife_idx, &pxl, 1, 1);
-            (void)qcom_cam_ife780_reset(&p->ops, core->vfe_region);
+            const int vrc = qcom_cam_ife780_reset(&p->ops, core->vfe_region);
+            if (c == 0U) p->hw_fault.vfe_rst_rc = vrc;
         }
 
         /* Wire PDAF RDI1 sideband on primary CSID/VFE when sensor supports PD and PD ring is attached */
@@ -2775,6 +2806,18 @@ void qcom_cam_pipeline_snapshot_hw_fault(QcomCamPipeline *p, int include_vfe_cdm
         hf->cdm_bad_ahb_addr  = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_RT_CDM0, QCOM_CAM_CDM_LAST_BAD_AHB_ADDR);
         hf->cdm_core_en       = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_RT_CDM0, QCOM_CAM_CDM_CORE_EN);
         hf->cdm_wait_st       = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_RT_CDM0, QCOM_CAM_CDM_WAIT_STATUS);
+        hf->cdm_ahb_base      = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_RT_CDM0, QCOM_CAM_CDM_CURRENT_USED_AHB_BASE);
+        hf->cdm_last_ahb_data = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_RT_CDM0, QCOM_CAM_CDM_LAST_AHB_DATA);
+        hf->cdm_bad_ahb_data  = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_RT_CDM0, QCOM_CAM_CDM_LAST_BAD_AHB_DATA);
+        hf->cdm_icl_st        = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_RT_CDM0, QCOM_CAM_CDM_ICL_STATUS);
+        hf->cdm_icl_bl        = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_RT_CDM0, QCOM_CAM_CDM_ICL_LAST_INV_BL_BASE);
+        for (uint32_t k = 0U; k < 4U; k++) {
+            hf->cdm_icl_d[k] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_RT_CDM0, QCOM_CAM_CDM_ICL_DATA(k));
+        }
+        hf->cdm_core_cfg      = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_RT_CDM0, QCOM_CAM_CDM_CORE_CFG);
+        hf->cdm_fe_cfg        = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_RT_CDM0, QCOM_CAM_CDM_FE_CFG);
+        hf->cdm_fifo_cfg0     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_RT_CDM0, QCOM_CAM_CDM_BL_FIFO_CFG(0U));
+        hf->cdm_cgc_cfg       = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_RT_CDM0, QCOM_CAM_CDM_CGC_CFG);
         hf->cdm_snap_valid    = 1U;
     }
 
@@ -2785,6 +2828,8 @@ void qcom_cam_pipeline_snapshot_hw_fault(QcomCamPipeline *p, int include_vfe_cdm
              (hw->route.is_dual_ife && hw->route.secondary.vfe_region == QCOM_CAM_REG_VFE0))) {
             hf->vfe_bus_st0    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_IRQ_STATUS_0);
             hf->vfe_bus_st1    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_IRQ_STATUS_1);
+            hf->vfe_core_cfg0  = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_CORE_CFG_0);
+            hf->vfe_top_st0    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_TOP_IRQ_STATUS_0);
             hf->vfe_snap_valid = 1U;
             break;
         }

@@ -1901,6 +1901,23 @@ public:
             p4 = appendHex64(f4, sizeof(f4), p4, hf.smmu_far[cb]);
         }
         setProperty("H16CamHw4", f4);
+
+        char f5[300];
+        f5[0] = '\0';
+        size_t p5 = 0U;
+        p5 = appendStr(f5, sizeof(f5), p5, "ab=");
+        p5 = appendHex32(f5, sizeof(f5), p5, hf.cdm_ahb_base);
+        p5 = appendStr(f5, sizeof(f5), p5, " icl=");
+        p5 = appendHex32(f5, sizeof(f5), p5, hf.cdm_icl_st);
+        p5 = appendStr(f5, sizeof(f5), p5, "/");
+        p5 = appendHex32(f5, sizeof(f5), p5, hf.cdm_icl_d[0]);
+        p5 = appendStr(f5, sizeof(f5), p5, " vrst=");
+        p5 = appendI32(f5, sizeof(f5), p5, hf.vfe_rst_rc);
+        p5 = appendStr(f5, sizeof(f5), p5, " vc0=");
+        p5 = appendHex32(f5, sizeof(f5), p5, hf.vfe_core_cfg0);
+        p5 = appendStr(f5, sizeof(f5), p5, " q2=");
+        p5 = appendStr(f5, sizeof(f5), p5, hf.icp_q2_text);
+        setProperty("H16CamHw5", f5);
     }
 
     void noteCmdFail(uint16_t opcode, uint32_t size, int32_t rc) {
