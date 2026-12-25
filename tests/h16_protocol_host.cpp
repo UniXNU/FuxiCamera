@@ -728,6 +728,77 @@ int main()
     assert(dn > 20U && dn <= FUXI_H16_DIAG_RING_SIZE);
     assert(diagSnap[dn - 1U].sel_or_op == FUXI_CISP_CMD_MULTICAM_SHARED_POOL_GET);
 
+    /* V57AP remaining P0/P1 & StreamStart GET opcodes: 0x051d, 0x0807, 0x0817, 0x07a6,
+     * 0x080f, 0x0703, 0x0709, 0x0785, 0x0792, 0x8306 */
+    {
+        uint8_t cmd051d[0x78]{};
+        memset(cmd051d, 0xAA, sizeof(cmd051d));
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CAL_FLOAT_INFO_GET, 0U, cmd051d, sizeof(cmd051d)) ==
+               FUXI_H16_RC_SUCCESS);
+        assert(ctrl->last_cmd_unhandled == 0U);
+        assert(mockGetLe32(cmd051d + 0x0CU) == 0U); /* version = 0 */
+        assert(mockGetLe32(cmd051d + 0x10U) == 0U); /* valid = 0 -> caller returns -0x31ef */
+        for (size_t i = 0x0CU; i < sizeof(cmd051d); ++i) {
+            assert(cmd051d[i] == 0U);
+        }
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CAL_FLOAT_INFO_GET, 0U, cmd051d, 0x77U) ==
+               FUXI_H16_RC_BAD_ARGUMENT);
+
+        const uint16_t colorCalTwins[2] = {
+            FUXI_CISP_CMD_ABS_COLOR_CAL_0807_GET,
+            FUXI_CISP_CMD_ABS_COLOR_CAL_0817_GET,
+        };
+        for (uint16_t op : colorCalTwins) {
+            uint8_t cbuf[0x18]{};
+            memset(cbuf, 0xAA, sizeof(cbuf));
+            assert(sendCmd(ctrl, 2U, epoch, op, 0U, cbuf, sizeof(cbuf)) == FUXI_H16_RC_SUCCESS);
+            assert(ctrl->last_cmd_unhandled == 0U && cbuf[0x14U] == 1U);
+            assert(cbuf[0x15U] == 0U && cbuf[0x16U] == 0U && cbuf[0x17U] == 0U);
+            assert(mockGetLe16(cbuf + 0x0CU) == hiRg0 && mockGetLe16(cbuf + 0x0EU) == hiBg0);
+            assert(mockGetLe16(cbuf + 0x10U) == loRg0 && mockGetLe16(cbuf + 0x12U) == loBg0);
+            assert(sendCmd(ctrl, 2U, epoch, op, 3U, cbuf, sizeof(cbuf)) == FUXI_H16_RC_SUCCESS);
+            assert(cbuf[0x14U] == 1U && mockGetLe16(cbuf + 0x0CU) == FUXI_H16_Q14_UNITY);
+            assert(sendCmd(ctrl, 2U, epoch, op, 0U, cbuf, 0x17U) == FUXI_H16_RC_BAD_ARGUMENT);
+        }
+
+        uint8_t cmd07a6[0x58]{};
+        memset(cmd07a6, 0xAA, sizeof(cmd07a6));
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_APS_STARTUP_CAL_STATS_GET, 0U, cmd07a6, sizeof(cmd07a6)) ==
+               FUXI_H16_RC_SUCCESS);
+        assert(ctrl->last_cmd_unhandled == 0U && cmd07a6[0x0EU] == 0U);
+        for (size_t i = 0x0CU; i < sizeof(cmd07a6); ++i) {
+            assert(cmd07a6[i] == 0U);
+        }
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_APS_STARTUP_CAL_STATS_GET, 0U, cmd07a6, 0x57U) ==
+               FUXI_H16_RC_BAD_ARGUMENT);
+
+        uint8_t cmd080f[0x10]{};
+        memset(cmd080f, 0xAA, sizeof(cmd080f));
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_SCALE_080F_GET, 0U, cmd080f, sizeof(cmd080f)) ==
+               FUXI_H16_RC_SUCCESS);
+        assert(ctrl->last_cmd_unhandled == 0U);
+        assert(mockGetLe16(cmd080f + 0x0CU) == FUXI_H16_UQ10_UNITY);
+        assert(mockGetLe16(cmd080f + 0x0EU) == 0U);
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_SCALE_080F_GET, 0U, cmd080f, 0x0FU) ==
+               FUXI_H16_RC_BAD_ARGUMENT);
+
+        const uint16_t zero16Gets[5] = {
+            FUXI_CISP_CMD_CH_FOCUS_STATE_0703_GET,
+            FUXI_CISP_CMD_CH_PARAM_0709_GET,
+            FUXI_CISP_CMD_APS_MODE_GET,
+            FUXI_CISP_CMD_CH_PARAM_0792_GET,
+            FUXI_CISP_CMD_AWB_SCHEME_GET,
+        };
+        for (uint16_t op : zero16Gets) {
+            uint8_t gbuf[0x10]{};
+            memset(gbuf, 0xAA, sizeof(gbuf));
+            assert(sendCmd(ctrl, 2U, epoch, op, 0U, gbuf, sizeof(gbuf)) == FUXI_H16_RC_SUCCESS);
+            assert(ctrl->last_cmd_unhandled == 0U);
+            assert(mockGetLe32(gbuf + 0x0CU) == 0U);
+            assert(sendCmd(ctrl, 2U, epoch, op, 0U, gbuf, 0x0FU) == FUXI_H16_RC_BAD_ARGUMENT);
+        }
+    }
+
     assert(fuxi_h16_ctrl_power_off(ctrl) == FUXI_H16_RC_SUCCESS);
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_SYS_INFO_GET, 0U, cmd, 28U) == FUXI_H16_RC_NO_POWER);
 
