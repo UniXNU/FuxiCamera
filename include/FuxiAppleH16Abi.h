@@ -138,14 +138,23 @@ extern "C" {
 #define FUXI_H16_Q12_UNITY               0x1000  /* 1.0 in Q12 (0x831b CCM calibration matrices) */
 #define FUXI_H16_UQ10_UNITY              0x0400U /* 1.0 in UQ6.10 (0x080f/0x0814 scale factor) */
 
+/* V57AP APSMode default & upper bound:
+ *   - Default 8U: live V57/AVCaptureSession.plist AVCaptureDevices[0].autoFocusPositionSensorMode = 8
+ *   - Bounds < 9: H16ISP.mediacapture 0x24ec84f60 (GetAPSMode rejects >= 9) */
+#define FUXI_H16_APS_MODE_DEFAULT        8U
+#define FUXI_H16_APS_MODE_MAX            8U
+
 /* Exact IEEE-754 float32/float64 bit patterns for CISP 0x7005 & 0x7002 (ZERO float instructions). */
 #define FUXI_H16_F64_ONE                 0x3FF0000000000000ULL /* 1.0 */
 #define FUXI_H16_GDC_VERSION_TAG         0x0000C306U           /* 0x7002 +0x10 format tag */
 #define FUXI_H16_GDC_VALID_RAD_REAR_F64  0x40A44A0000000000ULL /* 2597.0 (4224x3024 half-diag) */
 #define FUXI_H16_GDC_VALID_RAD_FRONT_F64 0x40AB0C0000000000ULL /* 3462.0 (4896x4896 half-diag) */
+#define FUXI_H16_GDC_VALID_RAD_TELE_F64  0x40A1D00000000000ULL /* 2280.0 (3648x2736 half-diag) */
 #define FUXI_H16_GDC_CX_REAR_F32         0x45040000U           /* 2112.0f */
 #define FUXI_H16_GDC_CY_REAR_F32         0x44BD0000U           /* 1512.0f */
 #define FUXI_H16_GDC_CXY_FRONT_F32       0x45190000U           /* 2448.0f */
+#define FUXI_H16_GDC_CX_TELE_F32         0x44E40000U           /* 1824.0f */
+#define FUXI_H16_GDC_CY_TELE_F32         0x44AB0000U           /* 1368.0f */
 
 /* Exact SEL 95 (GetChannelCalibrationNVM) and SEL 102 (GetChannelLSCPolyCoeffs) constants */
 #define FUXI_H16_CAL_NVM_BYTES           8476U       /* 0x211c */
@@ -282,6 +291,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_OIS_POSITION_SET          = 0x0740U,
     FUXI_CISP_CMD_SPHERE_MODE_SET           = 0x0743U,
     FUXI_CISP_CMD_OIS_ACTUATOR_SET          = 0x074AU,
+    FUXI_CISP_CMD_APS_MODE_SET              = 0x0784U, /* 16 B (0x10) SET: SetAPSMode (+0x0c u32 < 9) */
     FUXI_CISP_CMD_APS_MODE_GET              = 0x0785U, /* 16 B (0x10) GET: GetAPSMode (+0x0c u32 < 9) */
     FUXI_CISP_CMD_CH_PARAM_0792_GET         = 0x0792U, /* 16 B (0x10) GET: +0x0c u32 */
     FUXI_CISP_CMD_APS_STARTUP_CAL_STATS_GET = 0x07A6U, /* 88 B (0x58) GET: CopyAPSOffsetEstimatorInfo (+0x0e u8 valid) */
@@ -395,9 +405,9 @@ typedef struct __attribute__((packed)) FuxiH16ChannelInfo {
     uint8_t  sensor_sn[8];      /* +0x24..0x2b: from 0x010d +0x84 */
     char     module_sn[32];     /* +0x2c..0x4b: from 0x010d +0x9e */
     char     camera_snum[19];   /* +0x4c..0x5e: from 0x010d +0x150 */
-    uint8_t  field5f;           /* +0x5f: from 0x010d +0x1a */
+    uint8_t  field5f;           /* +0x5f: from 0x010d +0x1a (ModuleInfo Scheme-v1 gate #1) */
     uint32_t field60;           /* +0x60: from 0x010d +0x34 */
-    uint8_t  focus_actuator_id; /* +0x64: from 0x010d +0x1b */
+    uint8_t  focus_actuator_id; /* +0x64: from 0x010d +0x1b (ModuleInfo IntegratorID, H16ISP 0x24ec7d380) */
     uint8_t  pad65;             /* +0x65 */
     uint32_t field66;           /* +0x66: from 0x0701 +0x0c (unaligned in wire format) */
     uint16_t pad6a;             /* +0x6a */
@@ -744,6 +754,7 @@ typedef struct FuxiH16ChState {
     uint32_t         manual_focus_tag;   /* 0x0702 */
     uint16_t         manual_focus_dac;   /* 0x0702 */
     uint16_t         pad_af;
+    uint32_t         aps_mode;           /* 0x0784/0x0785 APSMode (0..8) */
 
     /* AE state */
     uint8_t          ae_enabled;         /* 0x0200/0x0201 */

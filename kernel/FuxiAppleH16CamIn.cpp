@@ -1435,10 +1435,23 @@ public:
         const uint32_t cur_epoch = fCtrl->power_up_count;
         IOLockUnlock(fCtrlLock);
         if (!pwr || (client_type == 2U && sync_epoch != cur_epoch)) {
+            uint16_t err_op = 10U;
+            IOMemoryDescriptor *hmd = IOMemoryDescriptor::withAddressRange(
+                user_va, sizeof(FuxiH16CispCmdHeader), kIODirectionIn, task);
+            if (hmd) {
+                if (hmd->prepare(kIODirectionIn) == kIOReturnSuccess) {
+                    FuxiH16CispCmdHeader peek{};
+                    if (hmd->readBytes(0U, &peek, sizeof(peek)) == sizeof(peek)) {
+                        err_op = peek.opcode;
+                    }
+                    hmd->complete(kIODirectionIn);
+                }
+                hmd->release();
+            }
             IOLockLock(fCtrlLock);
             fCtrl->cmd_fail_count++;
-            fuxi_h16_record_cmd_err(fCtrl, 10U, size, FUXI_H16_RC_NO_POWER);
-            fuxi_h16_diag_record(&fCtrl->diag, 10U, 0xFFU, 0U, FUXI_H16_RC_NO_POWER);
+            fuxi_h16_record_cmd_err(fCtrl, err_op, size, FUXI_H16_RC_NO_POWER);
+            fuxi_h16_diag_record(&fCtrl->diag, err_op, 0xFFU, 0U, FUXI_H16_RC_NO_POWER);
             IOLockUnlock(fCtrlLock);
             return kIOReturnNoPower;
         }
