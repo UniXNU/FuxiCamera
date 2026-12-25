@@ -563,6 +563,8 @@ class AppleH16CamIn : public IOService {
     };
     OSObject          *fSurfaceRoot = nullptr;
     FuxiH16Controller *fCtrl = nullptr; /* Heap-allocated so sizeof(AppleH16CamIn) << 4 KiB */
+    uint8_t           *fSetfileBuf[FUXI_H16_MAX_CHANNELS]{};
+    uint32_t           fSetfileSize[FUXI_H16_MAX_CHANNELS]{};
 
     uint32_t           fTotalBufsSent = 0U;
     uint32_t           fTotalBufsReturned = 0U;
@@ -1487,6 +1489,13 @@ public:
             IOFree(fPreMapped, kPreMapCap * sizeof(PreMappedSurface));
             fPreMapped = nullptr;
         }
+        for (uint32_t ch = 0U; ch < FUXI_H16_MAX_CHANNELS; ++ch) {
+            if (fSetfileBuf[ch]) {
+                IOFree(fSetfileBuf[ch], fSetfileSize[ch]);
+                fSetfileBuf[ch] = nullptr;
+                fSetfileSize[ch] = 0U;
+            }
+        }
         if (fCtrl) {
             IOFree(fCtrl, sizeof(FuxiH16Controller));
             fCtrl = nullptr;
@@ -2219,6 +2228,86 @@ public:
         }
         publishDiagProperties();
         return static_cast<IOReturn>(rc);
+    }
+
+    IOReturn handleLoadSetfile(task_t task, uint64_t user_va, uint32_t size, uint32_t ch) {
+        static constexpr uint32_t kMaxSetfileBytes = 4U * 1024U * 1024U;
+        if (!task || ch >= FUXI_H16_MAX_CHANNELS) return kIOReturnBadArgument;
+        if (user_va == 0ULL || size == 0U || size > kMaxSetfileBytes) return kIOReturnBadArgument;
+
+        IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(
+            user_va, size, kIODirectionOut, task);
+        if (!md) return kIOReturnNoMemory;
+        IOReturn pr = md->prepare(kIODirectionOut);
+        if (pr != kIOReturnSuccess) {
+            md->release();
+            return pr;
+        }
+        uint8_t *buf = static_cast<uint8_t *>(IOMalloc(size));
+        if (!buf) {
+            md->complete(kIODirectionOut);
+            md->release();
+            return kIOReturnNoMemory;
+        }
+        const IOByteCount got = md->readBytes(0U, buf, size);
+        md->complete(kIODirectionOut);
+        md->release();
+        if (got != size) {
+            IOFree(buf, size);
+            return kIOReturnVMError;
+        }
+
+        uint8_t *old_buf = nullptr;
+        uint32_t old_sz  = 0U;
+        {
+            CtrlLockGuard cg(this);
+            old_buf = fSetfileBuf[ch];
+            old_sz  = fSetfileSize[ch];
+            fSetfileBuf[ch]  = buf;
+            fSetfileSize[ch] = size;
+            fCtrl->ch[ch].setfile_size = size;
+        }
+        if (old_buf && old_sz > 0U) {
+            IOFree(old_buf, old_sz);
+        }
+        IOLog("[fuxi-h16] loadSetfile ch=%u sz=%u\n", ch, size);
+        return kIOReturnSuccess;
+    }
+
+    IOReturn handleCopySetfile(task_t task, uint64_t user_va, uint32_t size, uint32_t ch) {
+        if (!task || ch >= FUXI_H16_MAX_CHANNELS || user_va == 0ULL || size == 0U) {
+            return kIOReturnBadArgument;
+        }
+        uint8_t *tmp = nullptr;
+        uint32_t copy_len = 0U;
+        {
+            CtrlLockGuard cg(this);
+            if (!fSetfileBuf[ch] || fSetfileSize[ch] == 0U) {
+                return kIOReturnNoMedia;
+            }
+            copy_len = (size < fSetfileSize[ch]) ? size : fSetfileSize[ch];
+            tmp = static_cast<uint8_t *>(IOMalloc(copy_len));
+            if (!tmp) return kIOReturnNoMemory;
+            memcpy(tmp, fSetfileBuf[ch], copy_len);
+        }
+
+        IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(
+            user_va, copy_len, kIODirectionIn, task);
+        if (!md) {
+            IOFree(tmp, copy_len);
+            return kIOReturnNoMemory;
+        }
+        IOReturn pr = md->prepare(kIODirectionIn);
+        if (pr != kIOReturnSuccess) {
+            md->release();
+            IOFree(tmp, copy_len);
+            return pr;
+        }
+        const IOByteCount wrote = md->writeBytes(0U, tmp, copy_len);
+        md->complete(kIODirectionIn);
+        md->release();
+        IOFree(tmp, copy_len);
+        return (wrote == copy_len) ? kIOReturnSuccess : kIOReturnVMError;
     }
 
     IOReturn handleStartCamera(uint32_t ch_mask) {
@@ -3424,15 +3513,12 @@ public:
             IOLockUnlock(fProvider->fCtrlLock);
             fProvider->setProperty("FirmwareLoaded", kOSBooleanTrue);
             return recordAndReturn(selector, 0xFFU, kIOReturnSuccess);
-        case 8U: /* LoadSetfile(chan, userVA, size) */ {
-            const uint32_t ch = static_cast<uint32_t>(args->scalarInput[0]);
-            const uint32_t sz = static_cast<uint32_t>(args->scalarInput[2]);
-            if (ch < FUXI_H16_MAX_CHANNELS) {
-                IOLockLock(fProvider->fCtrlLock);
-                ctrl->ch[ch].setfile_size = sz;
-                IOLockUnlock(fProvider->fCtrlLock);
-            }
-            return recordAndReturn(selector, ch < FUXI_H16_MAX_CHANNELS ? static_cast<uint8_t>(ch) : 0xFFU, kIOReturnSuccess);
+        case 8U: /* LoadSetfile(userVA, size, chan) — proven H16ISP.mediacapture 0x24eb8d634 */ {
+            const uint64_t va = args->scalarInput[0];
+            const uint32_t sz = static_cast<uint32_t>(args->scalarInput[1]);
+            const uint32_t ch = static_cast<uint32_t>(args->scalarInput[2]);
+            const IOReturn rc = fProvider->handleLoadSetfile(fTask, va, sz, ch);
+            return recordAndReturn(selector, ch < FUXI_H16_MAX_CHANNELS ? static_cast<uint8_t>(ch) : 0xFFU, rc);
         }
         case 9U: /* ForgetFirmware */
             IOLockLock(fProvider->fCtrlLock);
@@ -3604,6 +3690,13 @@ public:
             const IOReturn rc = fProvider->handleStopCamera(ch_mask);
             if (rc == kIOReturnSuccess) fStartedChMask &= ~ch_mask;
             return recordAndReturn(selector, 0xFFU, rc);
+        }
+        case 56U: /* CopySetfile(userVA, size, chan) — proven H16ISP.mediacapture 0x24ebb98bc */ {
+            const uint64_t va = args->scalarInput[0];
+            const uint32_t sz = static_cast<uint32_t>(args->scalarInput[1]);
+            const uint32_t ch = static_cast<uint32_t>(args->scalarInput[2]);
+            const IOReturn rc = fProvider->handleCopySetfile(fTask, va, sz, ch);
+            return recordAndReturn(selector, ch < FUXI_H16_MAX_CHANNELS ? static_cast<uint8_t>(ch) : 0xFFU, rc);
         }
         case 68U: /* CreateMultiCameraSession (52B -> 0x3400) */ {
             FuxiH16MultiCamSessionIn mc_in{};

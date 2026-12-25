@@ -499,15 +499,18 @@ typedef struct FuxiH16PoolEntry {
     uint32_t words[7];          /* +0x04..0x1f */
 } FuxiH16PoolEntry;
 
-/* SEL 95 type=1: GetChannelCalibrationNVM LSC layout (8,476 bytes = 0x211c) */
+/* SEL 95 type=1: GetChannelCalibrationNVM LSC layout (8,476 bytes = 0x211c).
+ * Proven from H16ISP.mediacapture 0x24eb8ce18 (ldrb w9,[x8]; ldrb w8,[x8,#1]) and 0x24ed226f0:
+ * +0x0000 is uint8_t num_x and +0x0001 is uint8_t num_y (NOT uint16_t!). */
 typedef struct __attribute__((packed)) FuxiH16CalNvmLsc {
-    uint16_t num_x;             /* +0x0000: horizontal grid nodes (1..27; Xiaomi 13 = 17) */
-    uint16_t num_y;             /* +0x0002: vertical grid nodes   (1..38; Xiaomi 13 = 13) */
+    uint8_t  num_x;             /* +0x0000: horizontal grid nodes (1..27; Xiaomi 13 = 17) */
+    uint8_t  num_y;             /* +0x0001: vertical grid nodes   (1..38; Xiaomi 13 = 13) */
+    uint16_t reserved0;         /* +0x0002: 0 */
     uint32_t x_nodes[27];       /* +0x0004..+0x006f: X node sensor pixel positions */
     uint32_t y_nodes[38];       /* +0x0070..+0x0107: Y node sensor pixel positions */
     uint8_t  lsc_table[0x2010]; /* +0x0108..+0x2117: 8,208 B packed 4-ch LSC gains */
     uint16_t data_len;          /* +0x2118: active byte length inside lsc_table (<= 0x2010) */
-    uint8_t  bit_depth;         /* +0x211a: gain bit depth (>= 8; 10 for Q10) */
+    uint8_t  bit_depth;         /* +0x211a: gain bit depth (>= 9 for 16b/packed, <9 for 8b) */
     uint8_t  valid;             /* +0x211b: 1 = valid, else SEL 95 returns kIOReturnNoMedia */
 } FuxiH16CalNvmLsc;
 

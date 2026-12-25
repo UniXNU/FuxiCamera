@@ -1060,8 +1060,9 @@ int fuxi_h16_fill_cal_nvm_lsc(uint32_t ch, uint32_t probed, const QcomCamLscTabl
 
     const uint32_t full_w = (uint32_t)kSensorFullW[sid];
     const uint32_t full_h = (uint32_t)kSensorFullH[sid];
-    out->num_x = (uint16_t)FUXI_EEPROM_LSC_W; /* 17 */
-    out->num_y = (uint16_t)FUXI_EEPROM_LSC_H; /* 13 */
+    out->num_x     = (uint8_t)FUXI_EEPROM_LSC_W; /* 17 */
+    out->num_y     = (uint8_t)FUXI_EEPROM_LSC_H; /* 13 */
+    out->reserved0 = 0U;
 
     for (uint32_t x = 0U; x < FUXI_EEPROM_LSC_W; ++x) {
         out->x_nodes[x] = (x * (full_w - 1U)) / (FUXI_EEPROM_LSC_W - 1U);
