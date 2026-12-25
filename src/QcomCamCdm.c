@@ -119,8 +119,18 @@ int qcom_cam_cdm_reset_embedded(const QcomCamOps *ops, uint32_t region)
     if (!ops || !ops->rd32 || !ops->wr32) return -1;
     if (region != QCOM_CAM_REG_BPS && region != QCOM_CAM_REG_IPE0) return -1;
     /* Proven in camera.ko cam_ipe_process_cmd (0x1195e8) & cam_bps_process_cmd (0x120e70):
-     * Embedded CDM sits at +0x0000; write 0x7F to CDM_RST_CMD (+0x0010) and poll +0x0044 bit 0. */
-    return cdm_reset_raw(ops, region, QCOM_CAM_CDM_RST_ALL);
+     * Embedded CDM sits at +0x0000; error recovery ONLY writes 0x7F to CDM_RST_CMD (+0x0010)
+     * and polls CDM_IRQ_STATUS (+0x0044) bit 0 (never writes CDM_IRQ_MASK at +0x0030). */
+    cdm_wr32(ops, region, QCOM_CAM_CDM_RST_CMD, QCOM_CAM_CDM_RST_ALL);
+    for (uint32_t i = 0U; i < 2000U; i++) {
+        const uint32_t st = cdm_rd32(ops, region, QCOM_CAM_CDM_IRQ_STATUS(0U));
+        if ((st & QCOM_CAM_CDM_IRQ_RST_DONE) != 0U) {
+            cdm_clear_irq(ops, region, 0U, st);
+            return 0;
+        }
+        cdm_udelay(ops, 50U);
+    }
+    return -2;
 }
 
 void qcom_cam_cdm_dump_diag(const QcomCamCdmEngine *eng, QcomCamCdmDiag *out)

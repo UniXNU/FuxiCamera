@@ -796,7 +796,11 @@ int qcom_cam_hw_enable_ipe0(const QcomCamOps *ops, QcomCamClkCorner corner,
 {
     if (!ops) return -1;
     const CamPllCornerCfg *c = &kIpePllCorners[clamp_corner_idx(corner)];
-    if (cam_gdsc_enable(ops, CAMCC_IPE_0_GDSCR, out_gdscr) != 0) return -2;
+    hw_lock(ops);
+    if (cam_gdsc_enable(ops, CAMCC_IPE_0_GDSCR, out_gdscr) != 0) {
+        hw_unlock(ops);
+        return -2;
+    }
 
     const uint32_t pll_mode = qcom_cam_program_lucid_ole_pll(ops, CAMCC_PLL1_BASE,
                                                              c->l_val, c->alpha_val, 1);
@@ -810,13 +814,13 @@ int qcom_cam_hw_enable_ipe0(const QcomCamOps *ops, QcomCamClkCorner corner,
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IPE_NPS_CBCR);
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IPE_PPS_CBCR);
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CPAS_IPE_NPS_CBCR);
+    hw_unlock(ops);
     if (out_mhz) *out_mhz = (src == 4U) ? c->mhz : 19U;
     return 0;
 }
 
-void qcom_cam_hw_disable_ipe0(const QcomCamOps *ops)
+static void cam_hw_disable_ipe0_locked(const QcomCamOps *ops)
 {
-    if (!ops) return;
     const int cbcr_on = cam_cbcr_is_on(ops, CAMCC_CPAS_IPE_NPS_CBCR) ||
                         cam_cbcr_is_on(ops, CAMCC_IPE_PPS_CBCR) ||
                         cam_cbcr_is_on(ops, CAMCC_IPE_NPS_CBCR) ||
@@ -844,12 +848,24 @@ void qcom_cam_hw_disable_ipe0(const QcomCamOps *ops)
     }
 }
 
+void qcom_cam_hw_disable_ipe0(const QcomCamOps *ops)
+{
+    if (!ops) return;
+    hw_lock(ops);
+    cam_hw_disable_ipe0_locked(ops);
+    hw_unlock(ops);
+}
+
 int qcom_cam_hw_enable_bps(const QcomCamOps *ops, QcomCamClkCorner corner,
                            uint32_t *out_gdscr, uint32_t *out_mhz)
 {
     if (!ops) return -1;
     const CamPllCornerCfg *c = &kBpsPllCorners[clamp_corner_idx(corner)];
-    if (cam_gdsc_enable(ops, CAMCC_BPS_GDSCR, out_gdscr) != 0) return -2;
+    hw_lock(ops);
+    if (cam_gdsc_enable(ops, CAMCC_BPS_GDSCR, out_gdscr) != 0) {
+        hw_unlock(ops);
+        return -2;
+    }
 
     const uint32_t pll_mode = qcom_cam_program_lucid_ole_pll(ops, CAMCC_PLL8_BASE,
                                                              c->l_val, c->alpha_val, 1);
@@ -860,13 +876,13 @@ int qcom_cam_hw_enable_bps(const QcomCamOps *ops, QcomCamClkCorner corner,
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_BPS_FAST_AHB_CBCR);
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_BPS_CBCR);
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CPAS_BPS_CBCR);
+    hw_unlock(ops);
     if (out_mhz) *out_mhz = (src == 6U) ? c->mhz : 19U;
     return 0;
 }
 
-void qcom_cam_hw_disable_bps(const QcomCamOps *ops)
+static void cam_hw_disable_bps_locked(const QcomCamOps *ops)
 {
-    if (!ops) return;
     const int cbcr_on = cam_cbcr_is_on(ops, CAMCC_CPAS_BPS_CBCR) ||
                         cam_cbcr_is_on(ops, CAMCC_BPS_CBCR) ||
                         cam_cbcr_is_on(ops, CAMCC_BPS_FAST_AHB_CBCR) ||
@@ -890,11 +906,20 @@ void qcom_cam_hw_disable_bps(const QcomCamOps *ops)
     }
 }
 
+void qcom_cam_hw_disable_bps(const QcomCamOps *ops)
+{
+    if (!ops) return;
+    hw_lock(ops);
+    cam_hw_disable_bps_locked(ops);
+    hw_unlock(ops);
+}
+
 int qcom_cam_hw_enable_icp(const QcomCamOps *ops, QcomCamClkCorner corner, uint32_t *out_mhz)
 {
     if (!ops) return -1;
     const uint32_t ci = clamp_corner_idx(corner);
     uint32_t mhz = 400U;
+    hw_lock(ops);
     if (ci == (uint32_t)QCOM_CAM_CLK_LOWSVS) {
         /* 400 MHz = PLL0_OUT_ODD / 1 (src=3, hid=1) */
         qcom_cam_rcg2_set(ops, CAMCC_ICP_CLK_SRC, 3U, 1U, 0U, 0U);
@@ -917,13 +942,13 @@ int qcom_cam_hw_enable_icp(const QcomCamOps *ops, QcomCamClkCorner corner, uint3
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_ICP_AHB_CBCR);
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_ICP_CBCR);
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_QDSS_DEBUG_XO_CBCR);
+    hw_unlock(ops);
     if (out_mhz) *out_mhz = mhz;
     return 0;
 }
 
-void qcom_cam_hw_disable_icp(const QcomCamOps *ops)
+static void cam_hw_disable_icp_locked(const QcomCamOps *ops)
 {
-    if (!ops) return;
     const int cbcr_on = cam_cbcr_is_on(ops, CAMCC_QDSS_DEBUG_XO_CBCR) ||
                         cam_cbcr_is_on(ops, CAMCC_ICP_CBCR) ||
                         cam_cbcr_is_on(ops, CAMCC_ICP_AHB_CBCR);
@@ -943,13 +968,25 @@ void qcom_cam_hw_disable_icp(const QcomCamOps *ops)
     /* ICP lives under TITAN_TOP_GDSCR: NEVER collapse TITAN_TOP_GDSCR! */
 }
 
+void qcom_cam_hw_disable_icp(const QcomCamOps *ops)
+{
+    if (!ops) return;
+    hw_lock(ops);
+    cam_hw_disable_icp_locked(ops);
+    hw_unlock(ops);
+}
+
 int qcom_cam_hw_enable_sfe(const QcomCamOps *ops, uint32_t sfe_idx,
                            QcomCamClkCorner corner, uint32_t *out_gdscr, uint32_t *out_mhz)
 {
     if (!ops || sfe_idx >= 2U) return -1;
     const CamIfeClkRegs *r = &kCamSfeRegs[sfe_idx];
     const CamPllCornerCfg *c = &kIfeSfePllCorners[clamp_corner_idx(corner)];
-    if (cam_gdsc_enable(ops, r->gdscr, out_gdscr) != 0) return -2;
+    hw_lock(ops);
+    if (cam_gdsc_enable(ops, r->gdscr, out_gdscr) != 0) {
+        hw_unlock(ops);
+        return -2;
+    }
 
     const uint32_t pll_mode = qcom_cam_program_lucid_ole_pll(ops, r->pll_base,
                                                              c->l_val, c->alpha_val, 1);
@@ -959,13 +996,13 @@ int qcom_cam_hw_enable_sfe(const QcomCamOps *ops, uint32_t sfe_idx,
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, r->fast_ahb_cbcr);
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, r->ife_cbcr);
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, r->cpas_cbcr);
+    hw_unlock(ops);
     if (out_mhz) *out_mhz = (src == 6U) ? c->mhz : 19U;
     return 0;
 }
 
-void qcom_cam_hw_disable_sfe(const QcomCamOps *ops, uint32_t sfe_idx)
+static void cam_hw_disable_sfe_locked(const QcomCamOps *ops, uint32_t sfe_idx)
 {
-    if (!ops || sfe_idx >= 2U) return;
     const CamIfeClkRegs *r = &kCamSfeRegs[sfe_idx];
     const int cbcr_on = cam_cbcr_is_on(ops, r->cpas_cbcr) ||
                         cam_cbcr_is_on(ops, r->ife_cbcr) ||
@@ -986,6 +1023,30 @@ void qcom_cam_hw_disable_sfe(const QcomCamOps *ops, uint32_t sfe_idx)
     if (gdsc_on) {
         cam_gdsc_disable(ops, r->gdscr);
     }
+}
+
+void qcom_cam_hw_disable_sfe(const QcomCamOps *ops, uint32_t sfe_idx)
+{
+    if (!ops || sfe_idx >= 2U) return;
+    hw_lock(ops);
+    cam_hw_disable_sfe_locked(ops, sfe_idx);
+    hw_unlock(ops);
+}
+
+int qcom_cam_hw_set_gdsc_hw_mode(const QcomCamOps *ops, uint32_t core_mask, int hw_mode)
+{
+    if (!ops || (core_mask & (QCOM_CAM_HW_GDSC_CORE_BPS0 | QCOM_CAM_HW_GDSC_CORE_IPE0)) == 0U) return -1;
+    hw_lock(ops);
+    if ((core_mask & QCOM_CAM_HW_GDSC_CORE_IPE0) != 0U) {
+        const uint32_t gd = rd32(ops, QCOM_CAM_REG_CAMCC, CAMCC_IPE_0_GDSCR);
+        wr32(ops, QCOM_CAM_REG_CAMCC, CAMCC_IPE_0_GDSCR, hw_mode ? (gd | 0x2U) : (gd & ~0x2U));
+    }
+    if ((core_mask & QCOM_CAM_HW_GDSC_CORE_BPS0) != 0U) {
+        const uint32_t gd = rd32(ops, QCOM_CAM_REG_CAMCC, CAMCC_BPS_GDSCR);
+        wr32(ops, QCOM_CAM_REG_CAMCC, CAMCC_BPS_GDSCR, hw_mode ? (gd | 0x2U) : (gd & ~0x2U));
+    }
+    hw_unlock(ops);
+    return 0;
 }
 
 /* ---- CAMNOC 13-NIU QoS & Dynamic SmartQoS (verbatim from camera.ko cam_cpas_v780_100_camnoc_specific) ---- */
@@ -1772,11 +1833,11 @@ void qcom_cam_hw_idle_collapse(const QcomCamOps *ops, QcomCamPowerState *ps)
 
     /* 2. Disable optional child ISP/offline blocks & their dedicated PLLs (NEVER TITAN_TOP/HF_AXI/CORE_AHB). */
     hw_lock(ops);
-    qcom_cam_hw_disable_ipe0(ops);
-    qcom_cam_hw_disable_bps(ops);
-    qcom_cam_hw_disable_icp(ops);
-    qcom_cam_hw_disable_sfe(ops, 0U);
-    qcom_cam_hw_disable_sfe(ops, 1U);
+    cam_hw_disable_ipe0_locked(ops);
+    cam_hw_disable_bps_locked(ops);
+    cam_hw_disable_icp_locked(ops);
+    cam_hw_disable_sfe_locked(ops, 0U);
+    cam_hw_disable_sfe_locked(ops, 1U);
 
     if (ps) {
         /* 3. Power down ONLY camera-only PMIC rails; strictly skip all 6 NEVER_OFF cross-subsystem rails

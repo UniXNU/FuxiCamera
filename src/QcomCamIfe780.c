@@ -1092,19 +1092,19 @@ int qcom_cam_ife780_emit_pipeline_cdm(QcomCamCdmBuf *buf, const QcomCamIfe780Rou
     const uint32_t bank = qcom_cam_cdm_next_lut_bank(cfg->frame_seq);
     if (cfg->enable_lsc) {
         if (cfg->lsc_grr_iova != 0U) {
-            rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, cfg->lsc_grr_iova,
+            rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, cfg->lsc_grr_iova,
                                        IFE780_LSC_DMI_BYTES, 1U,
                                        IFE780_MOD_LSC421_BASE + IFE780_DMI_OFF_CFG);
             if (rc != 0) return rc;
         }
         if (cfg->lsc_gbb_iova != 0U) {
-            rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, cfg->lsc_gbb_iova,
+            rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, cfg->lsc_gbb_iova,
                                        IFE780_LSC_DMI_BYTES, 2U,
                                        IFE780_MOD_LSC421_BASE + IFE780_DMI_OFF_CFG);
             if (rc != 0) return rc;
         }
         if (cfg->lsc_grid_iova != 0U) {
-            rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, cfg->lsc_grid_iova,
+            rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, cfg->lsc_grid_iova,
                                        IFE780_LSC_DMI_BYTES, 3U,
                                        IFE780_MOD_LSC421_BASE + IFE780_DMI_OFF_CFG);
             if (rc != 0) return rc;
@@ -1184,19 +1184,19 @@ int qcom_cam_ife780_emit_pipeline_cdm(QcomCamCdmBuf *buf, const QcomCamIfe780Rou
     /* 10. IFEGamma151 (0x5F58..0x5F60 + DMI 0x5F08 tbls 1=R, 2=G, 3=B with ping-pong bank swap) */
     if (cfg->enable_gamma) {
         if (cfg->gamma_r_iova != 0U) {
-            rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, cfg->gamma_r_iova,
+            rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, cfg->gamma_r_iova,
                                        IFE780_GAMMA151_DMI_BYTES, 1U,
                                        IFE780_MOD_GAMMA151_BASE + IFE780_DMI_OFF_CFG);
             if (rc != 0) return rc;
         }
         if (cfg->gamma_g_iova != 0U) {
-            rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, cfg->gamma_g_iova,
+            rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, cfg->gamma_g_iova,
                                        IFE780_GAMMA151_DMI_BYTES, 2U,
                                        IFE780_MOD_GAMMA151_BASE + IFE780_DMI_OFF_CFG);
             if (rc != 0) return rc;
         }
         if (cfg->gamma_b_iova != 0U) {
-            rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, cfg->gamma_b_iova,
+            rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, cfg->gamma_b_iova,
                                        IFE780_GAMMA151_DMI_BYTES, 3U,
                                        IFE780_MOD_GAMMA151_BASE + IFE780_DMI_OFF_CFG);
             if (rc != 0) return rc;
@@ -1717,7 +1717,7 @@ int qcom_cam_ife780_emit_caf10_stats(QcomCamCdmBuf *buf, const QcomCamIfe780Caf1
 
     int rc = 0;
     if (cfg->roi_dmi_iova != 0U && cfg->roi_dmi_bytes > 0U) {
-        rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, cfg->roi_dmi_iova,
+        rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, cfg->roi_dmi_iova,
                                    cfg->roi_dmi_bytes, 2U,
                                    IFE780_STATS_CAF10_BASE + IFE780_DMI_OFF_CFG);
         if (rc != 0) return rc;
