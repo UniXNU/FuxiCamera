@@ -2367,6 +2367,42 @@ uint32_t fuxi_h16_format_diag_summary(const FuxiH16Controller *ctrl, char *out, 
     return (uint32_t)written;
 }
 
+/* Fill the 24-byte Q14 color calibration reply shared by 0x0807, 0x0808, and 0x0817. */
+static void ctrl_fill_abs_color_cal(uint32_t ch, uint8_t *buf)
+{
+    uint16_t hi_rg = (uint16_t)FUXI_H16_Q14_UNITY;
+    uint16_t hi_bg = (uint16_t)FUXI_H16_Q14_UNITY;
+    uint16_t lo_rg = (uint16_t)FUXI_H16_Q14_UNITY;
+    uint16_t lo_bg = (uint16_t)FUXI_H16_Q14_UNITY;
+    QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
+    if (fuxi_h16_channel_to_sensor(ch, &sid, NULL)) {
+        uint32_t rg_q8 = 0U, bg_q8 = 0U;
+        qcom_cam_isp_wb_gains_for_cct(sid, 5000U, &rg_q8, &bg_q8);
+        uint32_t hr = rg_q8 << 6;
+        uint32_t hb = bg_q8 << 6;
+        if (hr > 0xFFFFU) hr = 0xFFFFU;
+        if (hb > 0xFFFFU) hb = 0xFFFFU;
+        if (hr > 0U) hi_rg = (uint16_t)hr;
+        if (hb > 0U) hi_bg = (uint16_t)hb;
+
+        qcom_cam_isp_wb_gains_for_cct(sid, 2850U, &rg_q8, &bg_q8);
+        uint32_t lr = rg_q8 << 6;
+        uint32_t lb = bg_q8 << 6;
+        if (lr > 0xFFFFU) lr = 0xFFFFU;
+        if (lb > 0xFFFFU) lb = 0xFFFFU;
+        if (lr > 0U) lo_rg = (uint16_t)lr;
+        if (lb > 0U) lo_bg = (uint16_t)lb;
+    }
+    wr_u16(buf, 0x0CU, hi_rg);
+    wr_u16(buf, 0x0EU, hi_bg);
+    wr_u16(buf, 0x10U, lo_rg);
+    wr_u16(buf, 0x12U, lo_bg);
+    wr_u8(buf,  0x14U, 1U); /* valid = 1 (0 returns -0x31f3 Unsupported) */
+    buf[0x15U] = 0U;
+    buf[0x16U] = 0U;
+    buf[0x17U] = 0U;
+}
+
 int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type,
                                    uint32_t client_sync_epoch, uint8_t *buf, uint32_t size,
                                    uint16_t *out_cisp_status)
@@ -3042,42 +3078,57 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             cs->color_bias[1] = rd_u16(buf, 0x0EU);
         }
         break;
-    case FUXI_CISP_CMD_ABS_COLOR_CAL_GET: /* 0x0808 (24 B = 0x18 GET: CopyAbsoluteColorCalibrations) */
+    case FUXI_CISP_CMD_ABS_COLOR_CAL_0807_GET: /* 0x0807 (24 B = 0x18 GET: twin of 0x0808) */
+    case FUXI_CISP_CMD_ABS_COLOR_CAL_GET:      /* 0x0808 (24 B = 0x18 GET: CopyAbsoluteColorCalibrations) */
+    case FUXI_CISP_CMD_ABS_COLOR_CAL_0817_GET: /* 0x0817 (24 B = 0x18 GET: twin of 0x0808) */
         if (size < 0x18U) {
             cisp_status = FUXI_H16_CISP_STATUS_ERROR;
             cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
         } else {
-            uint16_t hi_rg = (uint16_t)FUXI_H16_Q14_UNITY;
-            uint16_t hi_bg = (uint16_t)FUXI_H16_Q14_UNITY;
-            uint16_t lo_rg = (uint16_t)FUXI_H16_Q14_UNITY;
-            uint16_t lo_bg = (uint16_t)FUXI_H16_Q14_UNITY;
-            QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
-            if (fuxi_h16_channel_to_sensor(ch, &sid, NULL)) {
-                uint32_t rg_q8 = 0U, bg_q8 = 0U;
-                qcom_cam_isp_wb_gains_for_cct(sid, 5000U, &rg_q8, &bg_q8);
-                uint32_t hr = rg_q8 << 6;
-                uint32_t hb = bg_q8 << 6;
-                if (hr > 0xFFFFU) hr = 0xFFFFU;
-                if (hb > 0xFFFFU) hb = 0xFFFFU;
-                if (hr > 0U) hi_rg = (uint16_t)hr;
-                if (hb > 0U) hi_bg = (uint16_t)hb;
-
-                qcom_cam_isp_wb_gains_for_cct(sid, 2850U, &rg_q8, &bg_q8);
-                uint32_t lr = rg_q8 << 6;
-                uint32_t lb = bg_q8 << 6;
-                if (lr > 0xFFFFU) lr = 0xFFFFU;
-                if (lb > 0xFFFFU) lb = 0xFFFFU;
-                if (lr > 0U) lo_rg = (uint16_t)lr;
-                if (lb > 0U) lo_bg = (uint16_t)lb;
-            }
-            wr_u16(buf, 0x0CU, hi_rg);
-            wr_u16(buf, 0x0EU, hi_bg);
-            wr_u16(buf, 0x10U, lo_rg);
-            wr_u16(buf, 0x12U, lo_bg);
-            wr_u8(buf,  0x14U, 1U); /* valid = 1 (0 returns -0x31f3 Unsupported) */
-            buf[0x15U] = 0U;
-            buf[0x16U] = 0U;
-            buf[0x17U] = 0U;
+            ctrl_fill_abs_color_cal(ch, buf);
+        }
+        break;
+    case FUXI_CISP_CMD_CAL_FLOAT_INFO_GET: /* 0x051d (120 B = 0x78 GET: +0x0c ver=1|2, +0x10 valid) */
+        if (size < 0x78U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else {
+            /* V57AP 0x24ec86fdc: valid=0 returns -0x31ef (NotSupported).
+             * No verified calibration table/units exist for these 14 (v1) / 24 (v2) floats,
+             * so report valid=0 cleanly rather than fabricating floats. */
+            memset(buf + 0x0CU, 0, 0x78U - 0x0CU);
+        }
+        break;
+    case FUXI_CISP_CMD_APS_STARTUP_CAL_STATS_GET: /* 0x07a6 (88 B = 0x58 GET: CopyAPSOffsetEstimatorInfo) */
+        if (size < 0x58U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else {
+            /* V57AP 0x24ec384bc: +0x0e != 1 returns -0x31ef (NotSupported).
+             * Xiaomi 13 has no Apple APS startup offset estimator stats; keep +0x0e = 0. */
+            memset(buf + 0x0CU, 0, 0x58U - 0x0CU);
+        }
+        break;
+    case FUXI_CISP_CMD_CH_SCALE_080F_GET: /* 0x080f (16 B = 0x10 GET: +0x0c u16 UQ6.10, +0x0e u16) */
+        if (size < 0x10U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else {
+            /* V57AP 0x24ec29a04 converts +0x0c via ucvtf(..., #0xa) -> float (1.0 = 0x0400). */
+            wr_u16(buf, 0x0CU, (uint16_t)FUXI_H16_UQ10_UNITY);
+            wr_u16(buf, 0x0EU, 0U);
+        }
+        break;
+    case FUXI_CISP_CMD_CH_FOCUS_STATE_0703_GET: /* 0x0703 (16 B = 0x10 GET: +0x0c u8) */
+    case FUXI_CISP_CMD_CH_PARAM_0709_GET:       /* 0x0709 (16 B = 0x10 GET: +0x0c u16) */
+    case FUXI_CISP_CMD_APS_MODE_GET:            /* 0x0785 (16 B = 0x10 GET: GetAPSMode, +0x0c u32 < 9) */
+    case FUXI_CISP_CMD_CH_PARAM_0792_GET:       /* 0x0792 (16 B = 0x10 GET: +0x0c u32) */
+    case FUXI_CISP_CMD_AWB_SCHEME_GET:          /* 0x8306 (16 B = 0x10 GET: GetAWBScheme, +0x0c u8) */
+        if (size < 0x10U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else {
+            memset(buf + 0x0CU, 0, 4U);
         }
         break;
     case FUXI_CISP_CMD_COLOR_MATRIX_CAL_GET: /* 0x831b (92 B = 0x5c GET: 2x Q12 3x3 CCM calibration) */

@@ -133,9 +133,10 @@ extern "C" {
 #define FUXI_H16_THUMB_MAX_W             320U
 #define FUXI_H16_THUMB_MAX_H             240U
 
-/* Nominal unity values for fixed-point color calibration replies. */
-#define FUXI_H16_Q14_UNITY               0x4000U /* 1.0 in Q14 (0x0808 CopyAbsoluteColorCalibrations) */
+/* Nominal unity values for fixed-point color calibration & scale replies. */
+#define FUXI_H16_Q14_UNITY               0x4000U /* 1.0 in Q14 (0x0807/0x0808/0x0817 color cal) */
 #define FUXI_H16_Q12_UNITY               0x1000  /* 1.0 in Q12 (0x831b CCM calibration matrices) */
+#define FUXI_H16_UQ10_UNITY              0x0400U /* 1.0 in UQ6.10 (0x080f/0x0814 scale factor) */
 
 /* Exact IEEE-754 float32/float64 bit patterns for CISP 0x7005 & 0x7002 (ZERO float instructions). */
 #define FUXI_H16_F64_ONE                 0x3FF0000000000000ULL /* 1.0 */
@@ -259,6 +260,7 @@ enum FuxiH16CispOpcode {
 
     /* NVM / Sensor Boot (0x05xx) */
     FUXI_CISP_CMD_CH_NVM_READ               = 0x0501U,
+    FUXI_CISP_CMD_CAL_FLOAT_INFO_GET        = 0x051DU, /* 120 B (0x78) GET: versioned float cal (+0x0c ver, +0x10 valid) */
     FUXI_CISP_CMD_CH_SENSOR_BOOT            = 0x0523U,
 
     /* Torch / Strobe / Pearl / ISP Version (0x06xx) */
@@ -275,18 +277,26 @@ enum FuxiH16CispOpcode {
     /* Focus Actuator & OIS / Sphere (0x07xx) */
     FUXI_CISP_CMD_CH_EXTRA_INFO_GET         = 0x0701U,
     FUXI_CISP_CMD_MANUAL_FOCUS_NOW          = 0x0702U,
+    FUXI_CISP_CMD_CH_FOCUS_STATE_0703_GET   = 0x0703U, /* 16 B (0x10) GET: +0x0c u8 */
+    FUXI_CISP_CMD_CH_PARAM_0709_GET         = 0x0709U, /* 16 B (0x10) GET: +0x0c u16 */
     FUXI_CISP_CMD_OIS_POSITION_SET          = 0x0740U,
     FUXI_CISP_CMD_SPHERE_MODE_SET           = 0x0743U,
     FUXI_CISP_CMD_OIS_ACTUATOR_SET          = 0x074AU,
+    FUXI_CISP_CMD_APS_MODE_GET              = 0x0785U, /* 16 B (0x10) GET: GetAPSMode (+0x0c u32 < 9) */
+    FUXI_CISP_CMD_CH_PARAM_0792_GET         = 0x0792U, /* 16 B (0x10) GET: +0x0c u32 */
+    FUXI_CISP_CMD_APS_STARTUP_CAL_STATS_GET = 0x07A6U, /* 88 B (0x58) GET: CopyAPSOffsetEstimatorInfo (+0x0e u8 valid) */
     FUXI_CISP_CMD_DEVICE_IMPACTS            = 0x07B3U,
 
     /* Crop, Color Biases & Zoom (0x08xx) */
     FUXI_CISP_CMD_CH_CROP_SET               = 0x0801U,
     FUXI_CISP_CMD_COLOR_CAL_BIAS_HI         = 0x0805U,
+    FUXI_CISP_CMD_ABS_COLOR_CAL_0807_GET    = 0x0807U, /* 24 B (0x18) GET: twin of 0x0808 */
     FUXI_CISP_CMD_ABS_COLOR_CAL_GET         = 0x0808U, /* 24 B (0x18) GET: CopyAbsoluteColorCalibrations */
+    FUXI_CISP_CMD_CH_SCALE_080F_GET         = 0x080FU, /* 16 B (0x10) GET: +0x0c u16 UQ6.10, +0x0e u16 */
     FUXI_CISP_CMD_ZOOM_FACTOR_SET           = 0x0810U,
     FUXI_CISP_CMD_CH_SCALE_0814             = 0x0814U,
     FUXI_CISP_CMD_CH_RECT_SET_0815          = 0x0815U, /* 20 B SET: +0x08 ch|(flag<<31), +0x0c..+0x12 4x u16 */
+    FUXI_CISP_CMD_ABS_COLOR_CAL_0817_GET    = 0x0817U, /* 24 B (0x18) GET: twin of 0x0808 */
 
     /* Face Detection & Metadata (0x09xx / 0x81xx / 0x83xx) */
     FUXI_CISP_CMD_FD_PARAMS_0900            = 0x0900U, /* 28 B: +0x08 u32 ch, +0x0c..+0x1b u32[4] */
@@ -294,6 +304,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_FD_COORD_SPACE_SET        = 0x0903U, /* 16 B: +0x08 u16 ch, +0x0c u8 coord_space */
     FUXI_CISP_CMD_CH_CFG_0904               = 0x0904U, /* 44 B SET: SetCameraConfig sub-cmd */
     FUXI_CISP_CMD_CH_META_CFG_8102          = 0x8102U, /* 20 B: +0x08 u32 ch, +0x0c u32, +0x10 u32 */
+    FUXI_CISP_CMD_AWB_SCHEME_GET            = 0x8306U, /* 16 B (0x10) GET: GetAWBScheme (+0x0c u8) */
     FUXI_CISP_CMD_COLOR_MATRIX_CAL_GET      = 0x831BU, /* 92 B (0x5c) GET: 2x Q12 3x3 CCM calibration */
 
     /* Output Config & Still Pools (0x0Bxx) */
