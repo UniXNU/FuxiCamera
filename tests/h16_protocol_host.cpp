@@ -888,6 +888,44 @@ int main()
         assert(fuxi_h16_ctrl_ch_wants_still(ctrl, 0U, FUXI_H16_POOL_TYPE_RAW, nullptr, nullptr) == 0);
         assert(fuxi_h16_ctrl_ch_wants_still(ctrl, 0U, FUXI_H16_POOL_TYPE_STILL, nullptr, nullptr) == 1);
         assert(fuxi_h16_ctrl_ch_wants_still(ctrl, 0U, FUXI_H16_POOL_TYPE_STILL_YCC, nullptr, nullptr) == 1);
+
+        /* V57AP CopyVideoOutputConfigurations + Focus distance opcodes: 0x0b15 -> 0x0a46 & 0x07ae */
+        uint8_t cmd0b15[0x54]{};
+        mockPutLe32(cmd0b15 + 0x0CU, 4224U);
+        mockPutLe32(cmd0b15 + 0x10U, 3024U);
+        mockPutLe32(cmd0b15 + 0x38U, 1920U);
+        mockPutLe32(cmd0b15 + 0x3CU, 1440U);
+        mockPutLe32(cmd0b15 + 0x40U, FUXI_H16_F32_1_0);
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_GDC_BES_OUTPUT_VALID_RECT, FUXI_H16_CH_REAR_WIDE,
+                       cmd0b15, sizeof(cmd0b15)) == FUXI_H16_RC_SUCCESS);
+        assert(ctrl->last_cmd_unhandled == 0U);
+        assert(mockGetLe32(cmd0b15 + 0x44U) == 0U && mockGetLe32(cmd0b15 + 0x48U) == 0U);
+        assert(mockGetLe32(cmd0b15 + 0x4CU) == 1920U && mockGetLe32(cmd0b15 + 0x50U) == 1440U);
+
+        /* Exact H16ISP GetGDCMaxStrength (0x24eba8048) sequence: pipe 0x0b15 rect into 0x0a46 +0x40..+0x4f, +0x08 = 0 */
+        uint8_t cmd0a46[0x54]{};
+        mockPutLe16(cmd0a46 + 0x04U, FUXI_CISP_CMD_GDC_MAX_STRENGTH_GET);
+        mockPutLe32(cmd0a46 + 0x0CU, 4224U);
+        mockPutLe32(cmd0a46 + 0x10U, 3024U);
+        mockPutLe32(cmd0a46 + 0x38U, 1920U);
+        mockPutLe32(cmd0a46 + 0x3CU, 1440U);
+        memcpy(cmd0a46 + 0x40U, cmd0b15 + 0x44U, 16U);
+        mockPutLe32(cmd0a46 + 0x50U, FUXI_H16_F32_1_0);
+        uint16_t st0a46 = 0xFFFFU;
+        assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, cmd0a46, sizeof(cmd0a46), &st0a46) == FUXI_H16_RC_SUCCESS);
+        assert(st0a46 == FUXI_H16_CISP_STATUS_OK && ctrl->last_cmd_unhandled == 0U);
+        assert(mockGetLe32(cmd0a46 + 0x50U) == 0x00000000U);
+        assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, cmd0a46, 0x53U, &st0a46) == FUXI_H16_RC_BAD_ARGUMENT);
+
+        /* 0x07ae GetAFMinimumObjectDistance (20 B) across Wide, Front, UltraWide */
+        uint8_t cmd07ae[0x14]{};
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_AF_MIN_OBJECT_DIST_GET, FUXI_H16_CH_REAR_WIDE,
+                       cmd07ae, sizeof(cmd07ae)) == FUXI_H16_RC_SUCCESS);
+        assert(ctrl->last_cmd_unhandled == 0U);
+        assert(mockGetLe32(cmd07ae + 0x0CU) == static_cast<uint32_t>(FUXI_H16_MIN_FOCUS_DIST_WIDE_Q8));
+        assert(mockGetLe32(cmd07ae + 0x10U) == static_cast<uint32_t>(FUXI_H16_MIN_FOCUS_DIST_WIDE_Q8));
+        assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_AF_MIN_OBJECT_DIST_GET, FUXI_H16_CH_REAR_WIDE,
+                       cmd07ae, 0x13U) == FUXI_H16_RC_BAD_ARGUMENT);
     }
 
     assert(fuxi_h16_ctrl_power_off(ctrl) == FUXI_H16_RC_SUCCESS);

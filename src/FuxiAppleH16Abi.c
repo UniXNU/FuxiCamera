@@ -348,6 +348,14 @@ static const uint16_t kV57SensorDimH[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
     (uint16_t)S5K3K1_4X3_RAW_HEIGHT, /* QCOM_CAM_REAR_TELE  (ch1, 0x0973) */
 };
 
+/* Physical Xiaomi 13 sensor minimum object distance in signed Q24.8 cm (0x07ae GetAFMinimumObjectDistance). */
+static const int32_t kSensorMinFocusDistCmQ8[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
+    FUXI_H16_MIN_FOCUS_DIST_WIDE_Q8,  /* QCOM_CAM_REAR_MAIN  (ch0, IMX800  = 10.0 cm) */
+    FUXI_H16_MIN_FOCUS_DIST_FRONT_Q8, /* QCOM_CAM_FRONT      (ch2, OV32C   = 31.1 cm) */
+    FUXI_H16_MIN_FOCUS_DIST_ULTRA_Q8, /* QCOM_CAM_REAR_ULTRA (ch4, OV13B10 = 40.5 cm) */
+    FUXI_H16_MIN_FOCUS_DIST_TELE_Q8,  /* QCOM_CAM_REAR_TELE  (ch1, S5K3K1  = 50.0 cm) */
+};
+
 /* Authentic V57AP H16ISP 0x0116 poolType enum (0x269339dd0) */
 static const uint16_t kPoolTypes[24] QCOM_CAM_RO_DATA = {
     FUXI_H16_POOL_TYPE_META,
@@ -2504,11 +2512,13 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
     const uint16_t opcode = hdr.opcode;
     const uint32_t raw_w0 = (size >= 12U) ? rd_u32(buf, 8U) : 0U;
     /* Some opcodes (0x0158/0x0159/0x023d/0x024d/0x014f/0x7002) pack channel in low 16 bits of +0x08.
-     * Sideband TimeSync (0x000c) has u64 hostTime at +0x08; SendDeviceImpacts (0x07b3) has u8 count at +0x08. */
+     * Sideband TimeSync (0x000c) has u64 hostTime at +0x08; SendDeviceImpacts (0x07b3) has u8 count at +0x08;
+     * GetGDCMaxStrength (0x0a46, H16ISP 0x24eba8048..0x24eba8164) leaves +0x08 == 0 (non-channel field). */
     const int no_ch_op = (opcode == FUXI_CISP_CMD_SIDEBAND_TIME_SYNC ||
                           opcode == FUXI_CISP_CMD_DEVICE_IMPACTS ||
                           opcode == FUXI_CISP_CMD_MULTICAM_POOL_CFG_3408 ||
-                          opcode == FUXI_CISP_CMD_MULTICAM_SHARED_POOL_GET);
+                          opcode == FUXI_CISP_CMD_MULTICAM_SHARED_POOL_GET ||
+                          opcode == FUXI_CISP_CMD_GDC_MAX_STRENGTH_GET);
     const uint32_t ch = no_ch_op ? 0xFFFFFFFFU :
                         (opcode == FUXI_CISP_CMD_CH_RECT_SET_0815)
                             ? (raw_w0 & 0x7FFFFFFFU) :
@@ -3198,6 +3208,23 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             memset(buf + 0x0CU, 0, 0x58U - 0x0CU);
         }
         break;
+    case FUXI_CISP_CMD_AF_MIN_OBJECT_DIST_GET: /* 0x07ae (20 B = 0x14 GET: GetAFMinimumObjectDistance) */
+        if (size < 0x14U || ch >= ctrl->num_channels) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else {
+            /* V57AP H16ISP GetAFMinimumObjectDistance (0x24eb9a240..0x24eb9a330, 0x24eba1060..0x24eba10dc):
+             * 20 B GET (+0x08 u32 ch) returning sCIspChLCAFMOD {int32 down_q24_8, int32 up_q24_8} in cm
+             * at +0x0c (MinimumFocusDistanceFacingDown) and +0x10 (MinimumFocusDistanceFacingUp),
+             * converted via scvtf * (1/256.0f = 0x3b800000). Gated by has_focus_actuator at 0x24eb99174. */
+            QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
+            const int32_t mod_q8 = fuxi_h16_channel_to_sensor(ch, &sid, NULL)
+                                       ? kSensorMinFocusDistCmQ8[sid]
+                                       : 0;
+            wr_i32(buf, 0x0CU, mod_q8);
+            wr_i32(buf, 0x10U, mod_q8);
+        }
+        break;
     case FUXI_CISP_CMD_CH_SCALE_080F_GET: /* 0x080f (16 B = 0x10 GET: +0x0c u16 UQ6.10, +0x0e u16) */
         if (size < 0x10U) {
             cisp_status = FUXI_H16_CISP_STATUS_ERROR;
@@ -3610,6 +3637,66 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
     case FUXI_CISP_CMD_STILL_META_POOL_ACTIVATE: /* 0x0b0a */
     case FUXI_CISP_CMD_STILL_POOL_ACTIVATE:      /* 0x0b0b */
         if (cs != NULL) cs->still_pools_active = 1U;
+        break;
+    case FUXI_CISP_CMD_GDC_BES_OUTPUT_VALID_RECT: /* 0x0b15 (84 B = 0x54 GET: ISP_GetGDCBesOutputValidRect) */
+        if (size < 0x54U || ch >= ctrl->num_channels) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else {
+            /* V57AP H16ISP ISP_GetGDCBesOutputValidRect / sCIspCmdChBESOutputValidRect
+             * (0x24eba8168..0x24eba82e8; callers GetGDCMaxStrength 0x24eba8124 and
+             * CopyGeometricDistortionCorrectedRects 0x24ec84380 / 0x24ec84524):
+             * 84 B (0x54) GET: +0x08 u32 ch, +0x0c/+0x10 sensor_w/h, +0x38/+0x3c out_w/h,
+             * +0x40 f32 zoomFactor -> output sCIspRect at +0x44..+0x53:
+             *   +0x44 int32 x = 0, +0x48 int32 y = 0 (scvtf at 0x24ec84474..0x24ec84478),
+             *   +0x4c uint32 w, +0x50 uint32 h (ucvtf at 0x24ec84480..0x24ec84484).
+             * Identity GDC valid rect equals full output dims (fallback: sensor_w/h, then
+             * channel active output/config dims) so CGRectIsEmpty == false and
+             * baseZoomFactorAfterGDC == 1.0f. */
+            uint32_t rect_w = rd_u32(buf, 0x38U);
+            uint32_t rect_h = rd_u32(buf, 0x3CU);
+            if (rect_w == 0U) {
+                rect_w = rd_u32(buf, 0x0CU);
+            }
+            if (rect_h == 0U) {
+                rect_h = rd_u32(buf, 0x10U);
+            }
+            if ((rect_w == 0U || rect_h == 0U) && cs != NULL) {
+                if (rect_w == 0U) rect_w = cs->out_w;
+                if (rect_h == 0U) rect_h = cs->out_h;
+                if (rect_w == 0U || rect_h == 0U) {
+                    QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
+                    if (fuxi_h16_channel_to_sensor(ch, &sid, NULL)) {
+                        uint32_t cnt = 0U;
+                        const FuxiH16V57CfgSpec *tbl = v57_cfg_table(sid, &cnt);
+                        if (tbl != NULL && cnt > 0U) {
+                            const uint32_t idx = (cs->selected_cfg < cnt) ? cs->selected_cfg : 0U;
+                            if (rect_w == 0U) rect_w = (uint32_t)tbl[idx].width;
+                            if (rect_h == 0U) rect_h = (uint32_t)tbl[idx].height;
+                        } else {
+                            if (rect_w == 0U) rect_w = (uint32_t)kV57SensorDimW[sid];
+                            if (rect_h == 0U) rect_h = (uint32_t)kV57SensorDimH[sid];
+                        }
+                    }
+                }
+            }
+            wr_i32(buf, 0x44U, 0);
+            wr_i32(buf, 0x48U, 0);
+            wr_u32(buf, 0x4CU, rect_w);
+            wr_u32(buf, 0x50U, rect_h);
+        }
+        break;
+    case FUXI_CISP_CMD_GDC_MAX_STRENGTH_GET: /* 0x0a46 (84 B = 0x54 GET: GetGDCMaxStrength) */
+        if (size < 0x54U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else {
+            /* V57AP H16ISP GetGDCMaxStrength (0x24eba8048..0x24eba8164; CopyVideoOutputConfigurations
+             * 0x24eba34fc / 0x24eba4444 -> SinglePassMaxGeometricDistortionCorrectionStrength):
+             * 84 B (0x54) GET; caller leaves +0x08 = 0 and populates +0x40..+0x4f via 0x0b15.
+             * Return 0.0f (0x00000000U) matching identity/zero-distortion 0x7002 GDC calibration. */
+            wr_u32(buf, 0x50U, 0x00000000U);
+        }
         break;
     case FUXI_CISP_CMD_CH_CAPTURE_CONFIG: /* 0x0140 (20 B) */
         if (cs != NULL && size >= 16U) {
