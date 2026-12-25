@@ -1541,6 +1541,13 @@ static void pipeline_snapshot_icp_diag(QcomCamPipeline *p)
  * Pure-Hardware Titan 780 Zero-Copy Lifecycle (SMMU + CAMNOC + RT-CDM + ICP)
  * ============================================================================ */
 
+static inline void pipe_trace(const QcomCamPipeline *p, uint32_t step, uint32_t a, uint32_t b)
+{
+    if (p && p->trace_step) {
+        p->trace_step(p->trace_ctx, step, a, b);
+    }
+}
+
 int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_pil,
                                const QcomCamIcpMemMap *icp_mem, QcomCamClkCorner corner)
 {
@@ -1558,12 +1565,15 @@ int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_p
         p->icp_boot_rc = -2;
         return -2;
     }
+    pipe_trace(p, 22U, (uint32_t)corner, 0U);
     const int brc = qcom_cam_icp_boot(&p->icp, corner);
     p->icp_gp3_last = p->ops.rd32 ? p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CSR, QCOM_CAM_ICP_CSR_GP3_FW_INIT_DONE) : 0U;
+    pipe_trace(p, 23U, (uint32_t)brc, p->icp_gp3_last);
     if (brc != QCOM_CAM_ICP_OK) {
         p->icp_boot_rc = -3;
         return -3;
     }
+    pipe_trace(p, 24U, p->icp.fw_version, p->icp.api_version);
     if (qcom_cam_icp_sys_init(&p->icp) != QCOM_CAM_ICP_OK) {
         pipeline_snapshot_icp_diag(p);
         (void)qcom_cam_icp_shutdown(&p->icp, 0);
@@ -1594,6 +1604,7 @@ int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_p
     }
 
     /* Mandatory Xiaomi 13 (fuxi) LPDDR5X HBB=16 UBWC 4.0 {0x7083, 0x1620f, 0x7083, 0x1620f} */
+    pipe_trace(p, 25U, 1U, 0U);
     if (qcom_cam_icp_set_fuxi_lpddr5_ubwc(&p->icp) != QCOM_CAM_ICP_OK) {
         pipeline_snapshot_icp_diag(p);
         (void)qcom_cam_icp_shutdown(&p->icp, 0);
@@ -1606,6 +1617,7 @@ int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_p
      * Strictly matches Xiaomi 13 camera.ko (cam_ipe_init_hw / cam_bps_init_hw / cam_icp_mgr_hw_open):
      * NEVER reset embedded IPE0/BPS CDM during normal boot (error recovery only) and ALWAYS verify
      * GDSC/clock enable succeeded before handing over to ICP firmware. */
+    pipe_trace(p, 26U, (uint32_t)corner, 0U);
     if (qcom_cam_hw_enable_ipe0(&p->ops, corner, NULL, NULL) != 0) {
         pipeline_snapshot_icp_diag(p);
         (void)qcom_cam_icp_shutdown(&p->icp, 0);
@@ -1613,6 +1625,7 @@ int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_p
         p->icp_boot_rc = -51;
         return -5;
     }
+    pipe_trace(p, 27U, (uint32_t)corner, 0U);
     if (qcom_cam_hw_enable_bps(&p->ops, corner, NULL, NULL) != 0) {
         pipeline_snapshot_icp_diag(p);
         (void)qcom_cam_icp_shutdown(&p->icp, 0);
@@ -1621,6 +1634,7 @@ int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_p
         p->icp_boot_rc = -52;
         return -5;
     }
+    pipe_trace(p, 28U, QCOM_CAM_HFI_PC_CORE_IPE0 | QCOM_CAM_HFI_PC_CORE_BPS0, 0U);
     if (qcom_cam_icp_core_handover_to_fw(&p->icp,
                                          QCOM_CAM_HFI_PC_CORE_IPE0 | QCOM_CAM_HFI_PC_CORE_BPS0, 1) != QCOM_CAM_ICP_OK) {
         pipeline_snapshot_icp_diag(p);
@@ -1808,6 +1822,7 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
 
     /* 3. Reference-count exact allocated CSID/IFE0..2/IFE_LITE clocks & GDSCs + scale Bus PLLs & BCM */
     const QcomCamClkCorner corner = hw->route.recommended_corner;
+    pipe_trace(p, 31U, (uint32_t)hw->exec_path, hw->route.primary.ife_idx);
     if (qcom_cam_hw_ife_route_power_get(&p->ops, &p->power,
                                         hw->route.is_lite ? 1 : 0,
                                         hw->route.primary.ife_idx,
@@ -1900,6 +1915,7 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
         }
 
         const uint32_t core_cnt = hw->route.is_dual_ife ? 2U : 1U;
+        pipe_trace(p, 32U, core_cnt, hw->route.primary.vfe_region);
         for (uint32_t c = 0U; c < core_cnt; c++) {
             const QcomCamIfe780CoreDesc *core = (c == 0U) ? &hw->route.primary : &hw->route.secondary;
             (void)qcom_cam_csid_reset_ex(&p->ops, core->csid_region, 0, 1, 0, 0U, 0U, &s->rst_done, &s->csid_ver);
@@ -1961,7 +1977,9 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
             hw->active_ife_is_scratch = 1U;
         }
 
+        pipe_trace(p, 33U, (uint32_t)hw->exec_path, hw->route.primary.ife_idx);
         const int crc = pipeline_emit_and_submit_ife_cdm(p, idx, 1, &hw->active_ife_target, 0U);
+        pipe_trace(p, 34U, (uint32_t)crc, (uint32_t)p->icp_ready);
         if (crc != 0) {
             if (s->pd_active) {
                 qcom_cam_vfe_wm_stop_ex(&p->ops, hw->route.primary.vfe_region, 0, d->rdi1_wm);
@@ -2005,7 +2023,9 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
             /* Peek real queued IOSurface if already present so IPE_CONFIG_IO isn't locked to scratch dims */
             QcomCamZeroCopyTarget ipe_init_tgt = init_tgt;
             (void)pipeline_peek_zc_target(hw, &ipe_init_tgt);
+            pipe_trace(p, 35U, ipe_init_tgt.width, ipe_init_tgt.height);
             (void)pipeline_ensure_ipe_configured(p, idx, &ipe_init_tgt, 0);
+            pipe_trace(p, 36U, hw->icp_ipe_sess, hw->ipe_io_configured);
         }
     } else {
         /* Path C (IFE_LITE 4th concurrent camera): CSID_LITE -> VFE_LITE RDI0 -> BPS -> IPE */
@@ -2028,6 +2048,7 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
     }
 
     /* 5. Per-master CCI reset, IMX800 LRC/QSC upload, Sensor Stream-On, OIS & VCM init */
+    pipe_trace(p, 37U, (uint32_t)s->sensor_id, (uint32_t)s->mode_id);
     (void)qcom_cam_cci_reset_master(&p->ops, d->cci_region, d->cci_master,
                                     (int)p->bringup.cci_clk_37m5, QCOM_CAM_CCI_FAST);
     const uint8_t *lrc_ptr = NULL;
@@ -3332,9 +3353,12 @@ void qcom_cam_pipeline_idle(QcomCamPipeline *p)
 void qcom_cam_pipeline_wake(QcomCamPipeline *p)
 {
     if (!p || !p->powered_up || p->sensors_awake) return;
+    pipe_trace(p, 11U, (uint32_t)p->smmu_ready, 0U);
     (void)qcom_cam_hw_idle_resume(&p->ops, &p->power);
     if (p->smmu_ready) {
+        pipe_trace(p, 12U, 0U, 0U);
         (void)qcom_cam_camnoc_init_qos(&p->ops, &p->camnoc_qos);
+        pipe_trace(p, 13U, 0U, 0U);
         for (uint32_t c = 0U; c < 5U; c++) {
             if (p->cdm[c].initialized) {
                 (void)qcom_cam_cdm_reset(&p->cdm[c], 1);

@@ -39,6 +39,9 @@ int      fuxi_cam_load_icp_pil(uint64_t *out_fw_pa, uint32_t *out_fw_bytes) __at
 void     fuxi_cam_shutdown_icp_pil(void) __attribute__((weak_import));
 int      fuxi_mm_rail_get(uint32_t client_bit) __attribute__((weak_import));
 void     fuxi_mm_rail_put(uint32_t client_bit) __attribute__((weak_import));
+#if !defined(QCOM_CAM_HOST_STUB)
+void     boot_log_flush_now(void) __attribute__((weak_import));
+#endif
 /* Exact merged QcomQshSensors ABI (interval_us, batch_us, enable) */
 int      qcom_qsh_gyro_camera_demand(uint32_t interval_us, uint32_t batch_us, int enable) __attribute__((weak_import));
 uint32_t qcom_qsh_gyro_read_window(uint64_t t_start, uint64_t t_end,
@@ -210,6 +213,8 @@ struct CameraBridge {
 
     /* Hard-ISR hit counters per SPI class (csid, vfe, cdm, icp) */
     volatile uint32_t isrKindCnt[4]{};
+    bool              firstStartTraceDone = false;
+    volatile int32_t  firstStartTraceActive = 0;
 };
 
 CameraBridge gCam;
@@ -425,6 +430,18 @@ inline void setProbeStage(int32_t stage)
 void onProbeHwStage(void *, int stage)
 {
     setProbeStage(static_cast<int32_t>(stage));
+}
+
+void opsTraceStep(void *ctx, uint32_t step, uint32_t a, uint32_t b)
+{
+    auto *br = static_cast<CameraBridge *>(ctx);
+    if (!br || __atomic_load_n(&br->firstStartTraceActive, __ATOMIC_ACQUIRE) == 0) return;
+    IOLog("[fuxi-cam-step] s=%u a=%#x b=%#x\n", step, a, b);
+#if !defined(QCOM_CAM_HOST_STUB)
+    if (&boot_log_flush_now != nullptr) {
+        boot_log_flush_now();
+    }
+#endif
 }
 
 /* ---- Real QcomCamSmmuMemOps (4 KiB contiguous page-table pages + dc civac + dsb sy) ---- */
@@ -1042,12 +1059,14 @@ void ensureIcpBootedLocked()
 {
     if (&fuxi_cam_load_icp_pil == nullptr || !gCam.pipe.smmu_ready) return;
     if (!gCam.icpHfiMapped) {
+        opsTraceStep(&gCam, 20u, QCOM_CAM_SMMU_ICP_FW_SIZE, 0u);
         /* Map CB_ICP 0xC000_0000 fw_uncached (7 MiB) as ARM64 Normal Non-Cacheable (WC) matching
          * SMMU QCOM_CAM_SMMU_MEM_NC_OS (MAIR 0x44) with zero mismatched-attribute cache aliasing! */
         if (!allocDmaBuf(gCam.icpHfiUncached, QCOM_CAM_SMMU_ICP_FW_SIZE, smmuPageMask(),
                          static_cast<IOOptionBits>(kIOMapWriteCombineCache))) {
             return;
         }
+        opsTraceStep(&gCam, 21u, static_cast<uint32_t>(gCam.icpHfiUncached.pa >> 12), 0u);
         if (qcom_cam_smmu_map_icp_fw(&gCam.pipe.smmu, gCam.icpHfiUncached.pa,
                                      QCOM_CAM_SMMU_ICP_FW_SIZE) == QCOM_CAM_SMMU_OK &&
             qcom_cam_smmu_map_icp_qdss(&gCam.pipe.smmu) == QCOM_CAM_SMMU_OK) {
@@ -1134,6 +1153,7 @@ void maskSpisLocked()
 
 void ensureActiveBoardResourcesLocked()
 {
+    opsTraceStep(&gCam, 10u, gCam.mmRailHeld ? 1u : 0u, gCam.icpHfiMapped ? 1u : 0u);
     if (!gCam.mmRailHeld) {
         if (&fuxi_mm_rail_get != nullptr) {
             (void)fuxi_mm_rail_get(kMmRailClientCamBit);
@@ -1145,6 +1165,7 @@ void ensureActiveBoardResourcesLocked()
     /* Lazily allocate 7 MiB HFI slab, map CB_ICP FW+QDSS, and boot ICP PIL on 0 -> 1 stream wake
      * (after Data addon is mounted), then lazily attach/unmask all 14 edge-rising Titan 780 SPIs. */
     ensureIcpBootedLocked();
+    opsTraceStep(&gCam, 29u, gCam.pipe.icp_ready, static_cast<uint32_t>(gCam.pipe.icp_boot_rc));
     attachOrUnmaskSpisLocked();
     if (!gCam.gyroDemanded) {
         if (&qcom_qsh_gyro_camera_demand != nullptr) {
@@ -1398,6 +1419,8 @@ extern "C" int qcom_camera_probe(void)
         opsHwUnlock,
     };
     qcom_cam_pipeline_init(&gCam.pipe, &ops);
+    gCam.pipe.trace_step = opsTraceStep;
+    gCam.pipe.trace_ctx  = &gCam;
 
     const int rc = qcom_cam_pipeline_bringup(&gCam.pipe, dbCopy, SM8550_CAM_SZ_CMD_DB, kDefaultTcsIdx);
     IOFreeData(dbCopy, SM8550_CAM_SZ_CMD_DB);
@@ -1632,10 +1655,17 @@ extern "C" int qcom_camera_start(uint32_t idx)
 
     /* 0 -> 1 active stream wake: acquire MM rail + resume Titan 780 + ICP PIL + 400 Hz gyro demand */
     IOLockLock(gCam.boardLock);
+    const bool traceThisStart = !gCam.firstStartTraceDone;
+    if (traceThisStart) {
+        gCam.firstStartTraceDone = true;
+        __atomic_store_n(&gCam.firstStartTraceActive, 1, __ATOMIC_RELEASE);
+    }
     ensureActiveBoardResourcesLocked();
     IOLockUnlock(gCam.boardLock);
 
+    opsTraceStep(&gCam, 30u, idx, static_cast<uint32_t>(s.mode_id));
     if (!allocAndAttachHwWorkspace(idx, m)) {
+        if (traceThisStart) __atomic_store_n(&gCam.firstStartTraceActive, 0, __ATOMIC_RELEASE);
         if (countActiveStreams() == 0u) {
             IOLockLock(gCam.boardLock);
             releaseIdleBoardResourcesLocked();
@@ -1646,6 +1676,8 @@ extern "C" int qcom_camera_start(uint32_t idx)
     }
 
     const int rc = qcom_cam_pipeline_start_hw_zero_copy(&gCam.pipe, idx, s.mode_id);
+    opsTraceStep(&gCam, 38u, static_cast<uint32_t>(rc), static_cast<uint32_t>(s.hw.exec_path));
+    if (traceThisStart) __atomic_store_n(&gCam.firstStartTraceActive, 0, __ATOMIC_RELEASE);
     if (rc == 0 && __atomic_load_n(&gCam.hwPowered, __ATOMIC_ACQUIRE) != 0) {
         IODelay(500);
         qcom_cam_pipeline_snapshot_hw_fault(&gCam.pipe, 1);
