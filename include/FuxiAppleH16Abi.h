@@ -30,6 +30,7 @@ extern "C" {
 #define FUXI_H16_DIAG_RING_SIZE        64U
 #define FUXI_H16_OPCODE_HIST_SIZE      64U
 #define FUXI_H16_RECENT_OPS_SIZE       16U
+#define FUXI_H16_ERR_LIST_SIZE         8U
 #define FUXI_H16_MAX_PROPS_PER_CH      32U
 
 /* Platform IDs from V57AP AppleH16CamIn platform table (overridable via h16-plat= boot-arg). */
@@ -132,6 +133,10 @@ extern "C" {
 #define FUXI_H16_THUMB_MAX_W             320U
 #define FUXI_H16_THUMB_MAX_H             240U
 
+/* Nominal unity values for fixed-point color calibration replies. */
+#define FUXI_H16_Q14_UNITY               0x4000U /* 1.0 in Q14 (0x0808 CopyAbsoluteColorCalibrations) */
+#define FUXI_H16_Q12_UNITY               0x1000  /* 1.0 in Q12 (0x831b CCM calibration matrices) */
+
 /* Exact IEEE-754 float32/float64 bit patterns for CISP 0x7005 & 0x7002 (ZERO float instructions). */
 #define FUXI_H16_F64_ONE                 0x3FF0000000000000ULL /* 1.0 */
 #define FUXI_H16_GDC_VERSION_TAG         0x0000C306U           /* 0x7002 +0x10 format tag */
@@ -184,6 +189,8 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_CH_BUFFER_POOL_IDS_GET    = 0x0116U,
     FUXI_CISP_CMD_CH_BUFFER_POOL_CONFIG     = 0x0117U,
     FUXI_CISP_CMD_CH_DATA_FILE_LOAD         = 0x0118U,
+    FUXI_CISP_CMD_PAIRED_QUERY_011E         = 0x011EU, /* 16 B GET: +0x08 u32 ch -> +0x0c u32 0 */
+    FUXI_CISP_CMD_PAIRED_QUERY_011F         = 0x011FU, /* 20 B GET: +0x08 u32 ch, +0x0c u32 arg -> +0x10 u32 0 */
     FUXI_CISP_CMD_CH_PROPERTY_READ          = 0x0121U,
     FUXI_CISP_CMD_CH_PROPERTY_WRITE         = 0x0122U,
     FUXI_CISP_CMD_CH_META_SECTION_SET       = 0x0126U, /* 20 B: +0x0c u16 sec, +0x0e u16 en -> +0x10 u32 mask */
@@ -203,6 +210,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_CH_PFL_STATE_LOAD         = 0x0166U, /* PFLEstimatorState load (0x202c B) */
     FUXI_CISP_CMD_CH_CFG_0167               = 0x0167U, /* 16 B: +0x08 u16 ch, +0x0c u32 val */
     FUXI_CISP_CMD_ROMEO_STATUS_GET          = 0x0168U,
+    FUXI_CISP_CMD_PRIMARY_FRAME_SKIP_SET    = 0x016FU, /* 16 B SET: SetPrimaryFrameSkip (+0x08 u32 ch, +0x0c u32 skip) */
 
     /* AE, Frame Rate, Flash AE & Bracket Capture (0x02xx / 0x82xx) */
     FUXI_CISP_CMD_AE_ENABLE                 = 0x0200U,
@@ -237,6 +245,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_COLOR_MATRIX_SET_0A3B     = 0x0A3BU, /* 32 B: +0x08 u16 ch, +0x0c u32 tag */
     FUXI_CISP_CMD_STILL_CAPTURE_PARAMS      = 0x0A3FU,
     FUXI_CISP_CMD_LSC_IDEAL_PCT_SET         = 0x0A4EU,
+    FUXI_CISP_CMD_DESK_VIEW_ENABLED_SET     = 0x0A50U, /* 16 B SET: SetDeskViewEnabled (+0x08 u32 ch, +0x0c u8 en) */
 
     /* Autofocus (0x04xx / 0x84xx) */
     FUXI_CISP_CMD_AF_ASSIST_ENABLE          = 0x0400U,
@@ -274,15 +283,18 @@ enum FuxiH16CispOpcode {
     /* Crop, Color Biases & Zoom (0x08xx) */
     FUXI_CISP_CMD_CH_CROP_SET               = 0x0801U,
     FUXI_CISP_CMD_COLOR_CAL_BIAS_HI         = 0x0805U,
-    FUXI_CISP_CMD_COLOR_CAL_BIAS_LO         = 0x0808U,
+    FUXI_CISP_CMD_ABS_COLOR_CAL_GET         = 0x0808U, /* 24 B (0x18) GET: CopyAbsoluteColorCalibrations */
     FUXI_CISP_CMD_ZOOM_FACTOR_SET           = 0x0810U,
     FUXI_CISP_CMD_CH_SCALE_0814             = 0x0814U,
+    FUXI_CISP_CMD_CH_RECT_SET_0815          = 0x0815U, /* 20 B SET: +0x08 ch|(flag<<31), +0x0c..+0x12 4x u16 */
 
-    /* Face Detection & Metadata (0x09xx / 0x81xx) */
+    /* Face Detection & Metadata (0x09xx / 0x81xx / 0x83xx) */
     FUXI_CISP_CMD_FD_PARAMS_0900            = 0x0900U, /* 28 B: +0x08 u32 ch, +0x0c..+0x1b u32[4] */
     FUXI_CISP_CMD_FD_PARAMS_0901            = 0x0901U, /* 20 B: +0x08 u32 ch, +0x0c u32, +0x10 u32 */
     FUXI_CISP_CMD_FD_COORD_SPACE_SET        = 0x0903U, /* 16 B: +0x08 u16 ch, +0x0c u8 coord_space */
+    FUXI_CISP_CMD_CH_CFG_0904               = 0x0904U, /* 44 B SET: SetCameraConfig sub-cmd */
     FUXI_CISP_CMD_CH_META_CFG_8102          = 0x8102U, /* 20 B: +0x08 u32 ch, +0x0c u32, +0x10 u32 */
+    FUXI_CISP_CMD_COLOR_MATRIX_CAL_GET      = 0x831BU, /* 92 B (0x5c) GET: 2x Q12 3x3 CCM calibration */
 
     /* Output Config & Still Pools (0x0Bxx) */
     FUXI_CISP_CMD_OUTPUT_CONFIG_SET         = 0x0B01U,
@@ -564,6 +576,22 @@ typedef struct FuxiH16RecentOp {
     int32_t  rc;
 } FuxiH16RecentOp;
 
+/* Bounded unique CISP command error entry (exported via IORegistry H16CmdErrs). */
+typedef struct FuxiH16CmdErrEntry {
+    uint16_t opcode;
+    uint16_t size;
+    int32_t  rc;
+    uint32_t count;
+} FuxiH16CmdErrEntry;
+
+/* Bounded unique IOConnect selector error entry (exported via IORegistry H16SelErrs). */
+typedef struct FuxiH16SelErrEntry {
+    uint16_t selector;
+    uint16_t pad;
+    int32_t  rc;
+    uint32_t count;
+} FuxiH16SelErrEntry;
+
 /* Input snapshot used to synthesize an authentic 79-slot V57AP META / STILL_META buffer */
 typedef struct FuxiH16MetaSnapshot {
     uint32_t              channel;
@@ -767,9 +795,12 @@ typedef struct FuxiH16ChState {
     uint32_t         meta_section_mask;  /* 0x0126: bitmask of enabled metadata sections */
     uint32_t         stream_prep_0157;   /* 0x0157: per-channel stream prepare arg */
     uint32_t         param_1005[2];      /* 0x1005: per-channel parameters */
+    uint32_t         primary_frame_skip; /* 0x016f: SetPrimaryFrameSkip ratio */
+    uint16_t         rect_0815[4];       /* 0x0815: rect/window SET */
+    uint8_t          desk_view_en;       /* 0x0a50: SetDeskViewEnabled */
+    uint8_t          rect_0815_flag;     /* 0x0815: bit 31 flag of +0x08 */
     uint8_t          sbs_enabled;        /* 0x013b: EnableSBS */
     uint8_t          pfl_saved;          /* 0x0165 / 0x0166 */
-    uint8_t          pad_hs[2];
     uint64_t         stream_start_abs;
     uint64_t         stream_total_abs;
     uint32_t         motion_rate_hz;     /* 0x0122 prop 0x090a */
@@ -812,8 +843,12 @@ typedef struct FuxiH16Controller {
     uint32_t         recent_op_total;
     uint32_t         cmd_fail_count;
     uint32_t         ext_fail_count;
-    FuxiH16OpcodeStat opcode_hist[FUXI_H16_OPCODE_HIST_SIZE];
-    FuxiH16RecentOp  recent_ops[FUXI_H16_RECENT_OPS_SIZE];
+    FuxiH16OpcodeStat  opcode_hist[FUXI_H16_OPCODE_HIST_SIZE];
+    FuxiH16RecentOp    recent_ops[FUXI_H16_RECENT_OPS_SIZE];
+    uint32_t           cmd_err_count;
+    uint32_t           sel_err_count;
+    FuxiH16CmdErrEntry cmd_errs[FUXI_H16_ERR_LIST_SIZE];
+    FuxiH16SelErrEntry sel_errs[FUXI_H16_ERR_LIST_SIZE];
 } FuxiH16Controller;
 
 #ifdef __cplusplus
@@ -938,6 +973,10 @@ uint32_t fuxi_h16_diag_snapshot(const FuxiH16DiagRing *ring, FuxiH16DiagEntry *o
 uint32_t fuxi_h16_format_diag_summary(const FuxiH16Controller *ctrl, char *out, size_t out_len);
 uint32_t fuxi_h16_format_ops_chunk(const FuxiH16Controller *ctrl, uint32_t start_idx,
                                    uint32_t *out_next_idx, char *out, size_t out_len);
+void     fuxi_h16_record_cmd_err(FuxiH16Controller *ctrl, uint16_t opcode, uint32_t size, int32_t rc);
+void     fuxi_h16_record_sel_err(FuxiH16Controller *ctrl, uint16_t selector, int32_t rc);
+uint32_t fuxi_h16_format_cmd_errs(const FuxiH16Controller *ctrl, char *out, size_t out_len);
+uint32_t fuxi_h16_format_sel_errs(const FuxiH16Controller *ctrl, char *out, size_t out_len);
 uint16_t fuxi_h16_fill_shared_raw_pool_info(const FuxiH16Controller *ctrl, uint8_t *buf, uint32_t size);
 
 /* ---- Pure-C V57AP Protocol Controller (tested end-to-end on host + used in kernel) ---- */
