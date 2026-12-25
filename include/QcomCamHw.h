@@ -545,6 +545,11 @@ void     qcom_cam_hw_disable_icp(const QcomCamOps *ops);
 int      qcom_cam_hw_enable_sfe(const QcomCamOps *ops, uint32_t sfe_idx,
                                 QcomCamClkCorner corner, uint32_t *out_gdscr, uint32_t *out_mhz);
 void     qcom_cam_hw_disable_sfe(const QcomCamOps *ops, uint32_t sfe_idx);
+/* Core bitmask for qcom_cam_hw_set_gdsc_hw_mode() — matches QCOM_CAM_HFI_PC_CORE_{BPS0,IPE0}. */
+#define QCOM_CAM_HW_GDSC_CORE_BPS0   0x00000001U
+#define QCOM_CAM_HW_GDSC_CORE_IPE0   0x00010000U
+
+int      qcom_cam_hw_set_gdsc_hw_mode(const QcomCamOps *ops, uint32_t core_mask, int hw_mode);
 
 /* ---- CAMNOC 13-NIU QoS & Dynamic SmartQoS (camera.ko cam_cpas_v780_100_camnoc_specific) ---- */
 int      qcom_cam_cpas_qchannel_handshake(const QcomCamOps *ops, int power_on, int force_on);

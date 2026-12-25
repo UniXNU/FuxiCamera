@@ -1443,7 +1443,7 @@ static void pipeline_snapshot_icp_diag(QcomCamPipeline *p)
     hf->icp_c50_end    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CIRQ, 0x0050U);
     hf->icp_c54_end    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CIRQ, 0x0054U);
     hf->icp_c124_end   = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CIRQ, QCOM_CAM_ICP_CIRQ_HOST2ICP_SET);
-    hf->icp_c600       = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CSR,  0x0600U);
+    hf->icp_c600       = 0U; /* SM8550_CAM_SZ_ICP_CSR is 0x400; never read past region end */
     hf->icp_gp[0]      = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CSR,  0x0020U);
     hf->icp_gp[1]      = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CSR,  QCOM_CAM_ICP_CSR_GP1_FW_VERSION);
     hf->icp_gp[2]      = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CSR,  QCOM_CAM_ICP_CSR_GP2_HOST_INIT);
@@ -1594,15 +1594,43 @@ int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_p
     }
 
     /* Mandatory Xiaomi 13 (fuxi) LPDDR5X HBB=16 UBWC 4.0 {0x7083, 0x1620f, 0x7083, 0x1620f} */
-    (void)qcom_cam_icp_set_fuxi_lpddr5_ubwc(&p->icp);
+    if (qcom_cam_icp_set_fuxi_lpddr5_ubwc(&p->icp) != QCOM_CAM_ICP_OK) {
+        pipeline_snapshot_icp_diag(p);
+        (void)qcom_cam_icp_shutdown(&p->icp, 0);
+        p->icp_ready = 0U;
+        p->icp_boot_rc = -43;
+        return -4;
+    }
 
-    /* Enable IPE0 & BPS0 clocks and hand GDSC HW_CONTROL over to ICP firmware */
-    (void)qcom_cam_hw_enable_ipe0(&p->ops, corner, NULL, NULL);
-    (void)qcom_cam_hw_enable_bps(&p->ops, corner, NULL, NULL);
-    (void)qcom_cam_cdm_reset_embedded(&p->ops, QCOM_CAM_REG_IPE0);
-    (void)qcom_cam_cdm_reset_embedded(&p->ops, QCOM_CAM_REG_BPS);
-    (void)qcom_cam_icp_core_handover_to_fw(&p->icp,
-                                           QCOM_CAM_HFI_PC_CORE_IPE0 | QCOM_CAM_HFI_PC_CORE_BPS0, 1);
+    /* Enable IPE0 & BPS0 GDSCs + clocks and hand GDSC HW_CONTROL over to ICP firmware.
+     * Strictly matches Xiaomi 13 camera.ko (cam_ipe_init_hw / cam_bps_init_hw / cam_icp_mgr_hw_open):
+     * NEVER reset embedded IPE0/BPS CDM during normal boot (error recovery only) and ALWAYS verify
+     * GDSC/clock enable succeeded before handing over to ICP firmware. */
+    if (qcom_cam_hw_enable_ipe0(&p->ops, corner, NULL, NULL) != 0) {
+        pipeline_snapshot_icp_diag(p);
+        (void)qcom_cam_icp_shutdown(&p->icp, 0);
+        p->icp_ready = 0U;
+        p->icp_boot_rc = -51;
+        return -5;
+    }
+    if (qcom_cam_hw_enable_bps(&p->ops, corner, NULL, NULL) != 0) {
+        pipeline_snapshot_icp_diag(p);
+        (void)qcom_cam_icp_shutdown(&p->icp, 0);
+        qcom_cam_hw_disable_ipe0(&p->ops);
+        p->icp_ready = 0U;
+        p->icp_boot_rc = -52;
+        return -5;
+    }
+    if (qcom_cam_icp_core_handover_to_fw(&p->icp,
+                                         QCOM_CAM_HFI_PC_CORE_IPE0 | QCOM_CAM_HFI_PC_CORE_BPS0, 1) != QCOM_CAM_ICP_OK) {
+        pipeline_snapshot_icp_diag(p);
+        (void)qcom_cam_icp_shutdown(&p->icp, 0);
+        qcom_cam_hw_disable_bps(&p->ops);
+        qcom_cam_hw_disable_ipe0(&p->ops);
+        p->icp_ready = 0U;
+        p->icp_boot_rc = -53;
+        return -5;
+    }
     p->icp_ready = 1U;
     p->icp_boot_rc = 0;
     return 0;

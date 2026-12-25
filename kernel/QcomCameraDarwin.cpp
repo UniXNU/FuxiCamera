@@ -527,6 +527,13 @@ int icpShutdownPil(void *, uint32_t)
     return 0;
 }
 
+int icpSetGdscHwMode(void *ctx, uint32_t core_mask, int hw_mode)
+{
+    auto *b = static_cast<CameraBridge *>(ctx);
+    if (!b) return -1;
+    return qcom_cam_hw_set_gdsc_hw_mode(&b->pipe.ops, core_mask, hw_mode);
+}
+
 /* ---- 400 Hz QSH Gyro Bridge -> UniXNU-fuxi QcomQshSensors weak hook ---- */
 uint32_t readQshGyroWindow(void *, uint64_t t_start, uint64_t t_end,
                            QcomCamGyroSample *out_samples, uint32_t max_samples)
@@ -1055,6 +1062,7 @@ void ensureIcpBootedLocked()
             gCam.icpPil.ctx               = &gCam;
             gCam.icpPil.load_and_auth_pil = icpLoadAndAuthPil;
             gCam.icpPil.shutdown_pil      = icpShutdownPil;
+            gCam.icpPil.set_gdsc_hw_mode  = icpSetGdscHwMode;
             gCam.icpPil.dma_wmb           = dmaWriteBarrier;
             gCam.icpPil.dma_rmb           = dmaReadBarrier;
             gCam.icpPil.lock_irqsave      = icpLockIrqSave;
@@ -1066,8 +1074,8 @@ void ensureIcpBootedLocked()
     }
     if (gCam.icpHfiMapped && !gCam.pipe.icp_ready) {
         const int irc = qcom_cam_pipeline_boot_icp(&gCam.pipe, &gCam.icpPil, &gCam.icpMem, QCOM_CAM_CLK_SVS);
-        IOLog("[fuxi-cam] icp boot rc=%d gp3=%u fw=%#x sys=%u sfr=%u\n",
-              irc, gCam.pipe.icp_gp3_last, gCam.pipe.icp.fw_version,
+        IOLog("[fuxi-cam] icp boot rc=%d (%d) gp3=%u fw=%#x sys=%u sfr=%u\n",
+              irc, gCam.pipe.icp_boot_rc, gCam.pipe.icp_gp3_last, gCam.pipe.icp.fw_version,
               static_cast<unsigned>(gCam.pipe.icp.sys_init_done), gCam.pipe.icp.sfr_last_len);
         const QcomCamHwFaultDiag &hf = gCam.pipe.hw_fault;
         if (irc != 0 && hf.icp_snap_valid) {

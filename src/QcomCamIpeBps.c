@@ -770,7 +770,7 @@ int qcom_cam_ipe_emit_ica_cdm(QcomCamCdmBuf *buf, int is_ica2,
         }
     }
     if (persp_iova != 0U) {
-        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, persp_iova,
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, persp_iova,
                                   QCOM_CAM_ICA_DMI_PERSP_BYTES, QCOM_CAM_ICA_DMI_SEL_PERSP, dmi_off) != 0) {
             return -2;
         }
@@ -1022,7 +1022,7 @@ int qcom_cam_ipe_emit_iq_cdm(QcomCamCdmBuf *buf, const QcomCamIpeIqParams *param
     /* 4. LTM20 (0x015560, DMI 0x015508) */
     const uint32_t ltm_en = (params->ltm_enable && iq->ltm_master_q8 > 0U) ? 1U : 0U;
     if (ltm_en && ltm_la_iova != 0U) {
-        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, ltm_la_iova,
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, ltm_la_iova,
                                   256U, 1U, QCOM_CAM_IPE_LTM20_DMI) != 0) {
             return -2;
         }
@@ -1040,9 +1040,9 @@ int qcom_cam_ipe_emit_iq_cdm(QcomCamCdmBuf *buf, const QcomCamIpeIqParams *param
 
     /* 5. Gamma15 GLUT (0x014E60, DMI 0x014E08 Sel 1=R, 2=G, 3=B, 0x400 B each) */
     if (gamma_r_iova != 0U && gamma_g_iova != 0U && gamma_b_iova != 0U) {
-        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, gamma_r_iova, 0x400U, 1U, QCOM_CAM_IPE_GAMMA15_DMI) != 0) return -2;
-        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, gamma_g_iova, 0x400U, 2U, QCOM_CAM_IPE_GAMMA15_DMI) != 0) return -2;
-        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, gamma_b_iova, 0x400U, 3U, QCOM_CAM_IPE_GAMMA15_DMI) != 0) return -2;
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, gamma_r_iova, 0x400U, 1U, QCOM_CAM_IPE_GAMMA15_DMI) != 0) return -2;
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, gamma_g_iova, 0x400U, 2U, QCOM_CAM_IPE_GAMMA15_DMI) != 0) return -2;
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, gamma_b_iova, 0x400U, 3U, QCOM_CAM_IPE_GAMMA15_DMI) != 0) return -2;
         const uint32_t gam_en = 1U;
         if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_GAMMA15_BASE, &gam_en, 1U) != 0) return -2;
     }
@@ -1365,8 +1365,8 @@ int qcom_cam_bps_emit_cdm(QcomCamCdmBuf *buf, const QcomCamBpsJobCfg *cfg,
 
     /* 1. LSC 4.2 17x13 (0x3660, DMI 0x3608 Sel 1 & Sel 2, 0x374 B = 884 B each) */
     if (lsc_sel1_iova != 0U && lsc_sel2_iova != 0U) {
-        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, lsc_sel1_iova, 0x374U, 1U, QCOM_CAM_BPS_LSC42_DMI) != 0) return -2;
-        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, lsc_sel2_iova, 0x374U, 2U, QCOM_CAM_BPS_LSC42_DMI) != 0) return -2;
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, lsc_sel1_iova, 0x374U, 1U, QCOM_CAM_BPS_LSC42_DMI) != 0) return -2;
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, lsc_sel2_iova, 0x374U, 2U, QCOM_CAM_BPS_LSC42_DMI) != 0) return -2;
         const uint32_t lsc_en = 1U;
         if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_BPS_LSC42_BASE, &lsc_en, 1U) != 0) return -2;
     }
@@ -1406,9 +1406,9 @@ int qcom_cam_bps_emit_cdm(QcomCamCdmBuf *buf, const QcomCamBpsJobCfg *cfg,
 
     /* 6. Gamma15 GLUT (0x5260, DMI 0x5208) */
     if (gamma_iova != 0U) {
-        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, gamma_iova, 0x400U, 1U, QCOM_CAM_BPS_GLUT_DMI) != 0) return -2;
-        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, gamma_iova, 0x400U, 2U, QCOM_CAM_BPS_GLUT_DMI) != 0) return -2;
-        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, gamma_iova, 0x400U, 3U, QCOM_CAM_BPS_GLUT_DMI) != 0) return -2;
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, gamma_iova, 0x400U, 1U, QCOM_CAM_BPS_GLUT_DMI) != 0) return -2;
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, gamma_iova, 0x400U, 2U, QCOM_CAM_BPS_GLUT_DMI) != 0) return -2;
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, gamma_iova, 0x400U, 3U, QCOM_CAM_BPS_GLUT_DMI) != 0) return -2;
         const uint32_t bank = (uint32_t)(lut_bank & 1U);
         const uint32_t gam_en = 1U;
         if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_BPS_GLUT_BASE - 8U, &bank, 1U) != 0) return -2;
@@ -1560,7 +1560,7 @@ int qcom_cam_sfe_emit_shdr_cdm(QcomCamCdmBuf *buf, const QcomCamSfeShdrCfg *cfg)
     if (cfg->mode == QCOM_CAM_SFE_MODE_SHDR_2EXP || cfg->mode == QCOM_CAM_SFE_MODE_SHDR_3EXP) {
         for (uint32_t sel = 0U; sel < 4U; sel++) {
             if (cfg->hdr_lut_iova[sel] != 0U) {
-                if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_32, cfg->hdr_lut_iova[sel],
+                if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, cfg->hdr_lut_iova[sel],
                                           0x100U, (uint8_t)(sel + 1U), QCOM_CAM_SFE_HDR511_DMI) != 0) {
                     return -2;
                 }
