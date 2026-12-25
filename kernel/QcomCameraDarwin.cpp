@@ -1098,8 +1098,9 @@ void ensureIcpBootedLocked()
               static_cast<unsigned>(gCam.pipe.icp.sys_init_done), gCam.pipe.icp.sfr_last_len);
         const QcomCamHwFaultDiag &hf = gCam.pipe.hw_fault;
         if (irc != 0 && hf.icp_snap_valid) {
-            IOLog("[fuxi-cam] icp diag ob=%#x/%#x h2i=%#x gp9=%#x q0=%u/%u q1=%u/%u q2=%u/%u icp_fsr=%#x syn=%#x far=%#llx recs=%u\n",
-                  hf.icp_ob_status, hf.icp_ob_mask, hf.icp_h2i_status, hf.icp_gp9,
+            IOLog("[fuxi-cam] icp diag ob=%#x/%#x h2i=%#x/%#x c50=%#x c54=%#x c80=%#x gp9=%#x q0=%u/%u q1=%u/%u q2=%u/%u icp_fsr=%#x syn=%#x far=%#llx recs=%u\n",
+                  hf.icp_ob_status, hf.icp_ob_mask, hf.icp_h2i_status, hf.icp_h2i_imm,
+                  hf.icp_c50_imm, hf.icp_c54_imm, hf.icp_c80_imm, hf.icp_gp9,
                   hf.icp_q_r[0], hf.icp_q_w[0], hf.icp_q_r[1], hf.icp_q_w[1],
                   hf.icp_q_r[2], hf.icp_q_w[2],
                   hf.smmu_fsr[QCOM_CAM_SMMU_CB_ICP],

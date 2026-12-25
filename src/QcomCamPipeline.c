@@ -422,6 +422,13 @@ static void pipeline_make_scratch_target(const QcomCamStreamHwState *hw,
     out->pixel_format = 0x34323066U; /* '420f' */
 }
 
+static inline void pipe_trace(const QcomCamPipeline *p, uint32_t step, uint32_t a, uint32_t b)
+{
+    if (p && p->trace_step) {
+        p->trace_step(p->trace_ctx, step, a, b);
+    }
+}
+
 static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
                                             int is_initial,
                                             const QcomCamZeroCopyTarget *disp_target,
@@ -642,7 +649,14 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         bl.byte_len = qcom_cam_cdm_buf_bytes(&cbuf);
         bl.arb_en   = 1U;
         bl.pad[0] = bl.pad[1] = bl.pad[2] = 0U;
+        if (is_initial && !is_sec) {
+            pipe_trace(p, 331U, bl.iova, bl.byte_len);
+        }
         rc = qcom_cam_cdm_submit_bl(&p->cdm[cdm_idx], 0U, &bl, 1U);
+        if (is_initial && !is_sec) {
+            pipe_trace(p, 332U, (uint32_t)rc,
+                       p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_LAST_AHB_ADDR) : 0U);
+        }
         if (rc != 0) return rc;
         hw->cdm_submits++;
     }
@@ -1541,13 +1555,6 @@ static void pipeline_snapshot_icp_diag(QcomCamPipeline *p)
  * Pure-Hardware Titan 780 Zero-Copy Lifecycle (SMMU + CAMNOC + RT-CDM + ICP)
  * ============================================================================ */
 
-static inline void pipe_trace(const QcomCamPipeline *p, uint32_t step, uint32_t a, uint32_t b)
-{
-    if (p && p->trace_step) {
-        p->trace_step(p->trace_ctx, step, a, b);
-    }
-}
-
 int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_pil,
                                const QcomCamIcpMemMap *icp_mem, QcomCamClkCorner corner)
 {
@@ -1565,11 +1572,35 @@ int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_p
         p->icp_boot_rc = -2;
         return -2;
     }
+
+    /* Exact Xiaomi 13 camera.ko cam_icp_mgr_hw_open order (0x110c90 -> 0x110f40 -> 0x111120 -> 0x11150c):
+     * Enable BPS0 and IPE0 GDSCs + clocks BEFORE booting CAMERA_ICP.mbn and signaling GP_2 = 1!
+     * Proven from CAMERA_ICP.elf disassembly: ICPHostInterface_driverTask calls IpeBpsDomainCreate ->
+     * HighLevelDriverInit -> CtrModuleInit -> InitBpsModule/InitIpeModule -> HardwareDriver_Init ->
+     * CDMInit/ResetHw on BPS0/IPE0 MMIO immediately after icphostinterface.c:811, BEFORE entering
+     * vSYS_WaitForSignal() to read HFI_CMD_SYS_INIT from Q0. Without BPS0/IPE0 powered, FW hangs
+     * in ResetHw and never acknowledges SYS_INIT. */
+    pipe_trace(p, 26U, (uint32_t)corner, 0U);
+    if (qcom_cam_hw_enable_bps(&p->ops, corner, NULL, NULL) != 0) {
+        p->icp_ready = 0U;
+        p->icp_boot_rc = -52;
+        return -5;
+    }
+    pipe_trace(p, 27U, (uint32_t)corner, 0U);
+    if (qcom_cam_hw_enable_ipe0(&p->ops, corner, NULL, NULL) != 0) {
+        qcom_cam_hw_disable_bps(&p->ops);
+        p->icp_ready = 0U;
+        p->icp_boot_rc = -51;
+        return -5;
+    }
+
     pipe_trace(p, 22U, (uint32_t)corner, 0U);
     const int brc = qcom_cam_icp_boot(&p->icp, corner);
     p->icp_gp3_last = p->ops.rd32 ? p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CSR, QCOM_CAM_ICP_CSR_GP3_FW_INIT_DONE) : 0U;
     pipe_trace(p, 23U, (uint32_t)brc, p->icp_gp3_last);
     if (brc != QCOM_CAM_ICP_OK) {
+        qcom_cam_hw_disable_ipe0(&p->ops);
+        qcom_cam_hw_disable_bps(&p->ops);
         p->icp_boot_rc = -3;
         return -3;
     }
@@ -1577,6 +1608,8 @@ int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_p
     if (qcom_cam_icp_sys_init(&p->icp) != QCOM_CAM_ICP_OK) {
         pipeline_snapshot_icp_diag(p);
         (void)qcom_cam_icp_shutdown(&p->icp, 0);
+        qcom_cam_hw_disable_ipe0(&p->ops);
+        qcom_cam_hw_disable_bps(&p->ops);
         p->icp_ready = 0U;
         p->icp_boot_rc = -41;
         return -4;
@@ -1598,6 +1631,8 @@ int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_p
         p->icp_gp3_last = p->ops.rd32 ? p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CSR, QCOM_CAM_ICP_CSR_GP3_FW_INIT_DONE) : 0U;
         pipeline_snapshot_icp_diag(p);
         (void)qcom_cam_icp_shutdown(&p->icp, 0);
+        qcom_cam_hw_disable_ipe0(&p->ops);
+        qcom_cam_hw_disable_bps(&p->ops);
         p->icp_ready = 0U;
         p->icp_boot_rc = -42;
         return -4;
@@ -1608,32 +1643,14 @@ int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_p
     if (qcom_cam_icp_set_fuxi_lpddr5_ubwc(&p->icp) != QCOM_CAM_ICP_OK) {
         pipeline_snapshot_icp_diag(p);
         (void)qcom_cam_icp_shutdown(&p->icp, 0);
+        qcom_cam_hw_disable_ipe0(&p->ops);
+        qcom_cam_hw_disable_bps(&p->ops);
         p->icp_ready = 0U;
         p->icp_boot_rc = -43;
         return -4;
     }
 
-    /* Enable IPE0 & BPS0 GDSCs + clocks and hand GDSC HW_CONTROL over to ICP firmware.
-     * Strictly matches Xiaomi 13 camera.ko (cam_ipe_init_hw / cam_bps_init_hw / cam_icp_mgr_hw_open):
-     * NEVER reset embedded IPE0/BPS CDM during normal boot (error recovery only) and ALWAYS verify
-     * GDSC/clock enable succeeded before handing over to ICP firmware. */
-    pipe_trace(p, 26U, (uint32_t)corner, 0U);
-    if (qcom_cam_hw_enable_ipe0(&p->ops, corner, NULL, NULL) != 0) {
-        pipeline_snapshot_icp_diag(p);
-        (void)qcom_cam_icp_shutdown(&p->icp, 0);
-        p->icp_ready = 0U;
-        p->icp_boot_rc = -51;
-        return -5;
-    }
-    pipe_trace(p, 27U, (uint32_t)corner, 0U);
-    if (qcom_cam_hw_enable_bps(&p->ops, corner, NULL, NULL) != 0) {
-        pipeline_snapshot_icp_diag(p);
-        (void)qcom_cam_icp_shutdown(&p->icp, 0);
-        qcom_cam_hw_disable_ipe0(&p->ops);
-        p->icp_ready = 0U;
-        p->icp_boot_rc = -52;
-        return -5;
-    }
+    /* Hand IPE0 & BPS0 GDSC HW_CONTROL over to ICP firmware after SYS_INIT_DONE + UBWC config. */
     pipe_trace(p, 28U, QCOM_CAM_HFI_PC_CORE_IPE0 | QCOM_CAM_HFI_PC_CORE_BPS0, 0U);
     if (qcom_cam_icp_core_handover_to_fw(&p->icp,
                                          QCOM_CAM_HFI_PC_CORE_IPE0 | QCOM_CAM_HFI_PC_CORE_BPS0, 1) != QCOM_CAM_ICP_OK) {

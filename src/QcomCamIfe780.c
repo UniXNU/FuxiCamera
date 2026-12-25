@@ -1088,9 +1088,17 @@ int qcom_cam_ife780_emit_pipeline_cdm(QcomCamCdmBuf *buf, const QcomCamIfe780Rou
     rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_BLS121_CFG + 0x08U, bls.regs, 6U);
     if (rc != 0) return rc;
 
-    /* 6. IFELSC421 (0x4358..0x437C + DMI 0x4308 with ping-pong LUT_BANK_SEL) */
+    /* 6. IFELSC421 (0x4358..0x437C + DMI 0x4308 with ping-pong LUT_BANK_SEL).
+     * Exact Xiaomi 13 camera.qcom.so order: emit 3-word header (+0x58..+0x60) BEFORE DMI uploads! */
     const uint32_t bank = qcom_cam_cdm_next_lut_bank(cfg->frame_seq);
     if (cfg->enable_lsc) {
+        uint32_t lsc_hdr[3];
+        lsc_hdr[0] = bank;
+        lsc_hdr[1] = bank;
+        lsc_hdr[2] = 1U | (1U << 2) | ((cfg->dual_ife_stripe != 0U) ? (1U << 5) : 0U);
+        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_LSC421_BASE + IFE780_DMI_OFF_LUT_BANK_SEL, lsc_hdr, 3U);
+        if (rc != 0) return rc;
+
         if (cfg->lsc_grr_iova != 0U) {
             rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, cfg->lsc_grr_iova,
                                        IFE780_LSC_DMI_BYTES, 1U,
@@ -1109,13 +1117,6 @@ int qcom_cam_ife780_emit_pipeline_cdm(QcomCamCdmBuf *buf, const QcomCamIfe780Rou
                                        IFE780_MOD_LSC421_BASE + IFE780_DMI_OFF_CFG);
             if (rc != 0) return rc;
         }
-        /* Verified 3-word DMI header order: +0x58 LUT_BANK_SEL, +0x5C CFG_BANK_SEL, +0x60 MODULE_CFG */
-        uint32_t lsc_hdr[3];
-        lsc_hdr[0] = bank;
-        lsc_hdr[1] = bank;
-        lsc_hdr[2] = 1U | (1U << 2) | ((cfg->dual_ife_stripe != 0U) ? (1U << 5) : 0U);
-        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_LSC421_BASE + IFE780_DMI_OFF_LUT_BANK_SEL, lsc_hdr, 3U);
-        if (rc != 0) return rc;
 
         const uint32_t blk_w = (cfg->in_w >= 16U) ? (cfg->in_w / 16U) : 1U;
         const uint32_t blk_h = (cfg->in_h >= 12U) ? (cfg->in_h / 12U) : 1U;
@@ -1181,8 +1182,16 @@ int qcom_cam_ife780_emit_pipeline_cdm(QcomCamCdmBuf *buf, const QcomCamIfe780Rou
     rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_CC141_CFG + 0x08U, cc.regs, 10U);
     if (rc != 0) return rc;
 
-    /* 10. IFEGamma151 (0x5F58..0x5F60 + DMI 0x5F08 tbls 1=R, 2=G, 3=B with ping-pong bank swap) */
+    /* 10. IFEGamma151 (0x5F58..0x5F60 + DMI 0x5F08 tbls 1=R, 2=G, 3=B with ping-pong bank swap).
+     * Exact camera.qcom.so IFEGamma151 (0xefa520) order: 0x5F58..0x5F60 BEFORE DMI 0x5F08! */
     if (cfg->enable_gamma) {
+        uint32_t gam_hdr[3];
+        gam_hdr[0] = bank;
+        gam_hdr[1] = bank;
+        gam_hdr[2] = 1U; /* MODULE_EN */
+        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_GAMMA151_BASE + IFE780_DMI_OFF_LUT_BANK_SEL, gam_hdr, 3U);
+        if (rc != 0) return rc;
+
         if (cfg->gamma_r_iova != 0U) {
             rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, cfg->gamma_r_iova,
                                        IFE780_GAMMA151_DMI_BYTES, 1U,
@@ -1201,12 +1210,6 @@ int qcom_cam_ife780_emit_pipeline_cdm(QcomCamCdmBuf *buf, const QcomCamIfe780Rou
                                        IFE780_MOD_GAMMA151_BASE + IFE780_DMI_OFF_CFG);
             if (rc != 0) return rc;
         }
-        uint32_t gam_hdr[3];
-        gam_hdr[0] = bank;
-        gam_hdr[1] = bank;
-        gam_hdr[2] = 1U; /* MODULE_EN */
-        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_GAMMA151_BASE + IFE780_DMI_OFF_LUT_BANK_SEL, gam_hdr, 3U);
-        if (rc != 0) return rc;
     } else {
         uint32_t gam_off[3];
         gam_off[0] = 0U; gam_off[1] = 0U; gam_off[2] = 0U;
@@ -1324,18 +1327,36 @@ int qcom_cam_ife780_emit_wm_config(QcomCamCdmBuf *buf, const QcomCamIfe780WmCfg 
                                 ? (cfg->framedrop_pattern ? cfg->framedrop_pattern : 1U)
                                 : 0xFFFFFFFFU;
 
-    /* Core WM registers (+0x04..+0x20) written before enabling +0x00 */
-    uint32_t core_regs[8];
+    /* Core WM registers (+0x04..+0x18: 6 regs) written before enabling +0x00.
+     * Verified verbatim from Xiaomi 13 camera.ko vfe780_bus_hw_info (.data+0x3b508):
+     *   - +0x04..+0x18 exist on all 27 WMs (IMAGE_ADDR..PACKER_CFG)
+     *   - +0x1C (UBWC_FRAME_HDR) is UBWC-client only (WM0, 1, 4, 5)
+     *   - +0x20 (BW_LIMITER) does NOT exist on WM2, 3, 6, 7, 9! */
+    uint32_t core_regs[6];
     core_regs[0] = (uint32_t)(cfg->image_iova >> 8);
     core_regs[1] = frame_bytes >> 8;
     core_regs[2] = img_cfg0;
     core_regs[3] = cfg->h_init & 0xFFFFU;
     core_regs[4] = cfg->stride & 0xFFFFU;
     core_regs[5] = packer;
-    core_regs[6] = 0U; /* UBWC_FRAME_HDR */
-    core_regs[7] = 0U; /* BW_LIMITER */
-    int rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_IMAGE_ADDR, core_regs, 8U);
+    int rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_IMAGE_ADDR, core_regs, 6U);
     if (rc != 0) return rc;
+
+    if (is_ubwc_capable) {
+        uint32_t ubwc_hdr = 0U;
+        rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_UBWC_FRAME_HDR, &ubwc_hdr, 1U);
+        if (rc != 0) return rc;
+    }
+    const int has_bw_limiter = (cfg->wm_id != (uint8_t)IFE780_WM_VIDEO_DS4 &&
+                                cfg->wm_id != (uint8_t)IFE780_WM_VIDEO_DS16 &&
+                                cfg->wm_id != (uint8_t)IFE780_WM_DISPLAY_DS4 &&
+                                cfg->wm_id != (uint8_t)IFE780_WM_DISPLAY_DS16 &&
+                                cfg->wm_id != (uint8_t)IFE780_WM_FD_C) ? 1 : 0;
+    if (has_bw_limiter) {
+        uint32_t bw_lim = 0U;
+        rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_BW_LIMITER, &bw_lim, 1U);
+        if (rc != 0) return rc;
+    }
 
     /* Subsample / framedrop (+0x30..+0x3C) */
     uint32_t drop_regs[4];
