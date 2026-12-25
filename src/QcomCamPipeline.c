@@ -1834,7 +1834,10 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
             pxl.epoch1_line = (m->raw_height > 32U) ? (uint16_t)(m->raw_height - 32U) : 1U;
             (void)qcom_cam_csid_configure_pxl(&p->ops, core->csid_region, core->ife_idx, &pxl, 1, 1);
             const int vrc = qcom_cam_ife780_reset(&p->ops, core->vfe_region);
-            if (c == 0U) p->hw_fault.vfe_rst_rc = vrc;
+            if (c == 0U) {
+                p->hw_fault.vfe_rst_rc      = vrc;
+                p->hw_fault.vfe_top_st0_rst = p->ops.rd32(p->ops.ctx, core->vfe_region, IFE780_TOP_IRQ_STATUS_0);
+            }
         }
 
         /* Wire PDAF RDI1 sideband on primary CSID/VFE when sensor supports PD and PD ring is attached */
@@ -2830,6 +2833,13 @@ void qcom_cam_pipeline_snapshot_hw_fault(QcomCamPipeline *p, int include_vfe_cdm
             hf->vfe_bus_st1    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_IRQ_STATUS_1);
             hf->vfe_core_cfg0  = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_CORE_CFG_0);
             hf->vfe_top_st0    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_TOP_IRQ_STATUS_0);
+            hf->vfe_hw_ver     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_HW_VERSION);
+            hf->camcc_ife0_bcr   = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CAMCC, CAMCC_IFE_0_BCR);
+            hf->camcc_ife0_gdscr = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CAMCC, CAMCC_IFE_0_GDSCR);
+            hf->camcc_ife0_cbcr  = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CAMCC, CAMCC_IFE_0_CBCR);
+            hf->camcc_ife0_cpas  = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CAMCC, CAMCC_CPAS_IFE_0_CBCR);
+            hf->camcc_ife0_ahb   = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CAMCC, CAMCC_IFE_0_FAST_AHB_CBCR);
+            hf->camcc_pll3_mode  = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CAMCC, CAMCC_PLL3_BASE + CAMCC_PLL_MODE);
             hf->vfe_snap_valid = 1U;
             break;
         }

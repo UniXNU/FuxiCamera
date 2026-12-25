@@ -1918,6 +1918,49 @@ public:
         p5 = appendStr(f5, sizeof(f5), p5, " q2=");
         p5 = appendStr(f5, sizeof(f5), p5, hf.icp_q2_text);
         setProperty("H16CamHw5", f5);
+
+        char f6[300];
+        f6[0] = '\0';
+        size_t qlen = 0U;
+        while (qlen < sizeof(hf.icp_q2_text) && hf.icp_q2_text[qlen] != '\0') qlen++;
+        const char *qtail = (qlen > 180U) ? &hf.icp_q2_text[180] : "";
+        size_t p6 = 0U;
+        p6 = appendStr(f6, sizeof(f6), p6, "len=");
+        p6 = appendU32(f6, sizeof(f6), p6, static_cast<uint32_t>(qlen));
+        p6 = appendStr(f6, sizeof(f6), p6, " q2b=");
+        p6 = appendStr(f6, sizeof(f6), p6, qtail);
+        setProperty("H16CamHw6", f6);
+
+        char f7[300];
+        f7[0] = '\0';
+        size_t p7 = 0U;
+        p7 = appendStr(f7, sizeof(f7), p7, "vhw=");
+        p7 = appendHex32(f7, sizeof(f7), p7, hf.vfe_hw_ver);
+        p7 = appendStr(f7, sizeof(f7), p7, " tr=");
+        p7 = appendHex32(f7, sizeof(f7), p7, hf.vfe_top_st0_rst);
+        p7 = appendStr(f7, sizeof(f7), p7, " bcr=");
+        p7 = appendHex32(f7, sizeof(f7), p7, hf.camcc_ife0_bcr);
+        p7 = appendStr(f7, sizeof(f7), p7, " gd=");
+        p7 = appendHex32(f7, sizeof(f7), p7, hf.camcc_ife0_gdscr);
+        p7 = appendStr(f7, sizeof(f7), p7, " cb=");
+        p7 = appendHex32(f7, sizeof(f7), p7, hf.camcc_ife0_cbcr);
+        p7 = appendStr(f7, sizeof(f7), p7, "/");
+        p7 = appendHex32(f7, sizeof(f7), p7, hf.camcc_ife0_cpas);
+        p7 = appendStr(f7, sizeof(f7), p7, "/");
+        p7 = appendHex32(f7, sizeof(f7), p7, hf.camcc_ife0_ahb);
+        p7 = appendStr(f7, sizeof(f7), p7, " pll3=");
+        p7 = appendHex32(f7, sizeof(f7), p7, hf.camcc_pll3_mode);
+        p7 = appendStr(f7, sizeof(f7), p7, " cw=");
+        p7 = appendHex32(f7, sizeof(f7), p7, hf.cdm0_w[0]);
+        p7 = appendStr(f7, sizeof(f7), p7, "/");
+        p7 = appendHex32(f7, sizeof(f7), p7, hf.cdm0_w[1]);
+        p7 = appendStr(f7, sizeof(f7), p7, " wk=");
+        p7 = appendI32(f7, sizeof(f7), p7, hf.cdm0_walk_rc);
+        p7 = appendStr(f7, sizeof(f7), p7, "/");
+        p7 = appendHex64(f7, sizeof(f7), p7, hf.cdm0_walk_pa);
+        p7 = appendStr(f7, sizeof(f7), p7, " pa=");
+        (void)appendHex64(f7, sizeof(f7), p7, hf.cdm0_pa);
+        setProperty("H16CamHw7", f7);
     }
 
     void noteCmdFail(uint16_t opcode, uint32_t size, int32_t rc) {

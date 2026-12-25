@@ -1645,7 +1645,7 @@ extern "C" int qcom_camera_start(uint32_t idx)
           s.csid_ver, static_cast<int>(__atomic_load_n(&s.rst_done, __ATOMIC_ACQUIRE)),
           s.sensor_wr_ok, s.sensor_wr_err, rc);
     if (rc == 0) {
-        const QcomCamHwFaultDiag &hf = gCam.pipe.hw_fault;
+        QcomCamHwFaultDiag &hf = gCam.pipe.hw_fault;
         const StreamHwWorkspace &w = gCam.hwWork[idx];
         uint64_t walk_pa = 0ull, walk_pte = 0ull;
         const int wrc = (gCam.pipe.smmu_ready && w.cdm[0].iova != 0ull)
@@ -1653,6 +1653,10 @@ extern "C" int qcom_camera_start(uint32_t idx)
                                                       w.cdm[0].iova, &walk_pa, &walk_pte)
                             : -99;
         const uint32_t *cw = reinterpret_cast<const uint32_t *>(w.cdm[0].va);
+        for (uint32_t k = 0u; k < 4u; k++) hf.cdm0_w[k] = cw ? cw[k] : 0u;
+        hf.cdm0_pa      = w.cdm[0].pa;
+        hf.cdm0_walk_rc = wrc;
+        hf.cdm0_walk_pa = walk_pa;
         IOLog("[fuxi-cam] cdm0 pend=%#x ist=%#x imk=%#x dbg=%#x bl=%#x/%#x lahb=%#x/%#x bahb=%#x/%#x abase=%#x cen=%#x ccfg=%#x fe=%#x fcfg=%#x cgc=%#x\n",
               hf.cdm_pend_rb0, hf.cdm_irq_st0, hf.cdm_irq_mask0, hf.cdm_dbg_st,
               hf.cdm_cur_bl_base, hf.cdm_cur_bl_len, hf.cdm_last_ahb_addr, hf.cdm_last_ahb_data,
