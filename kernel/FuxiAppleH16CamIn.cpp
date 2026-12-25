@@ -1249,6 +1249,8 @@ public:
         static constexpr size_t kShortBuf = 140U;
         char buf[kShortBuf];
         char ops[4][kShortBuf];
+        char cmd_errs[208];
+        char sel_errs[160];
 
         uint32_t pwr = 0U, smask = 0U;
         {
@@ -1264,6 +1266,8 @@ public:
             for (uint32_t c = 0U; c < 4U; ++c) {
                 (void)fuxi_h16_format_ops_chunk(fCtrl, next_idx, &next_idx, ops[c], sizeof(ops[c]));
             }
+            (void)fuxi_h16_format_cmd_errs(fCtrl, cmd_errs, sizeof(cmd_errs));
+            (void)fuxi_h16_format_sel_errs(fCtrl, sel_errs, sizeof(sel_errs));
             IOLockUnlock(fCtrlLock);
         }
         setProperty("H16DiagSummary", buf);
@@ -1271,6 +1275,8 @@ public:
         setProperty("H16Ops1", ops[1]);
         setProperty("H16Ops2", ops[2]);
         setProperty("H16Ops3", ops[3]);
+        setProperty("H16CmdErrs", cmd_errs);
+        setProperty("H16SelErrs", sel_errs);
 
         uint32_t mapped = 0U;
         IOLockLock(fLock);
@@ -1334,11 +1340,12 @@ public:
         setProperty("H16CamHw", hw_buf);
     }
 
-    void noteCmdFail() {
+    void noteCmdFail(uint16_t opcode, uint32_t size, int32_t rc) {
         if (!fCtrl) return;
         bool pub = false;
         IOLockLock(fCtrlLock);
         fCtrl->cmd_fail_count++;
+        fuxi_h16_record_cmd_err(fCtrl, opcode, size, rc);
         if (fCtrl->cmd_fail_count <= 32U) {
             pub = true;
         }
@@ -1418,7 +1425,7 @@ public:
                                uint32_t sync_epoch, uint64_t user_va, uint32_t size,
                                uint32_t queue_idx, uint32_t timeout_sec) {
         if (!task || user_va == 0ULL || size < sizeof(FuxiH16CispCmdHeader) || size > kMaxCmdBytes) {
-            noteCmdFail();
+            noteCmdFail(0U, size, FUXI_H16_RC_BAD_ARGUMENT);
             return kIOReturnBadArgument;
         }
 
@@ -1430,6 +1437,7 @@ public:
         if (!pwr || (client_type == 2U && sync_epoch != cur_epoch)) {
             IOLockLock(fCtrlLock);
             fCtrl->cmd_fail_count++;
+            fuxi_h16_record_cmd_err(fCtrl, 10U, size, FUXI_H16_RC_NO_POWER);
             fuxi_h16_diag_record(&fCtrl->diag, 10U, 0xFFU, 0U, FUXI_H16_RC_NO_POWER);
             IOLockUnlock(fCtrlLock);
             return kIOReturnNoPower;
@@ -1438,13 +1446,13 @@ public:
         IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(
             user_va, size, kIODirectionInOut, task);
         if (!md) {
-            noteCmdFail();
+            noteCmdFail(10U, size, FUXI_H16_RC_ERROR);
             return kIOReturnNoMemory;
         }
         IOReturn pr = md->prepare(kIODirectionInOut);
         if (pr != kIOReturnSuccess) {
             md->release();
-            noteCmdFail();
+            noteCmdFail(10U, size, static_cast<int32_t>(pr));
             return pr;
         }
 
@@ -1452,14 +1460,14 @@ public:
         if (!buf) {
             md->complete(kIODirectionInOut);
             md->release();
-            noteCmdFail();
+            noteCmdFail(10U, size, FUXI_H16_RC_ERROR);
             return kIOReturnNoMemory;
         }
         if (md->readBytes(0U, buf, size) != size) {
             IOFree(buf, size);
             md->complete(kIODirectionInOut);
             md->release();
-            noteCmdFail();
+            noteCmdFail(10U, size, static_cast<int32_t>(kIOReturnVMError));
             return kIOReturnVMError;
         }
 
@@ -1929,11 +1937,15 @@ class AppleH16CamInUserClient : public IOUserClient {
             }
             if (rc != kIOReturnSuccess) {
                 fProvider->fCtrl->ext_fail_count++;
+                fuxi_h16_record_sel_err(fProvider->fCtrl,
+                                        static_cast<uint16_t>(selector),
+                                        static_cast<int32_t>(rc));
                 log_err = fProvider->noteSelErrorLocked(selector);
             }
             IOLockUnlock(fProvider->fCtrlLock);
         }
         if (log_err) {
+            fProvider->publishDiagProperties();
             IOLog("[fuxi-h16] sel-err sel=%u ch=%u rc=%#x\n",
                   selector, static_cast<unsigned>(ch), static_cast<unsigned>(rc));
         }
@@ -1991,6 +2003,9 @@ public:
             if (fProvider && fProvider->fCtrl) {
                 IOLockLock(fProvider->fCtrlLock);
                 fProvider->fCtrl->ext_fail_count++;
+                fuxi_h16_record_sel_err(fProvider->fCtrl,
+                                        static_cast<uint16_t>(selector & 0xFFFFU),
+                                        FUXI_H16_RC_BAD_ARGUMENT);
                 IOLockUnlock(fProvider->fCtrlLock);
             }
             return kIOReturnBadArgument;

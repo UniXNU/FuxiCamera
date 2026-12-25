@@ -60,6 +60,16 @@ static int64_t rdi64(const uint8_t *p, size_t off)
     return v;
 }
 
+static void wr_u16(uint8_t *p, size_t off, uint16_t v)
+{
+    memcpy(p + off, &v, sizeof(v));
+}
+
+static void wr_u32(uint8_t *p, size_t off, uint32_t v)
+{
+    memcpy(p + off, &v, sizeof(v));
+}
+
 static void test_selector_table(void)
 {
     assert(fuxi_h16_selector_spec(FUXI_H16_SELECTOR_COUNT) == NULL);
@@ -788,6 +798,67 @@ static void test_strided_nv12_and_bgra_isp(void)
     free(raw);
 }
 
+static void test_color_cal_ccm_ops3_and_err_diag(void)
+{
+    FuxiH16Controller *ctrl = (FuxiH16Controller *)calloc(1U, sizeof(FuxiH16Controller));
+    assert(ctrl != NULL);
+    fuxi_h16_ctrl_init(ctrl, FUXI_H16_PLATFORM_V57, -1, NULL);
+    uint32_t epoch = 0U;
+    assert(fuxi_h16_ctrl_power_on(ctrl, &epoch) == FUXI_H16_RC_SUCCESS);
+
+    /* 0x0808 CopyAbsoluteColorCalibrations across mapped and unmapped channels */
+    uint8_t b0808[0x18];
+    uint16_t st = 0xFFFFU;
+    const uint32_t chs[4] = { 0U, 2U, 4U, 3U };
+    for (uint32_t i = 0U; i < 4U; ++i) {
+        memset(b0808, 0x55, sizeof(b0808));
+        wr_u16(b0808, 0x04U, FUXI_CISP_CMD_ABS_COLOR_CAL_GET);
+        wr_u32(b0808, 0x08U, chs[i]);
+        assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b0808, sizeof(b0808), &st) == FUXI_H16_RC_SUCCESS);
+        assert(st == FUXI_H16_CISP_STATUS_OK && ctrl->last_cmd_unhandled == 0U);
+        assert(b0808[0x14U] == 1U);
+        assert(rd16(b0808, 0x0CU) > 0U && rd16(b0808, 0x0EU) > 0U);
+        assert(rd16(b0808, 0x10U) > 0U && rd16(b0808, 0x12U) > 0U);
+    }
+    assert(rd16(b0808, 0x0CU) == FUXI_H16_Q14_UNITY); /* ch3 fallback */
+
+    /* Truncated 0x0808 */
+    wr_u16(b0808, 0x04U, FUXI_CISP_CMD_ABS_COLOR_CAL_GET);
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b0808, 16U, &st) == FUXI_H16_RC_BAD_ARGUMENT);
+
+    /* 0x831b CCM calibration */
+    uint8_t b831b[0x5C];
+    memset(b831b, 0, sizeof(b831b));
+    wr_u16(b831b, 0x04U, FUXI_CISP_CMD_COLOR_MATRIX_CAL_GET);
+    wr_u32(b831b, 0x08U, 0U);
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b831b, sizeof(b831b), &st) == FUXI_H16_RC_SUCCESS);
+    assert(st == FUXI_H16_CISP_STATUS_OK && ctrl->last_cmd_unhandled == 0U);
+    assert(rdi32(b831b, 0x14U) > 0 && rdi32(b831b, 0x38U) > 0);
+    /* Unmapped channel returns Q12 identity */
+    memset(b831b, 0xCC, sizeof(b831b));
+    wr_u16(b831b, 0x04U, FUXI_CISP_CMD_COLOR_MATRIX_CAL_GET);
+    wr_u32(b831b, 0x08U, 5U);
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b831b, sizeof(b831b), &st) == FUXI_H16_RC_SUCCESS);
+    assert(rdi32(b831b, 0x14U) == FUXI_H16_Q12_UNITY && rdi32(b831b, 0x18U) == 0);
+    assert(rdi32(b831b, 0x38U) == FUXI_H16_Q12_UNITY && rdi32(b831b, 0x3CU) == 0);
+
+    /* Error dedup + cap at FUXI_H16_ERR_LIST_SIZE */
+    for (uint16_t i = 0U; i < 12U; ++i) {
+        fuxi_h16_record_cmd_err(ctrl, (uint16_t)(0x0200U + i), 16U, FUXI_H16_RC_BAD_ARGUMENT);
+        fuxi_h16_record_sel_err(ctrl, (uint16_t)(10U + i), FUXI_H16_RC_UNSUPPORTED);
+    }
+    assert(ctrl->cmd_err_count == FUXI_H16_ERR_LIST_SIZE);
+    assert(ctrl->sel_err_count == FUXI_H16_ERR_LIST_SIZE);
+
+    char small[32];
+    const uint32_t sn = fuxi_h16_format_cmd_errs(ctrl, small, sizeof(small));
+    assert(sn > 0U && sn < sizeof(small));
+    const uint32_t tn = fuxi_h16_format_sel_errs(ctrl, small, sizeof(small));
+    assert(tn > 0U && tn < sizeof(small));
+
+    free(ctrl);
+}
+
 int main(void)
 {
     test_selector_table();
@@ -797,6 +868,7 @@ int main(void)
     test_multicam_and_sphere_mapping();
     test_79_slot_meta_and_diag_ring();
     test_strided_nv12_and_bgra_isp();
+    test_color_cal_ccm_ops3_and_err_diag();
     printf("h16_camin_abi_host: ALL PASSED\n");
     return 0;
 }

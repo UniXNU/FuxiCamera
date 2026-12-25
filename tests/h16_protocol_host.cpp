@@ -563,6 +563,109 @@ int main()
     assert(ctrl->last_cmd_unhandled == 0U);
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_FD_PARAMS_0900, 0U, cmd, 20U) == FUXI_H16_RC_BAD_ARGUMENT);
 
+    /* V57AP 0x0808 (CopyAbsoluteColorCalibrations, 24 B = 0x18 GET) */
+    uint8_t cmd0808[0x18]{};
+    memset(cmd0808, 0xAA, sizeof(cmd0808));
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_ABS_COLOR_CAL_GET, 0U, cmd0808, sizeof(cmd0808)) ==
+           FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U && cmd0808[0x14U] == 1U);
+    assert(cmd0808[0x15U] == 0U && cmd0808[0x16U] == 0U && cmd0808[0x17U] == 0U);
+    const uint16_t hiRg0 = mockGetLe16(cmd0808 + 0x0CU);
+    const uint16_t hiBg0 = mockGetLe16(cmd0808 + 0x0EU);
+    const uint16_t loRg0 = mockGetLe16(cmd0808 + 0x10U);
+    const uint16_t loBg0 = mockGetLe16(cmd0808 + 0x12U);
+    assert(hiRg0 > 0U && hiBg0 > 0U && loRg0 > 0U && loBg0 > 0U);
+    assert(hiRg0 != loRg0 && hiBg0 != loBg0); /* Real per-sensor Chromatix 5000K vs 2850K gains */
+    memset(cmd0808, 0, sizeof(cmd0808));
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_ABS_COLOR_CAL_GET, 3U, cmd0808, sizeof(cmd0808)) ==
+           FUXI_H16_RC_SUCCESS);
+    assert(cmd0808[0x14U] == 1U && mockGetLe16(cmd0808 + 0x0CU) == FUXI_H16_Q14_UNITY);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_ABS_COLOR_CAL_GET, 0U, cmd0808, 16U) ==
+           FUXI_H16_RC_BAD_ARGUMENT);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_ABS_COLOR_CAL_GET, 0U, cmd0808, 23U) ==
+           FUXI_H16_RC_BAD_ARGUMENT);
+    {
+        char earlyErr[208]{};
+        assert(fuxi_h16_format_cmd_errs(ctrl, earlyErr, sizeof(earlyErr)) > 0U);
+        assert(strstr(earlyErr, "0x808:16:0xe00002c2") != nullptr);
+        assert(strstr(earlyErr, "0x808:23:0xe00002c2") != nullptr);
+    }
+
+    /* V57AP 0x831b (92 B = 0x5c GET: 2x Q12 3x3 CCM calibration) */
+    uint8_t cmd831b[0x5C]{};
+    memset(cmd831b, 0xAA, sizeof(cmd831b));
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_COLOR_MATRIX_CAL_GET, 0U, cmd831b, sizeof(cmd831b)) ==
+           FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U);
+    auto det3 = [](const uint8_t *p) -> int64_t {
+        int64_t m[9];
+        for (int k = 0; k < 9; ++k) {
+            int32_t v = 0;
+            memcpy(&v, p + k * 4, sizeof(v));
+            m[k] = static_cast<int64_t>(v);
+        }
+        return m[0] * (m[4] * m[8] - m[5] * m[7])
+             - m[1] * (m[3] * m[8] - m[5] * m[6])
+             + m[2] * (m[3] * m[7] - m[4] * m[6]);
+    };
+    auto rowSumOk = [](const uint8_t *p) -> bool {
+        for (int r = 0; r < 3; ++r) {
+            int32_t s = 0;
+            for (int c = 0; c < 3; ++c) {
+                int32_t v = 0;
+                memcpy(&v, p + (r * 3 + c) * 4, sizeof(v));
+                s += v;
+            }
+            if (s != FUXI_H16_Q12_UNITY) return false;
+        }
+        return true;
+    };
+    assert(rowSumOk(cmd831b + 0x14U) && rowSumOk(cmd831b + 0x38U));
+    assert(det3(cmd831b + 0x14U) != 0 && det3(cmd831b + 0x38U) != 0);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_COLOR_MATRIX_CAL_GET, 0U, cmd831b, 0x5BU) ==
+           FUXI_H16_RC_BAD_ARGUMENT);
+
+    /* V57AP 6 remaining H16Ops2/H16Ops3 opcodes: 0x0a50, 0x016f, 0x0815, 0x0904, 0x011e, 0x011f */
+    memset(cmd, 0, 64U);
+    cmd[0x0CU] = 1U;
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_DESK_VIEW_ENABLED_SET, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U && ctrl->ch[0].desk_view_en == 1U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_DESK_VIEW_ENABLED_SET, 0U, cmd, 15U) == FUXI_H16_RC_BAD_ARGUMENT);
+
+    memset(cmd, 0, 64U);
+    mockPutLe32(cmd + 0x0CU, 3U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_PRIMARY_FRAME_SKIP_SET, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U && ctrl->ch[0].primary_frame_skip == 3U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_PRIMARY_FRAME_SKIP_SET, 0U, cmd, 12U) == FUXI_H16_RC_BAD_ARGUMENT);
+
+    memset(cmd, 0, 64U);
+    mockPutLe16(cmd + 0x0CU, 10U);
+    mockPutLe16(cmd + 0x0EU, 20U);
+    mockPutLe16(cmd + 0x10U, 640U);
+    mockPutLe16(cmd + 0x12U, 480U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_RECT_SET_0815, 0x80000000U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U && ctrl->last_cmd_ch == 0U);
+    assert(ctrl->ch[0].rect_0815_flag == 1U && ctrl->ch[0].rect_0815[0] == 10U &&
+           ctrl->ch[0].rect_0815[1] == 20U && ctrl->ch[0].rect_0815[2] == 640U &&
+           ctrl->ch[0].rect_0815[3] == 480U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_RECT_SET_0815, 0U, cmd, 19U) == FUXI_H16_RC_BAD_ARGUMENT);
+
+    memset(cmd, 0, 64U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_CFG_0904, 0x00010000U, cmd, 44U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U && ctrl->last_cmd_ch == 0U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_CFG_0904, 0U, cmd, 43U) == FUXI_H16_RC_BAD_ARGUMENT);
+
+    memset(cmd, 0xAA, 64U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_PAIRED_QUERY_011E, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U && mockGetLe32(cmd + 0x0CU) == 0U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_PAIRED_QUERY_011E, 0U, cmd, 15U) == FUXI_H16_RC_BAD_ARGUMENT);
+
+    memset(cmd, 0xAA, 64U);
+    mockPutLe32(cmd + 0x0CU, 42U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_PAIRED_QUERY_011F, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->last_cmd_unhandled == 0U && mockGetLe32(cmd + 0x10U) == 0U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_PAIRED_QUERY_011F, 0U, cmd, 19U) == FUXI_H16_RC_BAD_ARGUMENT);
+
     /* V57AP 0x3409 (GetSharedRawBufferPoolInfo, 0x34 B) */
     uint8_t cmd3409[0x34]{};
     cmd3409[0x08] = 0U; /* group_id = 0 */
@@ -601,6 +704,24 @@ int main()
     char sumBuf[140]{};
     const uint32_t slen = fuxi_h16_format_diag_summary(ctrl, sumBuf, sizeof(sumBuf));
     assert(slen > 0U && slen < sizeof(sumBuf));
+
+    /* Verify compact H16CmdErrs and H16SelErrs retain the 8 most recent unique errors. */
+    char cmdErrBuf[208]{};
+    const uint32_t celen = fuxi_h16_format_cmd_errs(ctrl, cmdErrBuf, sizeof(cmdErrBuf));
+    assert(celen > 0U && celen < sizeof(cmdErrBuf));
+    assert(strstr(cmdErrBuf, "0x831b:91:0xe00002c2") != nullptr);
+    assert(strstr(cmdErrBuf, "0x11f:19:0xe00002c2") != nullptr);
+    assert(strstr(cmdErrBuf, "0x3409:32:0xe00002c2") != nullptr);
+    assert(ctrl->cmd_err_count == FUXI_H16_ERR_LIST_SIZE);
+
+    fuxi_h16_record_sel_err(ctrl, 16U, FUXI_H16_RC_UNSUPPORTED);
+    fuxi_h16_record_sel_err(ctrl, 16U, FUXI_H16_RC_UNSUPPORTED);
+    fuxi_h16_record_sel_err(ctrl, 26U, FUXI_H16_RC_UNSUPPORTED);
+    assert(ctrl->sel_err_count == 2U && ctrl->sel_errs[0].count == 2U);
+    char selErrBuf[160]{};
+    const uint32_t selen = fuxi_h16_format_sel_errs(ctrl, selErrBuf, sizeof(selErrBuf));
+    assert(selen > 0U && selen < sizeof(selErrBuf));
+    assert(strcmp(selErrBuf, "16:0xe00002c7,26:0xe00002c7") == 0);
 
     FuxiH16DiagEntry diagSnap[FUXI_H16_DIAG_RING_SIZE]{};
     const uint32_t dn = fuxi_h16_diag_snapshot(&ctrl->diag, diagSnap, FUXI_H16_DIAG_RING_SIZE);
