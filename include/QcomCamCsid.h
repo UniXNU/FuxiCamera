@@ -241,6 +241,9 @@ int  qcom_cam_csid_reset_multi(const QcomCamOps *ops, uint32_t region, int is_li
                                volatile int32_t *external_rst_done, uint32_t *out_version);
 void qcom_cam_csid_configure_multi(const QcomCamOps *ops, uint32_t region, uint8_t csid_hw_idx, int is_lite,
                                    const QcomCamCsidConfig *rdi_cfgs, uint32_t rdi_cnt, int enable);
+/* Configure an auxiliary RDI path (e.g. RDI1 PDAF) alongside an active IPP path without rewriting RX_CFG0/1. */
+void qcom_cam_csid_configure_rdi_aux(const QcomCamOps *ops, uint32_t region,
+                                     const QcomCamCsidConfig *cfg, int enable);
 void qcom_cam_csid_stop_multi(const QcomCamOps *ops, uint32_t region, uint32_t rdi_mask);
 void qcom_cam_csid_rup_aup_mask(const QcomCamOps *ops, uint32_t region, uint32_t rdi_mask);
 int  qcom_cam_csid_handle_irq_multi(const QcomCamOps *ops, uint32_t region, int is_lite,

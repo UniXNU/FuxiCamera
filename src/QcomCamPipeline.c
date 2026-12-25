@@ -142,7 +142,8 @@ static void pipeline_icp_on_frame_done(void *ctx, uint32_t session_idx, uint64_t
             (void)pipeline_done_push(p, stream_idx, &hw->inflight_ipe[slot_idx],
                                      (err == QCOM_CAM_HFI_ERR_NONE) ? 0 : -5);
         }
-        hw->inflight_ipe_scratch[slot_idx] = 0U;
+        hw->inflight_ipe_scratch[slot_idx]     = 0U;
+        hw->inflight_ipe_is_bps_still[slot_idx] = 0U;
     }
     __atomic_or_fetch(&hw->pending_events, QCOM_CAM_HWEVT_ICP_DONE, __ATOMIC_RELEASE);
 }
@@ -165,16 +166,28 @@ static void pipeline_icp_on_destroy_done(void *ctx, uint32_t session_idx, uint32
     }
 }
 
-static void pipeline_icp_poll_brief(QcomCamPipeline *p, uint32_t polls)
+/* Realistic ICP firmware HFI response polling with polite progressive backoff.
+ * Exits on the first poll when an IRQ/response is already queued (e.g. host mock or fast FW). */
+static void pipeline_icp_poll_us(QcomCamPipeline *p, uint32_t timeout_us)
 {
     if (!p || !p->icp.booted) return;
-    for (uint32_t i = 0U; i < polls; i++) {
+    uint32_t elapsed = 0U;
+    uint32_t iter    = 0U;
+    while (elapsed <= timeout_us) {
         QcomCamIcpIrqEvent iev;
         if (qcom_cam_icp_handle_irq(&p->icp, &iev) != 0) {
             break;
         }
-        if (p->ops.udelay) p->ops.udelay(p->ops.ctx, 10U);
+        const uint32_t step = (iter < 16U) ? 10U : ((iter < 36U) ? 50U : 200U);
+        if (p->ops.udelay) p->ops.udelay(p->ops.ctx, step);
+        elapsed += step;
+        iter++;
     }
+}
+
+static void pipeline_icp_poll_brief(QcomCamPipeline *p, uint32_t timeout_us)
+{
+    pipeline_icp_poll_us(p, timeout_us);
 }
 
 /* Coordinate shared-gyro OIS master/slave role between Wide (IMX800) and Tele (S5K3K1):
@@ -314,6 +327,13 @@ static void pipeline_pack_stream_luts(const QcomCamPipeline *p, uint32_t idx)
     qcom_cam_ife780_pack_gamma151_lut(s->sensor_id, gam_r);
     memcpy(gam_g, gam_r, IFE780_GAMMA151_DMI_BYTES);
     memcpy(gam_b, gam_r, IFE780_GAMMA151_DMI_BYTES);
+}
+
+static int pipeline_peek_zc_target(const QcomCamStreamHwState *hw, QcomCamZeroCopyTarget *out)
+{
+    if (!hw || !out || hw->zc_count == 0U) return 0;
+    *out = hw->zc_queue[hw->zc_head];
+    return 1;
 }
 
 static int pipeline_pop_zc_target(QcomCamStreamHwState *hw, QcomCamZeroCopyTarget *out)
@@ -569,13 +589,19 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
 static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
                                          const QcomCamStreamHwState *hw,
                                          uint32_t tp10_slot,
+                                         int use_bps_tp10,
                                          const QcomCamZeroCopyTarget *target,
                                          QcomCamIpeMultiOutCfg *mo)
 {
     pipe_zero(mo, sizeof(*mo));
     const QcomCamIfe780UbwcLayout *lay = &hw->tp10_layout;
-    const uint32_t slot = (hw->bufs.tp10_slots > 0U) ? (tp10_slot % hw->bufs.tp10_slots) : 0U;
-    const uint32_t tp_base = (uint32_t)hw->bufs.tp10_iova[slot];
+    uint32_t tp_base = 0U;
+    if (use_bps_tp10 && hw->bufs.bps_tp10_iova != 0ULL) {
+        tp_base = (uint32_t)hw->bufs.bps_tp10_iova;
+    } else {
+        const uint32_t slot = (hw->bufs.tp10_slots > 0U) ? (tp10_slot % hw->bufs.tp10_slots) : 0U;
+        tp_base = (uint32_t)hw->bufs.tp10_iova[slot];
+    }
 
     mo->input_full.format           = QCOM_CAM_ICP_FMT_UBWC_TP_10;
     mo->input_full.width            = lay->width;
@@ -647,8 +673,54 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
     mo->topology       = QCOM_CAM_IPE_TOPO_DEFAULT;
 }
 
+static int pipeline_ipe_cfg_matches(const QcomCamStreamHwState *hw, const QcomCamIpeMultiOutCfg *mo)
+{
+    if (!hw || !mo || !hw->ipe_io_configured) return 0;
+    return hw->ipe_cfg_w == mo->disp_out.width &&
+           hw->ipe_cfg_h == mo->disp_out.height &&
+           hw->ipe_cfg_y_stride == mo->disp_out.y_stride &&
+           hw->ipe_cfg_uv_stride == mo->disp_out.uv_stride &&
+           hw->ipe_cfg_full_range == mo->disp_out.full_range &&
+           hw->ipe_cfg_eis_mx == mo->eis_margin_x &&
+           hw->ipe_cfg_eis_my == mo->eis_margin_y &&
+           hw->ipe_cfg_vid_en == mo->video_out.enabled &&
+           hw->ipe_cfg_vid_full_range == mo->video_out.full_range &&
+           hw->ipe_cfg_vid_w == mo->video_out.width &&
+           hw->ipe_cfg_vid_h == mo->video_out.height &&
+           hw->ipe_cfg_vid_y_stride == mo->video_out.y_stride &&
+           hw->ipe_cfg_vid_uv_stride == mo->video_out.uv_stride &&
+           hw->ipe_cfg_app_en == mo->app_out.enabled &&
+           hw->ipe_cfg_app_w == mo->app_out.width &&
+           hw->ipe_cfg_app_h == mo->app_out.height &&
+           hw->ipe_cfg_app_y_stride == mo->app_out.y_stride &&
+           hw->ipe_cfg_app_uv_stride == mo->app_out.uv_stride;
+}
+
+static void pipeline_ipe_cfg_record(QcomCamStreamHwState *hw, const QcomCamIpeMultiOutCfg *mo)
+{
+    hw->ipe_cfg_w              = mo->disp_out.width;
+    hw->ipe_cfg_h              = mo->disp_out.height;
+    hw->ipe_cfg_y_stride       = mo->disp_out.y_stride;
+    hw->ipe_cfg_uv_stride      = mo->disp_out.uv_stride;
+    hw->ipe_cfg_full_range     = mo->disp_out.full_range;
+    hw->ipe_cfg_eis_mx         = mo->eis_margin_x;
+    hw->ipe_cfg_eis_my         = mo->eis_margin_y;
+    hw->ipe_cfg_vid_en         = mo->video_out.enabled;
+    hw->ipe_cfg_vid_full_range = mo->video_out.full_range;
+    hw->ipe_cfg_vid_w          = mo->video_out.width;
+    hw->ipe_cfg_vid_h          = mo->video_out.height;
+    hw->ipe_cfg_vid_y_stride   = mo->video_out.y_stride;
+    hw->ipe_cfg_vid_uv_stride  = mo->video_out.uv_stride;
+    hw->ipe_cfg_app_en         = mo->app_out.enabled;
+    hw->ipe_cfg_app_w          = mo->app_out.width;
+    hw->ipe_cfg_app_h          = mo->app_out.height;
+    hw->ipe_cfg_app_y_stride   = mo->app_out.y_stride;
+    hw->ipe_cfg_app_uv_stride  = mo->app_out.uv_stride;
+}
+
 static int pipeline_ensure_ipe_configured(QcomCamPipeline *p, uint32_t idx,
-                                          const QcomCamZeroCopyTarget *target)
+                                          const QcomCamZeroCopyTarget *target,
+                                          int use_bps_tp10)
 {
     QcomCamStreamState   *s  = &p->streams[idx];
     QcomCamStreamHwState *hw = &s->hw;
@@ -663,24 +735,26 @@ static int pipeline_ensure_ipe_configured(QcomCamPipeline *p, uint32_t idx,
         }
         hw->icp_ipe_sess      = sess;
         hw->ipe_io_configured = 0U;
-        pipeline_icp_poll_brief(p, 32U);
+        pipeline_icp_poll_brief(p, 10000U); /* 10 ms */
     }
 
     QcomCamIcpSession *sess = &p->icp.sessions[hw->icp_ipe_sess];
-    if (sess->state == QCOM_CAM_ICP_SESS_CONFIGURED) {
-        hw->ipe_io_configured = 1U;
-        return 0;
-    }
     if (sess->state == QCOM_CAM_ICP_SESS_CREATING) {
-        pipeline_icp_poll_brief(p, 32U);
+        pipeline_icp_poll_brief(p, 10000U); /* 10 ms */
     }
     if (sess->state != QCOM_CAM_ICP_SESS_READY && sess->state != QCOM_CAM_ICP_SESS_CONFIGURED) {
         return -3;
     }
 
     QcomCamIpeMultiOutCfg mo;
-    pipeline_build_ipe_multi_out(s, hw, 0U, target, &mo);
+    pipeline_build_ipe_multi_out(s, hw, 0U, use_bps_tp10, target, &mo);
 
+    /* Fast path: reuse active IPE_CONFIG_IO only when dims, format, strides, and EIS margin match */
+    if (sess->state == QCOM_CAM_ICP_SESS_CONFIGURED && pipeline_ipe_cfg_matches(hw, &mo)) {
+        return 0;
+    }
+
+    hw->ipe_io_configured = 0U;
     QcomCamIpeConfigIo *cfg_io = (QcomCamIpeConfigIo *)(void *)(hw->bufs.icp_work_va + QCOM_CAM_ICPW_OFF_IPE_CFG);
     if (qcom_cam_ipe_build_config_io(&mo, cfg_io) != 0) return -4;
     if (qcom_cam_icp_config_io(&p->icp, hw->icp_ipe_sess,
@@ -688,8 +762,9 @@ static int pipeline_ensure_ipe_configured(QcomCamPipeline *p, uint32_t idx,
                                (uint64_t)idx) != 0) {
         return -5;
     }
-    pipeline_icp_poll_brief(p, 32U);
+    pipeline_icp_poll_brief(p, 10000U); /* 10 ms */
     if (sess->state == QCOM_CAM_ICP_SESS_CONFIGURED) {
+        pipeline_ipe_cfg_record(hw, &mo);
         hw->ipe_io_configured = 1U;
         return 0;
     }
@@ -698,7 +773,7 @@ static int pipeline_ensure_ipe_configured(QcomCamPipeline *p, uint32_t idx,
 
 static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t tp10_slot,
                                      const QcomCamZeroCopyTarget *target, int is_scratch,
-                                     QcomCamIpeFrameOpMode op_mode)
+                                     QcomCamIpeFrameOpMode op_mode, int use_bps_tp10)
 {
     QcomCamStreamState   *s  = &p->streams[idx];
     QcomCamStreamHwState *hw = &s->hw;
@@ -706,17 +781,29 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     if (!m || !target || !hw->bufs.icp_work_va || hw->bufs.icp_work_bytes < QCOM_CAM_ICP_WORK_SLAB_BYTES) {
         return -1;
     }
-    if (pipeline_ensure_ipe_configured(p, idx, target) != 0) return -2;
+    if (pipeline_ensure_ipe_configured(p, idx, target, use_bps_tp10) != 0) return -2;
 
     /* Find an open in-flight IPE tracking slot (0..3) */
-    uint32_t if_slot = 4U;
-    for (uint32_t k = 0U; k < 4U; k++) {
+    uint32_t if_slot = QCOM_CAM_IPE_INFLIGHT_SLOTS;
+    for (uint32_t k = 0U; k < QCOM_CAM_IPE_INFLIGHT_SLOTS; k++) {
         if (__atomic_load_n(&hw->inflight_ipe_valid[k], __ATOMIC_ACQUIRE) == 0U) {
             if_slot = k;
             break;
         }
     }
-    if (if_slot >= 4U) return -3;
+    if (if_slot >= QCOM_CAM_IPE_INFLIGHT_SLOTS) return -3;
+
+    /* Disjoint per-slot descriptor slice so frame N+1 never overwrites frame N's live DMA descriptors */
+    const uint32_t slot_base     = QCOM_CAM_ICPW_SLOT_BASE(if_slot);
+    const uint32_t off_fp        = slot_base + QCOM_CAM_ICPW_SLOT_IPE_FP;
+    const uint32_t off_iq        = slot_base + QCOM_CAM_ICPW_SLOT_IPE_IQ;
+    const uint32_t off_stripe    = slot_base + QCOM_CAM_ICPW_SLOT_IPE_STRIPE;
+    const uint32_t off_ica_even  = slot_base + QCOM_CAM_ICPW_SLOT_ICA_EVEN;
+    const uint32_t off_ica_odd   = slot_base + QCOM_CAM_ICPW_SLOT_ICA_ODD;
+    const uint32_t off_arr_iq    = slot_base + QCOM_CAM_ICPW_SLOT_CDM_ARR_IQ;
+    const uint32_t off_arr_ica   = slot_base + QCOM_CAM_ICPW_SLOT_CDM_ARR_ICA;
+    const uint32_t off_cdm_iq    = slot_base + QCOM_CAM_ICPW_SLOT_IPE_CDM_IQ;
+    const uint32_t off_cdm_ica   = slot_base + QCOM_CAM_ICPW_SLOT_IPE_CDM_ICA;
 
     /* 1. Cooperative 400 Hz QSH Gyro + 509 Hz OIS Hall -> ICA411 67x51 pure-integer warp grid */
     QcomCamIcaWarpCfg wcfg;
@@ -779,31 +866,32 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         }
     }
 
-    uint64_t *ica_even = (uint64_t *)(void *)(hw->bufs.icp_work_va + QCOM_CAM_ICPW_OFF_ICA_EVEN);
-    uint64_t *ica_odd  = (uint64_t *)(void *)(hw->bufs.icp_work_va + QCOM_CAM_ICPW_OFF_ICA_ODD);
+    uint64_t *ica_even = (uint64_t *)(void *)(hw->bufs.icp_work_va + off_ica_even);
+    uint64_t *ica_odd  = (uint64_t *)(void *)(hw->bufs.icp_work_va + off_ica_odd);
     (void)qcom_cam_ica411_build_grid(&wcfg, hw->ica_poses, QCOM_CAM_ICA_GRID_67X51_H,
                                      ica_even, QCOM_CAM_ICA_DMI_BANK_WORDS_64,
                                      ica_odd,  QCOM_CAM_ICA_DMI_BANK_WORDS_64,
                                      NULL, NULL);
 
     const uint8_t lut_bank = (uint8_t)qcom_cam_cdm_next_lut_bank(hw->next_req_id);
-    uint32_t *ica_cdm_va = (uint32_t *)(void *)(hw->bufs.icp_work_va + QCOM_CAM_ICPW_OFF_IPE_CDM_ICA);
+    uint32_t *ica_cdm_va = (uint32_t *)(void *)(hw->bufs.icp_work_va + off_cdm_ica);
     QcomCamCdmBuf ica_cbuf;
     qcom_cam_cdm_buf_init(&ica_cbuf, ica_cdm_va, 1536U);
     (void)qcom_cam_ipe_emit_ica_cdm(&ica_cbuf, 0, &wcfg, QCOM_CAM_ICA_INFMT_UBWC_TP10,
-                                    hw->bufs.icp_work_iova + QCOM_CAM_ICPW_OFF_ICA_EVEN,
-                                    hw->bufs.icp_work_iova + QCOM_CAM_ICPW_OFF_ICA_ODD,
+                                    hw->bufs.icp_work_iova + off_ica_even,
+                                    hw->bufs.icp_work_iova + off_ica_odd,
                                     0U, lut_bank);
 
-    QcomCamIcpCdmProgramArray *arr_ica = (QcomCamIcpCdmProgramArray *)(void *)(hw->bufs.icp_work_va + QCOM_CAM_ICPW_OFF_CDM_ARR_ICA);
+    QcomCamIcpCdmProgramArray *arr_ica = (QcomCamIcpCdmProgramArray *)(void *)(hw->bufs.icp_work_va + off_arr_ica);
     pipe_zero(arr_ica, sizeof(*arr_ica));
     arr_ica->numPrograms          = 1U;
-    arr_ica->programs[0].base     = hw->bufs.icp_work_iova + QCOM_CAM_ICPW_OFF_IPE_CDM_ICA;
+    arr_ica->programs[0].base     = hw->bufs.icp_work_iova + off_cdm_ica;
     arr_ica->programs[0].lenAndReserved = QCOM_CAM_ICP_CDM_PACK_LEN(qcom_cam_cdm_buf_bytes(&ica_cbuf));
     arr_ica->programs[0].programType = QCOM_CAM_ICP_PROG_IPE_ICA1;
     arr_ica->programs[0].uID      = hw->next_req_id + 1U;
 
     /* 2. Compile IPE 680 IQ (ANR14, TF22, LTM20, ASF35 0.45x Wide/Ultra, CC14 GBR+Q9) */
+    const int tnr_en = (s->isp_cfg.use_tnr && hw->tnr_active && !target->is_still) ? 1 : 0;
     QcomCamIpeIqParams iqp;
     pipe_zero(&iqp, sizeof(iqp));
     iqp.sensor_id       = s->sensor_id;
@@ -811,8 +899,8 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     iqp.analog_gain_q8  = s->ae.cur_gain_q8 ? s->ae.cur_gain_q8 : 256U;
     iqp.lux_idx         = s->ae.lux_idx;
     iqp.anr_enable      = s->isp_cfg.use_anr;
-    iqp.tf_enable       = (s->isp_cfg.use_tnr && !target->is_still) ? 1U : 0U;
-    iqp.tf_invalid_ref  = (hw->tnr_ring.valid_count == 0U || target->is_still) ? 1U : 0U;
+    iqp.tf_enable       = (uint8_t)tnr_en;
+    iqp.tf_invalid_ref  = (!tnr_en || hw->tnr_ring.valid_count == 0U) ? 1U : 0U;
     iqp.ltm_enable      = s->isp_cfg.use_ltm;
     iqp.asf_enable      = s->isp_cfg.use_asf;
     iqp.ica_enable      = 1U;
@@ -827,7 +915,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         memcpy(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_LTM_LA / 4U), compiled.ltm_la_curve, sizeof(compiled.ltm_la_curve));
     }
 
-    uint32_t *iq_cdm_va = (uint32_t *)(void *)(hw->bufs.icp_work_va + QCOM_CAM_ICPW_OFF_IPE_CDM_IQ);
+    uint32_t *iq_cdm_va = (uint32_t *)(void *)(hw->bufs.icp_work_va + off_cdm_iq);
     QcomCamCdmBuf iq_cbuf;
     qcom_cam_cdm_buf_init(&iq_cbuf, iq_cdm_va, 1536U);
     const uint32_t ltm_iova = hw->bufs.lut_iova ? (hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_LTM_LA) : 0U;
@@ -836,19 +924,19 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     const uint32_t gb_iova  = hw->bufs.lut_iova ? (hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_B) : 0U;
     (void)qcom_cam_ipe_emit_iq_cdm(&iq_cbuf, &iqp, &compiled, lut_bank, ltm_iova, gr_iova, gg_iova, gb_iova);
 
-    QcomCamIcpCdmProgramArray *arr_iq = (QcomCamIcpCdmProgramArray *)(void *)(hw->bufs.icp_work_va + QCOM_CAM_ICPW_OFF_CDM_ARR_IQ);
+    QcomCamIcpCdmProgramArray *arr_iq = (QcomCamIcpCdmProgramArray *)(void *)(hw->bufs.icp_work_va + off_arr_iq);
     pipe_zero(arr_iq, sizeof(*arr_iq));
     arr_iq->numPrograms             = 1U;
-    arr_iq->programs[0].base        = hw->bufs.icp_work_iova + QCOM_CAM_ICPW_OFF_IPE_CDM_IQ;
+    arr_iq->programs[0].base        = hw->bufs.icp_work_iova + off_cdm_iq;
     arr_iq->programs[0].lenAndReserved = QCOM_CAM_ICP_CDM_PACK_LEN(qcom_cam_cdm_buf_bytes(&iq_cbuf));
     arr_iq->programs[0].programType = QCOM_CAM_ICP_PROG_GENERIC;
     arr_iq->programs[0].uID         = hw->next_req_id + 1U;
 
     /* 3. Build Multi-Output IPE Config, IQ Blob, Striping Blob, and FrameProcess Packet */
     QcomCamIpeMultiOutCfg mo;
-    pipeline_build_ipe_multi_out(s, hw, tp10_slot, target, &mo);
+    pipeline_build_ipe_multi_out(s, hw, tp10_slot, use_bps_tp10, target, &mo);
 
-    QcomCamIpeIqSettingsBlob *iq_blob = (QcomCamIpeIqSettingsBlob *)(void *)(hw->bufs.icp_work_va + QCOM_CAM_ICPW_OFF_IPE_IQ);
+    QcomCamIpeIqSettingsBlob *iq_blob = (QcomCamIpeIqSettingsBlob *)(void *)(hw->bufs.icp_work_va + off_iq);
     (void)qcom_cam_ipe_build_iq_blob(&iqp, &mo, iq_blob);
 
     QcomCamStripingCfg scfg;
@@ -867,7 +955,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     scfg.ubwc_output     = 0U;
     uint32_t stripe_bytes = 0U, full_stripes = 0U;
     if (qcom_cam_ipe_build_striping_blob(&scfg,
-                                         hw->bufs.icp_work_va + QCOM_CAM_ICPW_OFF_IPE_STRIPE,
+                                         hw->bufs.icp_work_va + off_stripe,
                                          QCOM_CAM_ICPW_CAP_IPE_STRIPE,
                                          &stripe_bytes, &full_stripes) != 0) {
         return -4;
@@ -875,33 +963,36 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
 
     const uint32_t req_id = ++hw->next_req_id;
     const uint32_t target_ns = (m->max_fps > 0U) ? (uint32_t)(1000000000ULL / (uint64_t)m->max_fps) : 33333333U;
-    QcomCamIpeFrameProcess *fp = (QcomCamIpeFrameProcess *)(void *)(hw->bufs.icp_work_va + QCOM_CAM_ICPW_OFF_IPE_FP);
-    if (qcom_cam_ipe_build_frame_process(&mo, &hw->tnr_ring, req_id, sof_ns, op_mode, target_ns,
-                                         hw->bufs.icp_work_iova + QCOM_CAM_ICPW_OFF_IPE_STRIPE,
-                                         hw->bufs.icp_work_iova + QCOM_CAM_ICPW_OFF_IPE_IQ,
+    QcomCamIpeFrameProcess *fp = (QcomCamIpeFrameProcess *)(void *)(hw->bufs.icp_work_va + off_fp);
+    if (qcom_cam_ipe_build_frame_process(&mo, tnr_en ? &hw->tnr_ring : NULL, req_id, sof_ns, op_mode, target_ns,
+                                         hw->bufs.icp_work_iova + off_stripe,
+                                         hw->bufs.icp_work_iova + off_iq,
                                          hw->bufs.icp_work_iova + QCOM_CAM_ICPW_OFF_SCRATCH,
                                          QCOM_CAM_ICPW_CAP_SCRATCH,
-                                         hw->bufs.icp_work_iova + QCOM_CAM_ICPW_OFF_CDM_ARR_IQ,
-                                         hw->bufs.icp_work_iova + QCOM_CAM_ICPW_OFF_CDM_ARR_ICA,
+                                         hw->bufs.icp_work_iova + off_arr_iq,
+                                         hw->bufs.icp_work_iova + off_arr_ica,
                                          0U, &wcfg, fp) != 0) {
         return -5;
     }
 
-    hw->inflight_ipe[if_slot]         = *target;
-    hw->inflight_ipe_scratch[if_slot] = is_scratch ? 1U : 0U;
+    hw->inflight_ipe[if_slot]             = *target;
+    hw->inflight_ipe_scratch[if_slot]     = is_scratch ? 1U : 0U;
+    hw->inflight_ipe_tp10_slot[if_slot]   = (uint8_t)tp10_slot;
+    hw->inflight_ipe_is_bps_still[if_slot] = use_bps_tp10 ? 1U : 0U;
     __atomic_store_n(&hw->inflight_ipe_valid[if_slot], 1U, __ATOMIC_RELEASE);
 
     const uint64_t cookie = pipeline_make_icp_cookie(0U, idx, if_slot, req_id);
     const int rc = qcom_cam_icp_submit_frame_indirect(&p->icp, hw->icp_ipe_sess,
-                                                      hw->bufs.icp_work_iova + QCOM_CAM_ICPW_OFF_IPE_FP,
+                                                      hw->bufs.icp_work_iova + off_fp,
                                                       req_id, cookie);
     if (rc != 0) {
         __atomic_store_n(&hw->inflight_ipe_valid[if_slot], 0U, __ATOMIC_RELEASE);
-        hw->inflight_ipe_scratch[if_slot] = 0U;
+        hw->inflight_ipe_scratch[if_slot]     = 0U;
+        hw->inflight_ipe_is_bps_still[if_slot] = 0U;
         return rc;
     }
 
-    if (!target->is_still) {
+    if (tnr_en) {
         qcom_cam_ipe_tnr_ring_advance(&hw->tnr_ring);
     }
     return 0;
@@ -953,14 +1044,27 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx)
         }
     }
 
-    /* 3. Hardware CAF10 (WM[16]) -> Hybrid PDAF / CDAF AF FSM + AK7314 VCM + OIS AF-DAC drift */
+    /* 3. Hardware CAF10 (WM[16]) + live PDAF RDI1 -> Hybrid PDAF / CDAF AF FSM + AK7314 VCM + OIS AF-DAC drift */
     if (qcom_cam_sensor_has_vcm(s->sensor_id) && s->af.auto_enabled) {
         const QcomCamIfe780CafRoiCell *caf_cells =
             (const QcomCamIfe780CafRoiCell *)(const void *)(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_CAF10);
         const uint64_t caf_score = qcom_cam_ife780_parse_caf10(caf_cells, 16U, 12U, &s->af.roi);
+        QcomCamPdafResult pd_res;
+        const QcomCamPdafResult *pd_ptr = NULL;
+        const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
+        if (s->pd_active && s->pd_frames > 0U && pdaf_cal_usable(pcal, &s->pd_mode)) {
+            const uint8_t *pd_va = NULL;
+            uint32_t pd_bytes = 0U;
+            if (qcom_cam_pipeline_acquire_pd_slot(p, idx, &pd_va, &pd_bytes) == 0 && pd_va) {
+                if (qcom_cam_pdaf_compute_defocus(s->sensor_id, pd_va, pd_bytes, &s->pd_mode, pcal,
+                                                  &s->af.roi, s->af.dcc_sign, &pd_res) == 0) {
+                    pd_ptr = &pd_res;
+                }
+            }
+        }
         const uint16_t prev_dac  = s->af.cur_dac;
         uint16_t next_dac = prev_dac;
-        if (qcom_cam_af_step_from_hw_caf(&s->af, caf_score, NULL, s->last_metrics.avg_luma10, &next_dac)) {
+        if (qcom_cam_af_step_from_hw_caf(&s->af, caf_score, pd_ptr, s->last_metrics.avg_luma10, &next_dac)) {
             if (qcom_cam_vcm_step_to_ex(&p->ops, s->sensor_id, prev_dac, next_dac, s->af.vcm_data_bits) == 0U) {
                 (void)qcom_cam_ois_apply_af_drift(&p->ops, s->sensor_id, &p->ois[s->sensor_id],
                                                   &p->eeprom[s->sensor_id], next_dac);
@@ -1203,7 +1307,7 @@ int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_p
         return -3;
     }
     (void)qcom_cam_icp_sys_init(&p->icp);
-    pipeline_icp_poll_brief(p, 64U);
+    pipeline_icp_poll_brief(p, 20000U); /* 20 ms SYS_INIT timeout */
 
     /* Mandatory Xiaomi 13 (fuxi) LPDDR5X HBB=16 UBWC 4.0 {0x7083, 0x1620f, 0x7083, 0x1620f} */
     (void)qcom_cam_icp_set_fuxi_lpddr5_ubwc(&p->icp);
@@ -1235,7 +1339,7 @@ void qcom_cam_pipeline_idle_icp(QcomCamPipeline *p)
             hw->bps_io_configured = 0U;
         }
     }
-    pipeline_icp_poll_brief(p, 16U);
+    pipeline_icp_poll_brief(p, 10000U); /* 10 ms destroy timeout */
     (void)qcom_cam_icp_core_reclaim_from_fw(&p->icp,
                                             QCOM_CAM_HFI_PC_CORE_IPE0 | QCOM_CAM_HFI_PC_CORE_BPS0, 1);
     (void)qcom_cam_icp_shutdown(&p->icp, 1);
@@ -1416,14 +1520,27 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
     hw->pending_events        = 0U;
     hw->pending_still_active  = 0U;
     hw->active_ife_is_scratch = 1U;
+    hw->ipe_io_configured     = 0U;
+    hw->tnr_active            = 0U;
     for (uint32_t k = 0U; k < 4U; k++) {
-        hw->inflight_ipe_valid[k]   = 0U;
-        hw->inflight_ipe_scratch[k] = 0U;
+        hw->inflight_ipe_valid[k]       = 0U;
+        hw->inflight_ipe_scratch[k]     = 0U;
+        hw->inflight_ipe_tp10_slot[k]   = 0U;
+        hw->inflight_ipe_is_bps_still[k] = 0U;
     }
     s->hw_frames     = 0U;
     s->pd_frames     = 0U;
     s->sensor_wr_ok  = 0U;
     s->sensor_wr_err = 0U;
+    s->pd_hw_slot    = 0U;
+    __atomic_store_n(&s->pd_latest_slot, (s->pd_ring_count >= 3U) ? 1U : 0U, __ATOMIC_RELEASE);
+    s->pd_cpu_slot   = (s->pd_ring_count >= 3U) ? 2U : 0U;
+    s->pd_rdi_irq_last = 0U;
+    const int has_pd = qcom_cam_sensor_mode_pd_info(s->sensor_id, m, &s->pd_mode);
+    const int pd_active = (has_pd && s->pd_ring_count >= 2U &&
+                           s->pd_pa[0] != 0ULL && s->pd_pa[1] != 0ULL &&
+                           s->pd_bytes >= s->pd_mode.pd_bytes) ? 1 : 0;
+    s->pd_active = (uint8_t)pd_active;
     __atomic_store_n(&s->rst_done, 0, __ATOMIC_RELEASE);
 
     /* Reset 3A/AFD/EIS while preserving user lock/bias/antibanding preferences */
@@ -1483,6 +1600,26 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
             (void)qcom_cam_ife780_reset(&p->ops, core->vfe_region);
         }
 
+        /* Wire PDAF RDI1 sideband on primary CSID/VFE when sensor supports PD and PD ring is attached */
+        if (pd_active) {
+            QcomCamCsidConfig pd_ccfg;
+            pipe_zero(&pd_ccfg, sizeof(pd_ccfg));
+            pd_ccfg.csiphy_id   = d->csiphy_id;
+            pd_ccfg.lane_cnt    = active_lanes;
+            pd_ccfg.lane_assign = d->lane_assign;
+            pd_ccfg.rdi         = 1U;
+            pd_ccfg.vc          = s->pd_mode.pd_vc;
+            pd_ccfg.data_type   = s->pd_mode.pd_dt;
+            pd_ccfg.is_cphy     = d->is_cphy;
+            qcom_cam_csid_configure_rdi_aux(&p->ops, hw->route.primary.csid_region, &pd_ccfg, 1);
+            if (qcom_cam_vfe_wm_start_ex(&p->ops, hw->route.primary.vfe_region, 0, d->rdi1_wm,
+                                         s->pd_pa[0], s->pd_mode.pd_stride, s->pd_mode.pd_height) != 0) {
+                s->pd_active = 0U;
+            } else {
+                qcom_cam_csid_rup_aup_mask(&p->ops, hw->route.primary.csid_region, 0x02U);
+            }
+        }
+
         /* Seed initial frame target (queued IOSurface if ready for Path B, else scratch_sink) */
         QcomCamZeroCopyTarget init_tgt;
         if (hw->exec_path == QCOM_CAM_HW_PATH_B_IFE_DIR && pipeline_pop_zc_target(hw, &init_tgt)) {
@@ -1496,6 +1633,11 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
 
         const int crc = pipeline_emit_and_submit_ife_cdm(p, idx, 1, &hw->active_ife_target, 0U);
         if (crc != 0) {
+            if (s->pd_active) {
+                qcom_cam_vfe_wm_stop_ex(&p->ops, hw->route.primary.vfe_region, 0, d->rdi1_wm);
+                qcom_cam_csid_stop_multi(&p->ops, hw->route.primary.csid_region, 0x02U);
+                s->pd_active = 0U;
+            }
             hw->hw_active = 0U;
             qcom_cam_csiphy_disable(&p->ops, d->csiphy_region);
             qcom_cam_ife780_router_free(&p->ife_router, &hw->route);
@@ -1504,20 +1646,31 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
             return -9;
         }
 
-        /* Pre-initialize 4-slot TF22 TNR ring & IPE_RT handle for Path A */
+        /* Pre-initialize dedicated non-aliased TF22 TNR ring & IPE_RT handle for Path A.
+         * Never alias hw->bufs.tp10_iova into tnr_ring! If no dedicated TNR buffers are attached,
+         * leave tnr_active = 0 so IFE never overwrites a live IPE TNR reference frame. */
         if (hw->exec_path == QCOM_CAM_HW_PATH_A_IFE_IPE && p->icp_ready) {
-            QcomCamIcpFrameBuffers tnr_slots[QCOM_CAM_IPE_TNR_RING_SLOTS];
-            pipe_zero(tnr_slots, sizeof(tnr_slots));
-            for (uint32_t k = 0U; k < QCOM_CAM_IPE_TNR_RING_SLOTS; k++) {
-                const uint32_t src_slot = k % hw->bufs.tp10_slots;
-                const uint32_t base = (uint32_t)hw->bufs.tp10_iova[src_slot];
-                tnr_slots[k].metadataBufferPtr[0] = base;
-                tnr_slots[k].bufferPtr[0]         = base + hw->tp10_layout.y_meta_size;
-                tnr_slots[k].metadataBufferPtr[1] = tnr_slots[k].bufferPtr[0] + hw->tp10_layout.y_data_size;
-                tnr_slots[k].bufferPtr[1]         = tnr_slots[k].metadataBufferPtr[1] + hw->tp10_layout.uv_meta_size;
+            if (hw->bufs.tnr_slots >= 2U && hw->bufs.tnr_iova[0] != 0ULL && hw->bufs.tnr_iova[1] != 0ULL) {
+                QcomCamIcpFrameBuffers tnr_slots[QCOM_CAM_IPE_TNR_RING_SLOTS];
+                pipe_zero(tnr_slots, sizeof(tnr_slots));
+                for (uint32_t k = 0U; k < QCOM_CAM_IPE_TNR_RING_SLOTS; k++) {
+                    const uint32_t src_slot = k % hw->bufs.tnr_slots;
+                    const uint32_t base = (uint32_t)hw->bufs.tnr_iova[src_slot];
+                    tnr_slots[k].metadataBufferPtr[0] = base;
+                    tnr_slots[k].bufferPtr[0]         = base + hw->tp10_layout.y_meta_size;
+                    tnr_slots[k].metadataBufferPtr[1] = tnr_slots[k].bufferPtr[0] + hw->tp10_layout.y_data_size;
+                    tnr_slots[k].bufferPtr[1]         = tnr_slots[k].metadataBufferPtr[1] + hw->tp10_layout.uv_meta_size;
+                }
+                qcom_cam_ipe_tnr_ring_init(&hw->tnr_ring, tnr_slots);
+                hw->tnr_active = 1U;
+            } else {
+                qcom_cam_ipe_tnr_ring_init(&hw->tnr_ring, NULL);
+                hw->tnr_active = 0U;
             }
-            qcom_cam_ipe_tnr_ring_init(&hw->tnr_ring, tnr_slots);
-            (void)pipeline_ensure_ipe_configured(p, idx, &init_tgt);
+            /* Peek real queued IOSurface if already present so IPE_CONFIG_IO isn't locked to scratch dims */
+            QcomCamZeroCopyTarget ipe_init_tgt = init_tgt;
+            (void)pipeline_peek_zc_target(hw, &ipe_init_tgt);
+            (void)pipeline_ensure_ipe_configured(p, idx, &ipe_init_tgt, 0);
         }
     } else {
         /* Path C (IFE_LITE 4th concurrent camera): CSID_LITE -> VFE_LITE RDI0 -> BPS -> IPE */
@@ -1531,11 +1684,12 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
         ccfg.data_type   = active_dt;
         ccfg.is_cphy     = d->is_cphy;
         qcom_cam_csid_configure_multi(&p->ops, hw->route.primary.csid_region, hw->route.primary.ife_idx, 1, &ccfg, 1U, 1);
-        const uint64_t rdi_iova = (s->raw_ring_count > 0U && s->dma_pa[0] != 0ULL)
-                                      ? s->dma_pa[0] : hw->bufs.scratch_y_iova;
-        (void)qcom_cam_vfe_wm_start_ex(&p->ops, hw->route.primary.vfe_region, 1, 0U,
-                                       rdi_iova, m->raw_stride, m->raw_height);
-        qcom_cam_csid_rup_aup_mask(&p->ops, hw->route.primary.csid_region, 0x01U);
+        /* Only start RDI0 WM when a real RAW10 capture buffer is attached (never feed NV12 scratch!) */
+        if (s->raw_ring_count > 0U && s->dma_pa[0] != 0ULL) {
+            (void)qcom_cam_vfe_wm_start_ex(&p->ops, hw->route.primary.vfe_region, 1, 0U,
+                                           s->dma_pa[0], m->raw_stride, m->raw_height);
+            qcom_cam_csid_rup_aup_mask(&p->ops, hw->route.primary.csid_region, 0x01U);
+        }
     }
 
     /* 5. Per-master CCI reset, IMX800 LRC/QSC upload, Sensor Stream-On, OIS & VCM init */
@@ -1571,7 +1725,9 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
     if (qcom_cam_sensor_has_vcm(s->sensor_id)) {
         if (qcom_cam_vcm_init(&p->ops, s->sensor_id) == 0U) {
             if (s->af.auto_enabled) {
-                qcom_cam_af_trigger_hybrid(&s->af, 0);
+                const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
+                const int use_pdaf = (s->pd_active && pdaf_cal_usable(pcal, &s->pd_mode)) ? 1 : 0;
+                qcom_cam_af_trigger_hybrid(&s->af, use_pdaf);
             }
             if (qcom_cam_vcm_set_dac_ex(&p->ops, s->sensor_id, s->af.cur_dac, s->af.vcm_data_bits) == 0U) {
                 (void)qcom_cam_ois_apply_af_drift(&p->ops, s->sensor_id, &p->ois[s->sensor_id],
@@ -1621,6 +1777,11 @@ void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx)
 
     if (!hw->route.is_lite) {
         qcom_cam_csid_stop_pxl(&p->ops, hw->route.primary.csid_region, 0, 1);
+        if (s->pd_active && d) {
+            qcom_cam_vfe_wm_stop_ex(&p->ops, hw->route.primary.vfe_region, 0, d->rdi1_wm);
+            qcom_cam_csid_stop_multi(&p->ops, hw->route.primary.csid_region, 0x02U);
+            s->pd_active = 0U;
+        }
         if (hw->route.is_dual_ife) {
             qcom_cam_csid_stop_pxl(&p->ops, hw->route.secondary.csid_region, 0, 1);
         }
@@ -1642,7 +1803,7 @@ void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx)
             hw->icp_bps_sess      = 0xFFFFFFFFU;
             hw->bps_io_configured = 0U;
         }
-        pipeline_icp_poll_brief(p, 16U);
+        pipeline_icp_poll_brief(p, 10000U); /* 10 ms destroy timeout */
     }
 
     /* Flush any in-flight or queued targets with aborted status so SEL 82 never hangs */
@@ -1711,18 +1872,35 @@ int qcom_cam_pipeline_submit_bps_still(QcomCamPipeline *p, uint32_t idx,
     const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
     if (!d || !m) return -2;
 
-    /* If ICP/BPS unavailable, route still directly onto Path B Full IFE DISPLAY_FULL WM[4..5] */
+    /* Guard against overwriting an in-flight BPS still target (leaks DMA/callback!) */
+    if (hw->pending_still_active) {
+        return -16; /* -EBUSY */
+    }
+
+    /* Never feed NV12 scratch_y_iova as MIPI_RAW10 into BPS!
+     * Require a genuine RAW10 RDI capture buffer AND a dedicated BPS TP10 output buffer. */
+    if (raw_iova == 0ULL) {
+        if (!hw->route.is_lite) {
+            return qcom_cam_pipeline_queue_zc_target(p, idx, target);
+        }
+        return -2;
+    }
+
+    /* If ICP/BPS unavailable or no dedicated BPS TP10 output buffer, route Full IFE still to queue */
     if (!p->icp_ready || !hw->bufs.icp_work_va || hw->bufs.icp_work_bytes < QCOM_CAM_ICP_WORK_SLAB_BYTES ||
-        hw->bufs.tp10_iova[0] == 0ULL) {
-        return qcom_cam_pipeline_queue_zc_target(p, idx, target);
+        hw->bufs.bps_tp10_iova == 0ULL) {
+        if (!hw->route.is_lite) {
+            return qcom_cam_pipeline_queue_zc_target(p, idx, target);
+        }
+        return -3;
     }
 
     if (hw->tp10_layout.total_bytes == 0U) {
         (void)qcom_cam_ife780_calc_ubwc_planes(IFE780_FMT_UBWC_TP10, m->raw_width, m->raw_height, 0U, &hw->tp10_layout);
     }
 
-    /* 1. Build BPS 680 job config (MIPI RAW10 -> UBWC 4.0 TP10 slot 0 for IPE STILL_OUT chaining) */
-    const uint32_t tp0 = (uint32_t)hw->bufs.tp10_iova[0];
+    /* 1. Build BPS 680 job config (real MIPI RAW10 -> dedicated UBWC 4.0 TP10 buffer for IPE STILL_OUT) */
+    const uint32_t tp0 = (uint32_t)hw->bufs.bps_tp10_iova;
     QcomCamBpsJobCfg bcfg;
     pipe_zero(&bcfg, sizeof(bcfg));
     bcfg.sensor_id       = s->sensor_id;
@@ -1732,7 +1910,7 @@ int qcom_cam_pipeline_submit_bps_still(QcomCamPipeline *p, uint32_t idx,
     bcfg.raw_width       = m->raw_width;
     bcfg.raw_height      = m->raw_height;
     bcfg.raw_stride      = raw_stride ? raw_stride : m->raw_stride;
-    bcfg.raw_iova        = raw_iova ? (uint32_t)raw_iova : (uint32_t)hw->bufs.scratch_y_iova;
+    bcfg.raw_iova        = (uint32_t)raw_iova;
     bcfg.out_format      = QCOM_CAM_ICP_FMT_UBWC_TP_10;
     bcfg.out_y_stride    = hw->tp10_layout.y_data_stride;
     bcfg.out_y_scanline  = hw->tp10_layout.y_data_scanlines;
@@ -1759,11 +1937,11 @@ int qcom_cam_pipeline_submit_bps_still(QcomCamPipeline *p, uint32_t idx,
         if (qcom_cam_icp_create_handle(&p->icp, htype, (uint64_t)idx, &sess) != 0) return -3;
         hw->icp_bps_sess      = sess;
         hw->bps_io_configured = 0U;
-        pipeline_icp_poll_brief(p, 32U);
+        pipeline_icp_poll_brief(p, 10000U); /* 10 ms create timeout */
     }
 
     QcomCamIcpSession *bsess = &p->icp.sessions[hw->icp_bps_sess];
-    if (bsess->state == QCOM_CAM_ICP_SESS_CREATING) pipeline_icp_poll_brief(p, 32U);
+    if (bsess->state == QCOM_CAM_ICP_SESS_CREATING) pipeline_icp_poll_brief(p, 10000U);
     if (bsess->state == QCOM_CAM_ICP_SESS_READY) {
         QcomCamBpsConfigIo *bcfg_io = (QcomCamBpsConfigIo *)(void *)(hw->bufs.icp_work_va + QCOM_CAM_ICPW_OFF_BPS_CFG);
         if (qcom_cam_bps_build_config_io(&bcfg, bcfg_io) != 0) return -4;
@@ -1772,7 +1950,7 @@ int qcom_cam_pipeline_submit_bps_still(QcomCamPipeline *p, uint32_t idx,
                                    (uint64_t)idx) != 0) {
             return -5;
         }
-        pipeline_icp_poll_brief(p, 32U);
+        pipeline_icp_poll_brief(p, 10000U); /* 10 ms BPS CONFIG_IO timeout */
     }
     if (bsess->state != QCOM_CAM_ICP_SESS_CONFIGURED) return -6;
     hw->bps_io_configured = 1U;
@@ -1862,9 +2040,10 @@ int qcom_cam_pipeline_hw_csid_isr(QcomCamPipeline *p, uint32_t csid_region, uint
         if (!is_pri && !is_sec) continue;
 
         const int is_lite = (int)hw->route.is_lite;
+        const uint32_t rdi_mask = is_lite ? 0x01U : (s->pd_active ? 0x02U : 0U);
         QcomCamCsidIrqEvent ev;
         if (!qcom_cam_csid_handle_irq_ex(&p->ops, csid_region, is_lite, !is_lite, 0,
-                                         is_lite ? 0x01U : 0U, &ev)) {
+                                         rdi_mask, &ev)) {
             continue;
         }
         handled_any = 1;
@@ -1879,6 +2058,32 @@ int qcom_cam_pipeline_hw_csid_isr(QcomCamPipeline *p, uint32_t csid_region, uint
                 hw->prev_sof_qtimer = prev_t;
             }
             __atomic_or_fetch(&hw->pending_events, QCOM_CAM_HWEVT_CSID_SOF, __ATOMIC_RELEASE);
+            if (out_stream_mask) *out_stream_mask |= (1U << i);
+        }
+
+        if (is_pri && !is_lite && s->pd_active && (ev.buf_done_rdi_mask & 2U) != 0U) {
+            uint32_t next_pd;
+            if (s->pd_ring_count >= 3U) {
+                const uint32_t done = s->pd_hw_slot;
+                const uint32_t prev = __atomic_exchange_n(&s->pd_latest_slot,
+                                                          done | QCOM_CAM_SLOT_FRESH_BIT,
+                                                          __ATOMIC_ACQ_REL);
+                next_pd       = prev & QCOM_CAM_SLOT_IDX_MASK;
+                s->pd_hw_slot = next_pd;
+            } else {
+                const uint32_t done = s->pd_hw_slot & 1U;
+                next_pd             = done ^ 1U;
+                s->pd_hw_slot       = next_pd;
+                __atomic_store_n(&s->pd_latest_slot, done | QCOM_CAM_SLOT_FRESH_BIT, __ATOMIC_RELEASE);
+            }
+            const QcomCamSensorDesc *sd = qcom_cam_sensor_desc(s->sensor_id);
+            if (sd && next_pd < s->pd_ring_count && s->pd_pa[next_pd] != 0ULL) {
+                (void)qcom_cam_vfe_wm_update_ex(&p->ops, hw->route.primary.vfe_region, 0,
+                                                sd->rdi1_wm, s->pd_pa[next_pd]);
+                qcom_cam_csid_rup_aup_mask(&p->ops, csid_region, 0x02U);
+            }
+            s->pd_frames++;
+            __atomic_or_fetch(&hw->pending_events, QCOM_CAM_HWEVT_IFE_PDAF, __ATOMIC_RELEASE);
             if (out_stream_mask) *out_stream_mask |= (1U << i);
         }
 
@@ -1919,7 +2124,22 @@ int qcom_cam_pipeline_hw_vfe_isr(QcomCamPipeline *p, uint32_t vfe_region, uint32
         if ((bev.comp_group_mask & (1U << IFE780_COMP_GRP_VIDEO_FULL)) != 0U) {
             hw->tp10_ready_slot = hw->tp10_hw_slot;
             if (hw->bufs.tp10_slots > 0U) {
-                hw->tp10_hw_slot = (hw->tp10_hw_slot + 1U) % hw->bufs.tp10_slots;
+                uint32_t busy_mask = (1U << hw->tp10_ready_slot);
+                for (uint32_t k = 0U; k < QCOM_CAM_IPE_INFLIGHT_SLOTS; k++) {
+                    if (__atomic_load_n(&hw->inflight_ipe_valid[k], __ATOMIC_ACQUIRE) != 0U &&
+                        hw->inflight_ipe_is_bps_still[k] == 0U) {
+                        busy_mask |= (1U << hw->inflight_ipe_tp10_slot[k]);
+                    }
+                }
+                uint32_t chosen = (hw->tp10_hw_slot + 1U) % hw->bufs.tp10_slots;
+                for (uint32_t step = 1U; step < hw->bufs.tp10_slots; step++) {
+                    const uint32_t cand = (hw->tp10_hw_slot + step) % hw->bufs.tp10_slots;
+                    if ((busy_mask & (1U << cand)) == 0U) {
+                        chosen = cand;
+                        break;
+                    }
+                }
+                hw->tp10_hw_slot = chosen;
             }
             hw->ife_frames++;
             s->hw_frames++;
@@ -2019,7 +2239,7 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
             is_scratch = 1;
             hw->scratch_drops++;
         }
-        if (pipeline_submit_ipe_frame(p, idx, hw->tp10_ready_slot, &tgt, is_scratch, QCOM_CAM_IPE_OP_RT) != 0) {
+        if (pipeline_submit_ipe_frame(p, idx, hw->tp10_ready_slot, &tgt, is_scratch, QCOM_CAM_IPE_OP_RT, 0) != 0) {
             if (!is_scratch) {
                 (void)pipeline_done_push(p, idx, &tgt, -5);
             }
@@ -2053,9 +2273,13 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
     if ((ev & QCOM_CAM_HWEVT_STILL_REQ) != 0U && hw->exec_path == QCOM_CAM_HW_PATH_C_BPS_STILL) {
         QcomCamZeroCopyTarget tgt;
         if (pipeline_pop_zc_target(hw, &tgt)) {
-            const uint64_t rdi_iova = (s->raw_ring_count > 0U && s->dma_pa[0] != 0ULL)
-                                          ? s->dma_pa[0] : hw->bufs.scratch_y_iova;
-            (void)qcom_cam_pipeline_submit_bps_still(p, idx, &tgt, rdi_iova, m->raw_stride);
+            if (s->raw_ring_count > 0U && s->dma_pa[0] != 0ULL) {
+                if (qcom_cam_pipeline_submit_bps_still(p, idx, &tgt, s->dma_pa[0], m->raw_stride) != 0) {
+                    (void)pipeline_done_push(p, idx, &tgt, -5);
+                }
+            } else {
+                (void)pipeline_done_push(p, idx, &tgt, -2);
+            }
         } else {
             hw->scratch_drops++;
         }
@@ -2067,7 +2291,7 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
         QcomCamZeroCopyTarget still_tgt = hw->pending_still_target;
         hw->pending_still_active = 0U;
         const QcomCamIpeFrameOpMode op = still_tgt.is_still ? QCOM_CAM_IPE_OP_NRT : QCOM_CAM_IPE_OP_RT;
-        if (pipeline_submit_ipe_frame(p, idx, 0U, &still_tgt, 0, op) != 0) {
+        if (pipeline_submit_ipe_frame(p, idx, 0U, &still_tgt, 0, op, 1) != 0) {
             (void)pipeline_done_push(p, idx, &still_tgt, -5);
         }
         work_done = 1;
@@ -2680,7 +2904,16 @@ int qcom_cam_pipeline_set_af_roi(QcomCamPipeline *p, uint32_t idx, const QcomCam
     if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
     QcomCamStreamState *s = &p->streams[idx];
     if (!qcom_cam_sensor_has_vcm(s->sensor_id)) return -2;
-    return qcom_cam_af_set_roi(&s->af, roi);
+    const int rc = qcom_cam_af_set_roi(&s->af, roi);
+    if (rc == 0 && s->af.has_vcm && s->af.auto_enabled &&
+        (s->af.phase == QCOM_CAM_AF_PDAF_JUMP_1 || s->af.phase == QCOM_CAM_AF_PDAF_JUMP_2)) {
+        const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
+        const int use_pdaf = (s->pd_active && pdaf_cal_usable(pcal, &s->pd_mode)) ? 1 : 0;
+        if (!use_pdaf) {
+            qcom_cam_af_trigger(&s->af);
+        }
+    }
+    return rc;
 }
 
 int qcom_cam_pipeline_update_face_roi(QcomCamPipeline *p, uint32_t idx,
@@ -2715,14 +2948,27 @@ int qcom_cam_pipeline_step_af(QcomCamPipeline *p, uint32_t idx)
     QcomCamStreamState *s = &p->streams[idx];
     if (!qcom_cam_sensor_has_vcm(s->sensor_id) || !s->af.auto_enabled) return 0;
 
-    /* Prefer hardware IFE 780 CAF10 stats (zero CPU pixel touches!) */
+    /* Prefer hardware IFE 780 CAF10 stats + live PDAF RDI1 (zero CPU pixel touches!) */
     if (s->hw.hw_active && s->hw.bufs.stats_va && s->hw.bufs.stats_bytes >= QCOM_CAM_STATS_SLAB_BYTES) {
         const QcomCamIfe780CafRoiCell *caf_cells =
             (const QcomCamIfe780CafRoiCell *)(const void *)(s->hw.bufs.stats_va + QCOM_CAM_STATS_OFF_CAF10);
         const uint64_t score = qcom_cam_ife780_parse_caf10(caf_cells, 16U, 12U, &s->af.roi);
+        QcomCamPdafResult pd_res;
+        const QcomCamPdafResult *pd_ptr = NULL;
+        const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
+        if (s->pd_active && s->pd_frames > 0U && pdaf_cal_usable(pcal, &s->pd_mode)) {
+            const uint8_t *pd_va = NULL;
+            uint32_t pd_bytes = 0U;
+            if (qcom_cam_pipeline_acquire_pd_slot(p, idx, &pd_va, &pd_bytes) == 0 && pd_va) {
+                if (qcom_cam_pdaf_compute_defocus(s->sensor_id, pd_va, pd_bytes, &s->pd_mode, pcal,
+                                                  &s->af.roi, s->af.dcc_sign, &pd_res) == 0) {
+                    pd_ptr = &pd_res;
+                }
+            }
+        }
         const uint16_t prev_dac = s->af.cur_dac;
         uint16_t next_dac = prev_dac;
-        if (qcom_cam_af_step_from_hw_caf(&s->af, score, NULL, s->last_metrics.avg_luma10, &next_dac)) {
+        if (qcom_cam_af_step_from_hw_caf(&s->af, score, pd_ptr, s->last_metrics.avg_luma10, &next_dac)) {
             if (__atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) {
                 if (qcom_cam_vcm_step_to_ex(&p->ops, s->sensor_id, prev_dac, next_dac,
                                             s->af.vcm_data_bits) == 0U) {

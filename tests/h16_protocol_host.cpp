@@ -447,15 +447,19 @@ int main()
     uint32_t fired = 0U, sMa = 0U, sCct = 0U;
     assert(qcom_camera_capture_still_zero_copy(0U, &stillTgt, 120U, &fired, &sMa, &sCct) == 0);
     assert(fired == 1U && sMa == 800U && gStrobeCalls == 1U && gStrobeLastWarm == 700U);
-    assert(mockIcpCompleteNextFrame(0U)); /* BPS done */
+    assert(gStrobeEndCalls == 0U); /* Async strobe remains armed until still completes */
+    /* No RAW10 ring attached -> routed cleanly via Full IFE Path A instead of feeding NV12 scratch to BPS */
+    assert(mockIcpPendingCount() == 0U);
+    mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
     (void)qcom_camera_hw_process_pending();
     assert(waitForMockIcpPending(1U));
-    assert(mockIcpCompleteNextFrame(0U)); /* IPE STILL_OUT done */
+    assert(mockIcpCompleteNextFrame(0U)); /* IPE done */
     for (int w = 0; w < 100 && gProtoStillDone.load(std::memory_order_acquire) == 0U; w++) {
         (void)qcom_camera_hw_process_pending();
         std::this_thread::yield();
     }
     assert(gProtoStillDone.load(std::memory_order_acquire) == 1U);
+    assert(gStrobeEndCalls == 1U);
     assert(qcom_camera_smmu_unmap_surface(stillIova, stillMapSz,
                                           QCOM_CAM_SMMU_CB_MASK_IFE | QCOM_CAM_SMMU_CB_MASK_ICP) == 0);
 

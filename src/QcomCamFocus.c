@@ -3242,7 +3242,10 @@ int qcom_cam_af_step(QcomCamAfState *af, uint64_t score, uint16_t *out_next_dac)
         return 0;
     }
 
-    if (af->phase == QCOM_CAM_AF_IDLE) {
+    if (af->phase == QCOM_CAM_AF_IDLE ||
+        af->phase == QCOM_CAM_AF_PDAF_JUMP_1 ||
+        af->phase == QCOM_CAM_AF_PDAF_JUMP_2) {
+        /* Fallback cleanly to CDAF coarse sweep when PD data is unavailable or inactive */
         qcom_cam_af_trigger(af);
         if (out_next_dac) *out_next_dac = af->cur_dac;
         return 1;

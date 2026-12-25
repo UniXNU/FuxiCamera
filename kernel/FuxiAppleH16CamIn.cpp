@@ -1725,11 +1725,21 @@ public:
 
             IOLockLock(fLock);
             pm = findPreMappedLocked(px_it->surface_id, task, &pm_idx);
+            IOReturn reject_rc = kIOReturnNoResources;
             if (pm && !pm->is_meta_surface && pm->iova_base != 0ULL && !pm->pending_unmap) {
-                for (uint32_t j = 0U; j < kPendingBufCap; ++j) {
-                    if (!fInflightJobs[j].valid) {
-                        job_slot = static_cast<int>(j);
-                        break;
+                if (!pm->hw_direct_ok) {
+                    /* Reject non-NV12 (e.g. RAW10/BGRA) or misaligned/invalid surfaces rather than
+                     * feeding bogus y_iova/uv_iova to IFE/IPE DMA. */
+                    reject_rc = (pm->pixel_format != kFmt420f && pm->pixel_format != kFmt420v)
+                                    ? kIOReturnUnsupported
+                                    : kIOReturnBadArgument;
+                    __atomic_store_n(&fLastZcRc, -4, __ATOMIC_RELAXED);
+                } else {
+                    for (uint32_t j = 0U; j < kPendingBufCap; ++j) {
+                        if (!fInflightJobs[j].valid) {
+                            job_slot = static_cast<int>(j);
+                            break;
+                        }
                     }
                 }
                 if (job_slot >= 0) {
@@ -1789,7 +1799,7 @@ public:
             if (job_slot < 0) {
                 if (mmap)  mmap->release();
                 if (msurf) msurf->release();
-                result = kIOReturnNoResources;
+                result = reject_rc;
                 break;
             }
 
@@ -1837,30 +1847,36 @@ public:
     IOReturn handleSetStrobeState(bool enabled) {
         __atomic_add_fetch(&native_h16_stats[11], 1, __ATOMIC_RELAXED);
         bool torch_active = false;
+        uint32_t rear_stream = 0U;
+        bool found_rear = false;
         IOLockLock(fCtrlLock);
         fCtrl->strobe_state = enabled ? 1U : 0U;
-        if (!enabled) {
-            for (uint32_t ch = 0U; ch < FUXI_H16_MAX_CHANNELS; ++ch) {
+        for (uint32_t ch = 0U; ch < FUXI_H16_MAX_CHANNELS; ++ch) {
+            QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
+            if (!found_rear && fuxi_h16_channel_to_sensor(ch, &sid, nullptr) &&
+                sid != QCOM_CAM_FRONT && (fCtrl->streaming_mask & (1U << ch)) != 0U) {
+                const uint32_t sidx = fuxi_h16_ctrl_active_stream(fCtrl, ch);
+                if (sidx < QCOM_CAM_ACTIVE_STREAMS && sidx != 1U) {
+                    rear_stream = sidx;
+                    found_rear = true;
+                }
+            }
+            if (!enabled) {
                 if (fCtrl->ch[ch].torch_level_milli > 0U) {
                     fCtrl->ch[ch].torch_level_milli = 0U;
                     fCtrl->ch[ch].torch_off_ts = mach_continuous_time();
                 }
-            }
-        } else {
-            for (uint32_t ch = 0U; ch < FUXI_H16_MAX_CHANNELS; ++ch) {
-                if (fCtrl->ch[ch].torch_level_milli > 0U) {
-                    torch_active = true;
-                    break;
-                }
+            } else if (fCtrl->ch[ch].torch_level_milli > 0U) {
+                torch_active = true;
             }
         }
         IOLockUnlock(fCtrlLock);
         setProperty("StrobeState", enabled ? kOSBooleanTrue : kOSBooleanFalse);
         if (!enabled) {
-            (void)qcom_camera_set_flash_mode(0U, QCOM_CAM_FLASH_OFF);
-            (void)qcom_camera_set_torch_cct(0U, 500U);
+            (void)qcom_camera_set_flash_mode(rear_stream, QCOM_CAM_FLASH_OFF);
+            (void)qcom_camera_set_torch_cct(rear_stream, 500U);
         } else if (!torch_active) {
-            (void)qcom_camera_set_flash_mode(0U, QCOM_CAM_FLASH_AUTO);
+            (void)qcom_camera_set_flash_mode(rear_stream, QCOM_CAM_FLASH_AUTO);
         }
         return kIOReturnSuccess;
     }

@@ -1394,7 +1394,9 @@ int qcom_cam_ife780_emit_display_full_iosurface(QcomCamCdmBuf *buf,
                                                 const QcomCamIfe780StripeGeom *opt_stripe)
 {
     if (!buf || width == 0U || height == 0U || (width & 1U) || (height & 1U)) return -1;
-    if ((y_stride & 0x3FU) != 0U || (uv_stride & 0x3FU) != 0U) return -2; /* iOS IOSurface 64B stride! */
+    /* SM8550 Titan 780 linear BUS_WR WM stride alignment is 16 B (128-bit bus unit);
+     * 64 B tile alignment applies only to UBWC formats. Match emit_wm_config & upstream checks. */
+    if ((y_stride & 0xFU) != 0U || (uv_stride & 0xFU) != 0U) return -2;
     if (y_stride < width || uv_stride < width) return -3;
 
     const uint32_t out_w   = opt_stripe ? (uint32_t)opt_stripe->out_w : width;

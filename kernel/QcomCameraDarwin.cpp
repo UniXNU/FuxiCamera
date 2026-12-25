@@ -139,6 +139,9 @@ struct StreamHwWorkspace {
     DmaBuf   scratch{};
     DmaBuf   tp10[QCOM_CAM_TP10_RING_SLOTS]{};
     uint32_t tp10_slots = 0u;
+    DmaBuf   tnr[2]{};
+    uint32_t tnr_slots = 0u;
+    DmaBuf   bps_tp10{};
     DmaBuf   cdm[QCOM_CAM_CDM_PING_PONG]{};
     DmaBuf   cdm_sec[QCOM_CAM_CDM_PING_PONG]{};
     DmaBuf   lut{};
@@ -184,6 +187,11 @@ struct CameraBridge {
     volatile int32_t  hwPowered    = 0;
     bool              initialized  = false;
     QcomCamFlashMode  flashMode[QCOM_CAM_ACTIVE_STREAMS]{};
+    volatile uint32_t flashStrobeActive[QCOM_CAM_ACTIVE_STREAMS]{};
+    uint64_t          flashStrobeCookie[QCOM_CAM_ACTIVE_STREAMS]{};
+    bool              flashRestoreTorch[QCOM_CAM_ACTIVE_STREAMS]{};
+    bool              flashRestoreOisValid[QCOM_CAM_ACTIVE_STREAMS]{};
+    QcomCamOisMode    flashRestoreOis[QCOM_CAM_ACTIVE_STREAMS]{};
     volatile uint32_t frameSeq[QCOM_CAM_ACTIVE_STREAMS]{};
     volatile uint32_t pdSeq[QCOM_CAM_ACTIVE_STREAMS]{};
 
@@ -504,10 +512,46 @@ uint32_t readQshGyroWindow(void *, uint64_t t_start, uint64_t t_end,
     return qcom_qsh_gyro_read_window(t_start, t_end, out_samples, max_samples);
 }
 
+void flashSetTorchOn(uint32_t ch_ma);
+void flashSetOff();
+
+void endAsyncStillFlash(uint32_t stream_idx)
+{
+    if (stream_idx >= QCOM_CAM_ACTIVE_STREAMS) return;
+    if (__atomic_exchange_n(&gCam.flashStrobeActive[stream_idx], 0u, __ATOMIC_ACQ_REL) == 0u) {
+        return;
+    }
+    const bool restoreTorch = gCam.flashRestoreTorch[stream_idx];
+    gCam.flashStrobeCookie[stream_idx] = 0ull;
+    gCam.flashRestoreTorch[stream_idx] = false;
+    if (&qcom_pmic_flash_strobe_end != nullptr) {
+        (void)qcom_pmic_flash_strobe_end(restoreTorch);
+    } else if (restoreTorch) {
+        flashSetTorchOn(kTorchMaPerChan);
+    } else {
+        flashSetOff();
+    }
+    if (gCam.flashRestoreOisValid[stream_idx]) {
+        const QcomCamOisMode prevOis = gCam.flashRestoreOis[stream_idx];
+        gCam.flashRestoreOisValid[stream_idx] = false;
+        if (gCam.streamLock[stream_idx]) {
+            IOLockLock(gCam.streamLock[stream_idx]);
+            (void)qcom_cam_pipeline_set_ois_mode(&gCam.pipe, stream_idx, prevOis);
+            IOLockUnlock(gCam.streamLock[stream_idx]);
+        }
+    }
+}
+
 /* ---- Hardware Zero-Copy Completion Dispatch -> FuxiAppleH16CamIn ---- */
 void onPipelineHwDone(void *, uint32_t stream_idx, const QcomCamZeroCopyTarget *target, int status)
 {
     if (stream_idx < QCOM_CAM_ACTIVE_STREAMS) {
+        if (__atomic_load_n(&gCam.flashStrobeActive[stream_idx], __ATOMIC_ACQUIRE) != 0u && target &&
+            (target->is_still != 0u ||
+             (gCam.flashStrobeCookie[stream_idx] != 0ull &&
+              target->job_cookie == gCam.flashStrobeCookie[stream_idx]))) {
+            endAsyncStillFlash(stream_idx);
+        }
         __atomic_fetch_add(&gCam.frameSeq[stream_idx], 1u, __ATOMIC_RELEASE);
         thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.frameSeq[stream_idx])));
     }
@@ -731,6 +775,9 @@ void freeStreamHwWorkspace(uint32_t idx)
     freeDmaBuf(w.scratch);
     for (uint32_t i = 0u; i < QCOM_CAM_TP10_RING_SLOTS; i++) freeDmaBuf(w.tp10[i]);
     w.tp10_slots = 0u;
+    for (uint32_t i = 0u; i < 2u; i++) freeDmaBuf(w.tnr[i]);
+    w.tnr_slots = 0u;
+    freeDmaBuf(w.bps_tp10);
     for (uint32_t i = 0u; i < QCOM_CAM_CDM_PING_PONG; i++) {
         freeDmaBuf(w.cdm[i]);
         freeDmaBuf(w.cdm_sec[i]);
@@ -738,6 +785,31 @@ void freeStreamHwWorkspace(uint32_t idx)
     freeDmaBuf(w.lut);
     freeDmaBuf(w.stats);
     freeDmaBuf(w.icp_work);
+}
+
+bool ensureBpsTp10AllocatedLocked(uint32_t idx, const QcomCamSensorModeDesc *m)
+{
+    if (idx >= QCOM_CAM_ACTIVE_STREAMS || !m || !gCam.pipe.smmu_ready) return false;
+    StreamHwWorkspace &w = gCam.hwWork[idx];
+    if (w.bps_tp10.iova != 0ull) {
+        gCam.pipe.streams[idx].hw.bufs.bps_tp10_iova  = w.bps_tp10.iova;
+        gCam.pipe.streams[idx].hw.bufs.bps_tp10_bytes = static_cast<uint32_t>(w.bps_tp10.bytes);
+        return true;
+    }
+    QcomCamIfe780UbwcLayout lay{};
+    if (qcom_cam_ife780_calc_ubwc_planes(IFE780_FMT_UBWC_TP10, m->raw_width, m->raw_height, 0u, &lay) != 0 ||
+        lay.total_bytes == 0u) {
+        return false;
+    }
+    const size_t tp_sz = align16k(lay.total_bytes);
+    if (!allocMappedDmaBuf(w.bps_tp10, tp_sz,
+                           QCOM_CAM_SMMU_CB_MASK_ICP,
+                           QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
+        return false;
+    }
+    gCam.pipe.streams[idx].hw.bufs.bps_tp10_iova  = w.bps_tp10.iova;
+    gCam.pipe.streams[idx].hw.bufs.bps_tp10_bytes = static_cast<uint32_t>(tp_sz);
+    return true;
 }
 
 bool allocAndAttachHwWorkspace(uint32_t idx, const QcomCamSensorModeDesc *m)
@@ -811,26 +883,59 @@ bool allocAndAttachHwWorkspace(uint32_t idx, const QcomCamSensorModeDesc *m)
     bufs.stats_iova  = w.stats.iova;
     bufs.stats_bytes = QCOM_CAM_STATS_SLAB_BYTES;
 
-    /* 5. Path A / Path C: 4-slot UBWC 4.0 TP10 ring + ICP indirect/striping/ICA workspace */
+    /* 5. Path A / Path C: 4-slot UBWC 4.0 TP10 ring + dedicated non-aliased TNR ring + ICP workspace */
     if (gCam.pipe.icp_ready && m->max_fps < 120u) {
+        uint32_t full_active = 0u;
+        for (uint32_t i = 0u; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
+            if (i != idx && __atomic_load_n(&gCam.pipe.streams[i].streaming, __ATOMIC_ACQUIRE) != 0 &&
+                !gCam.pipe.streams[i].hw.route.is_lite) {
+                full_active++;
+            }
+        }
         QcomCamIfe780UbwcLayout lay{};
         if (qcom_cam_ife780_calc_ubwc_planes(IFE780_FMT_UBWC_TP10, m->raw_width, m->raw_height, 0u, &lay) == 0 &&
             lay.total_bytes > 0u) {
             const size_t tp_sz = align16k(lay.total_bytes);
-            uint32_t allocated = 0u;
-            for (uint32_t s = 0u; s < QCOM_CAM_TP10_RING_SLOTS; s++) {
-                if (allocMappedDmaBuf(w.tp10[s], tp_sz,
-                                      QCOM_CAM_SMMU_CB_MASK_IFE | QCOM_CAM_SMMU_CB_MASK_ICP,
+            if (full_active < 3u) {
+                uint32_t allocated = 0u;
+                for (uint32_t s = 0u; s < QCOM_CAM_TP10_RING_SLOTS; s++) {
+                    if (allocMappedDmaBuf(w.tp10[s], tp_sz,
+                                          QCOM_CAM_SMMU_CB_MASK_IFE | QCOM_CAM_SMMU_CB_MASK_ICP,
+                                          QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
+                        bufs.tp10_iova[s] = w.tp10[s].iova;
+                        allocated++;
+                    } else {
+                        break;
+                    }
+                }
+                w.tp10_slots         = allocated;
+                bufs.tp10_slots      = allocated;
+                bufs.tp10_slot_bytes = static_cast<uint32_t>(tp_sz);
+
+                /* Dedicated 2-slot ping-pong TF22 TNR ring (strictly disjoint from tp10[0..3]!) */
+                uint32_t tnr_alloc = 0u;
+                for (uint32_t t = 0u; t < 2u; t++) {
+                    if (allocMappedDmaBuf(w.tnr[t], tp_sz,
+                                          QCOM_CAM_SMMU_CB_MASK_ICP,
+                                          QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
+                        bufs.tnr_iova[t] = w.tnr[t].iova;
+                        tnr_alloc++;
+                    } else {
+                        break;
+                    }
+                }
+                w.tnr_slots         = tnr_alloc;
+                bufs.tnr_slots      = tnr_alloc;
+                bufs.tnr_slot_bytes = static_cast<uint32_t>(tp_sz);
+            } else {
+                /* 4th concurrent camera routes to IFE_LITE (Path C): only allocate dedicated BPS TP10 */
+                if (allocMappedDmaBuf(w.bps_tp10, tp_sz,
+                                      QCOM_CAM_SMMU_CB_MASK_ICP,
                                       QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
-                    bufs.tp10_iova[s] = w.tp10[s].iova;
-                    allocated++;
-                } else {
-                    break;
+                    bufs.bps_tp10_iova  = w.bps_tp10.iova;
+                    bufs.bps_tp10_bytes = static_cast<uint32_t>(tp_sz);
                 }
             }
-            w.tp10_slots         = allocated;
-            bufs.tp10_slots      = allocated;
-            bufs.tp10_slot_bytes = static_cast<uint32_t>(tp_sz);
         }
 
         if (allocMappedDmaBuf(w.icp_work, QCOM_CAM_ICP_WORK_SLAB_BYTES,
@@ -1468,6 +1573,7 @@ extern "C" int qcom_camera_start_stream(uint32_t idx, QcomCamModeId mode)
 extern "C" void qcom_camera_stop(uint32_t idx)
 {
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return;
+    endAsyncStillFlash(idx);
     IOLockLock(gCam.streamLock[idx]);
     if (idx != 1u && gCam.flashMode[idx] == QCOM_CAM_FLASH_TORCH) {
         flashSetOff();
@@ -1504,6 +1610,7 @@ extern "C" void qcom_camera_idle(void)
     if (!gCam.initialized) return;
     flashSetOff();
     for (uint32_t i = 0u; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
+        endAsyncStillFlash(i);
         IOLockLock(gCam.streamLock[i]);
         qcom_cam_pipeline_stop_hw_zero_copy(&gCam.pipe, i);
         qcom_cam_pipeline_detach_hw_workspace(&gCam.pipe, i);
@@ -1661,37 +1768,54 @@ extern "C" int qcom_camera_capture_still_zero_copy(uint32_t idx, const QcomCamZe
         }
     }
 
-    /* Step 3: Submit Path C (BPS 680 -> IPE 680 STILL_OUT) or Path B Direct-IFE zero-copy job */
+    /* Step 3: Submit Path C (BPS 680 -> IPE 680 STILL_OUT) or Full IFE zero-copy still job.
+     * NEVER feed NV12 scratch_y_iova as MIPI_RAW10 into BPS! */
     QcomCamZeroCopyTarget stgt = *target;
     stgt.is_still = 1u;
     IOLockLock(gCam.streamLock[idx]);
-    const uint64_t raw_iova = (s.raw_ring_count > 0u && s.dma_pa[0] != 0ull)
-                                  ? s.dma_pa[0] : s.hw.bufs.scratch_y_iova;
+    const uint64_t raw_iova = (s.raw_ring_count > 0u && s.dma_pa[0] != 0ull) ? s.dma_pa[0] : 0ull;
     const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s.sensor_id, s.mode_id);
+    if (raw_iova != 0ull && m && gCam.pipe.icp_ready && s.hw.bufs.bps_tp10_iova == 0ull) {
+        (void)ensureBpsTp10AllocatedLocked(idx, m);
+    }
     const int rc = qcom_cam_pipeline_submit_bps_still(&gCam.pipe, idx, &stgt,
                                                       raw_iova, m ? m->raw_stride : 0u);
     IOLockUnlock(gCam.streamLock[idx]);
 
-    /* Step 4: End strobe cleanly & restore previous OIS mode */
+    /* Step 4: Keep main flash strobe active across exposure/readout for async completion!
+     * End immediately only if submission failed; otherwise endAsyncStillFlash() runs when
+     * the still completion fires (or on stop/idle). */
     if (doFlash) {
         const bool restoreTorch = (fm == QCOM_CAM_FLASH_TORCH);
-        if (&qcom_pmic_flash_strobe_end != nullptr) {
-            (void)qcom_pmic_flash_strobe_end(restoreTorch);
-        } else if (restoreTorch) {
-            flashSetTorchOn(kTorchMaPerChan);
+        if (rc == 0) {
+            gCam.flashStrobeCookie[idx]    = stgt.job_cookie;
+            gCam.flashRestoreTorch[idx]    = restoreTorch;
+            gCam.flashRestoreOisValid[idx] = (hasOis && prevOis != QCOM_CAM_OIS_MODE_STILL &&
+                                              prevOis != QCOM_CAM_OIS_MODE_OFF);
+            gCam.flashRestoreOis[idx]      = prevOis;
+            __atomic_store_n(&gCam.flashStrobeActive[idx], 1u, __ATOMIC_RELEASE);
         } else {
-            flashSetOff();
+            if (&qcom_pmic_flash_strobe_end != nullptr) {
+                (void)qcom_pmic_flash_strobe_end(restoreTorch);
+            } else if (restoreTorch) {
+                flashSetTorchOn(kTorchMaPerChan);
+            } else {
+                flashSetOff();
+            }
+            if (hasOis && prevOis != QCOM_CAM_OIS_MODE_STILL && prevOis != QCOM_CAM_OIS_MODE_OFF) {
+                IOLockLock(gCam.streamLock[idx]);
+                (void)qcom_cam_pipeline_set_ois_mode(&gCam.pipe, idx, prevOis);
+                IOLockUnlock(gCam.streamLock[idx]);
+            }
         }
         if (out_flash_fired) *out_flash_fired = 1u;
         if (out_strobe_ma)   *out_strobe_ma   = kMainFlashMaPerChan * 2u;
         if (out_strobe_cct)  *out_strobe_cct  = sceneCct ? sceneCct : 5000u;
-    }
-
-    IOLockLock(gCam.streamLock[idx]);
-    if (hasOis && prevOis != QCOM_CAM_OIS_MODE_STILL && prevOis != QCOM_CAM_OIS_MODE_OFF) {
+    } else if (hasOis && prevOis != QCOM_CAM_OIS_MODE_STILL && prevOis != QCOM_CAM_OIS_MODE_OFF) {
+        IOLockLock(gCam.streamLock[idx]);
         (void)qcom_cam_pipeline_set_ois_mode(&gCam.pipe, idx, prevOis);
+        IOLockUnlock(gCam.streamLock[idx]);
     }
-    IOLockUnlock(gCam.streamLock[idx]);
     syncStats();
     return rc;
 }
@@ -2093,6 +2217,12 @@ extern "C" int qcom_camera_set_flash_mode(uint32_t idx, QcomCamFlashMode mode)
     }
     IOLockUnlock(gCam.streamLock[idx]);
     return 0;
+}
+
+extern "C" QcomCamFlashMode qcom_camera_get_flash_mode(uint32_t idx)
+{
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return QCOM_CAM_FLASH_OFF;
+    return gCam.flashMode[idx];
 }
 
 extern "C" int qcom_camera_set_torch_cct(uint32_t level_milli, uint32_t warm_permille)

@@ -859,6 +859,66 @@ static void test_color_cal_ccm_ops3_and_err_diag(void)
     free(ctrl);
 }
 
+static int mock_eeprom_awb_valid = 0;
+static int mock_get_eeprom_cb(void *ctx, QcomCamSensorId sid, QcomCamEepromCal *out)
+{
+    (void)ctx;
+    (void)sid;
+    if (!out) return -1;
+    memset(out, 0, sizeof(*out));
+    if (!mock_eeprom_awb_valid) return 0;
+    out->awb_valid  = 1U;
+    out->awb_rg_q10 = 612U;
+    out->awb_bg_q10 = 540U;
+    return 0;
+}
+
+static void test_color_cal_eeprom_awb_override(void)
+{
+    FuxiH16Controller *ctrl = (FuxiH16Controller *)calloc(1U, sizeof(*ctrl));
+    assert(ctrl != NULL);
+    FuxiH16Ops ops;
+    memset(&ops, 0, sizeof(ops));
+    ops.get_eeprom = mock_get_eeprom_cb;
+    fuxi_h16_ctrl_init(ctrl, FUXI_H16_PLATFORM_V57, -1, &ops);
+    uint32_t epoch = 0U;
+    assert(fuxi_h16_ctrl_power_on(ctrl, &epoch) == FUXI_H16_RC_SUCCESS);
+
+    const uint16_t cal_ops[3] = {
+        FUXI_CISP_CMD_ABS_COLOR_CAL_0807_GET,
+        FUXI_CISP_CMD_ABS_COLOR_CAL_GET,
+        FUXI_CISP_CMD_ABS_COLOR_CAL_0817_GET,
+    };
+    uint8_t buf[0x18];
+    uint16_t st = 0xFFFFU;
+
+    /* Valid EEPROM AWB -> Q10 shifted left by 4 to Q14 across 0x0807/0x0808/0x0817 */
+    mock_eeprom_awb_valid = 1;
+    for (uint32_t i = 0U; i < 3U; ++i) {
+        memset(buf, 0, sizeof(buf));
+        wr_u16(buf, 0x04U, cal_ops[i]);
+        wr_u32(buf, 0x08U, FUXI_H16_CH_REAR_WIDE);
+        assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, buf, sizeof(buf), &st) == FUXI_H16_RC_SUCCESS);
+        assert(st == FUXI_H16_CISP_STATUS_OK && buf[0x14U] == 1U);
+        assert(rd16(buf, 0x0CU) == (612U << 4));
+        assert(rd16(buf, 0x0EU) == (540U << 4));
+        assert(rd16(buf, 0x10U) > 0U && rd16(buf, 0x12U) > 0U);
+    }
+
+    /* Invalid EEPROM AWB -> falls back cleanly to Chromatix Q14 gains */
+    mock_eeprom_awb_valid = 0;
+    uint32_t rg_q8 = 0U, bg_q8 = 0U;
+    qcom_cam_isp_wb_gains_for_cct(QCOM_CAM_REAR_MAIN, 5000U, &rg_q8, &bg_q8);
+    memset(buf, 0, sizeof(buf));
+    wr_u16(buf, 0x04U, FUXI_CISP_CMD_ABS_COLOR_CAL_GET);
+    wr_u32(buf, 0x08U, FUXI_H16_CH_REAR_WIDE);
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, buf, sizeof(buf), &st) == FUXI_H16_RC_SUCCESS);
+    assert(rd16(buf, 0x0CU) == (uint16_t)(rg_q8 << 6));
+    assert(rd16(buf, 0x0EU) == (uint16_t)(bg_q8 << 6));
+
+    free(ctrl);
+}
+
 int main(void)
 {
     test_selector_table();
@@ -869,6 +929,7 @@ int main(void)
     test_79_slot_meta_and_diag_ring();
     test_strided_nv12_and_bgra_isp();
     test_color_cal_ccm_ops3_and_err_diag();
+    test_color_cal_eeprom_awb_override();
     printf("h16_camin_abi_host: ALL PASSED\n");
     return 0;
 }

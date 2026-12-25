@@ -2367,8 +2367,10 @@ uint32_t fuxi_h16_format_diag_summary(const FuxiH16Controller *ctrl, char *out, 
     return (uint32_t)written;
 }
 
-/* Fill the 24-byte Q14 color calibration reply shared by 0x0807, 0x0808, and 0x0817. */
-static void ctrl_fill_abs_color_cal(uint32_t ch, uint8_t *buf)
+/* Fill the 24-byte Q14 color calibration reply shared by 0x0807, 0x0808, and 0x0817.
+ * Prefers real per-module EEPROM AWB calibration (Q10 -> Q14) when valid, falling back
+ * to Chromatix Q14 gains when EEPROM AWB is unavailable. */
+static void ctrl_fill_abs_color_cal(const FuxiH16Controller *ctrl, uint32_t ch, uint8_t *buf)
 {
     uint16_t hi_rg = (uint16_t)FUXI_H16_Q14_UNITY;
     uint16_t hi_bg = (uint16_t)FUXI_H16_Q14_UNITY;
@@ -2376,20 +2378,38 @@ static void ctrl_fill_abs_color_cal(uint32_t ch, uint8_t *buf)
     uint16_t lo_bg = (uint16_t)FUXI_H16_Q14_UNITY;
     QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
     if (fuxi_h16_channel_to_sensor(ch, &sid, NULL)) {
-        uint32_t rg_q8 = 0U, bg_q8 = 0U;
-        qcom_cam_isp_wb_gains_for_cct(sid, 5000U, &rg_q8, &bg_q8);
-        uint32_t hr = rg_q8 << 6;
-        uint32_t hb = bg_q8 << 6;
+        uint32_t rg50_q8 = 0U, bg50_q8 = 0U;
+        uint32_t rg28_q8 = 0U, bg28_q8 = 0U;
+        qcom_cam_isp_wb_gains_for_cct(sid, 5000U, &rg50_q8, &bg50_q8);
+        qcom_cam_isp_wb_gains_for_cct(sid, 2850U, &rg28_q8, &bg28_q8);
+
+        uint32_t hr = rg50_q8 << 6;
+        uint32_t hb = bg50_q8 << 6;
+        uint32_t lr = rg28_q8 << 6;
+        uint32_t lb = bg28_q8 << 6;
+
+        QcomCamEepromCal cal;
+        if (ctrl != NULL && ctrl->ops.get_eeprom != NULL &&
+            ctrl->ops.get_eeprom(ctrl->ops.ctx, sid, &cal) == 0 &&
+            cal.awb_valid && cal.awb_rg_q10 > 0U && cal.awb_bg_q10 > 0U) {
+            /* EEPROM AWB ratios are Q10 -> Q14 (<< 4). */
+            hr = (uint32_t)cal.awb_rg_q10 << 4;
+            hb = (uint32_t)cal.awb_bg_q10 << 4;
+            /* Preserve per-unit ratio variation at 2850K relative to golden D50. */
+            uint16_t grg_q10 = 0U, gbg_q10 = 0U;
+            qcom_cam_isp_golden_d50(sid, &grg_q10, &gbg_q10);
+            if (grg_q10 > 0U && gbg_q10 > 0U) {
+                lr = (uint32_t)(((uint64_t)lr * (uint64_t)cal.awb_rg_q10) / (uint64_t)grg_q10);
+                lb = (uint32_t)(((uint64_t)lb * (uint64_t)cal.awb_bg_q10) / (uint64_t)gbg_q10);
+            }
+        }
+
         if (hr > 0xFFFFU) hr = 0xFFFFU;
         if (hb > 0xFFFFU) hb = 0xFFFFU;
-        if (hr > 0U) hi_rg = (uint16_t)hr;
-        if (hb > 0U) hi_bg = (uint16_t)hb;
-
-        qcom_cam_isp_wb_gains_for_cct(sid, 2850U, &rg_q8, &bg_q8);
-        uint32_t lr = rg_q8 << 6;
-        uint32_t lb = bg_q8 << 6;
         if (lr > 0xFFFFU) lr = 0xFFFFU;
         if (lb > 0xFFFFU) lb = 0xFFFFU;
+        if (hr > 0U) hi_rg = (uint16_t)hr;
+        if (hb > 0U) hi_bg = (uint16_t)hb;
         if (lr > 0U) lo_rg = (uint16_t)lr;
         if (lb > 0U) lo_bg = (uint16_t)lb;
     }
@@ -3085,7 +3105,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             cisp_status = FUXI_H16_CISP_STATUS_ERROR;
             cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
         } else {
-            ctrl_fill_abs_color_cal(ch, buf);
+            ctrl_fill_abs_color_cal(ctrl, ch, buf);
         }
         break;
     case FUXI_CISP_CMD_CAL_FLOAT_INFO_GET: /* 0x051d (120 B = 0x78 GET: +0x0c ver=1|2, +0x10 valid) */

@@ -234,6 +234,29 @@ void qcom_cam_csid_configure_multi(const QcomCamOps *ops, uint32_t region, uint8
     }
 }
 
+void qcom_cam_csid_configure_rdi_aux(const QcomCamOps *ops, uint32_t region,
+                                     const QcomCamCsidConfig *cfg, int enable)
+{
+    if (!ops || !cfg) return;
+    const uint8_t rdi   = cfg->rdi;
+    const uint8_t dt_id = (uint8_t)(rdi & 0x03U);
+    uint32_t rdi_cfg0 = CSID780_RDI_CFG0_TS_EN |
+                        CSID780_RDI_CFG0_TS_STB_SEL |
+                        (CSID780_DECODE_PAYLOAD_ONLY << 12) |
+                        ((uint32_t)cfg->data_type << 16) |
+                        ((uint32_t)(cfg->vc & 0x1FU) << 22) |
+                        ((uint32_t)dt_id << 27);
+    ops->wr32(ops->ctx, region, CSID780_RDI_CFG0(rdi), rdi_cfg0);
+    ops->wr32(ops->ctx, region, CSID780_RDI_CFG1(rdi),
+              (1U << 15) | (1U << 10) | (1U << 5) | (1U << 6) | (1U << 7) | (1U << 8));
+    ops->wr32(ops->ctx, region, CSID780_RDI_IRQ_SUB_PER(rdi), 0U);
+    ops->wr32(ops->ctx, region, CSID780_RDI_IRQ_SUB_PAT(rdi), 1U);
+    ops->wr32(ops->ctx, region, CSID780_RDI_CTRL(rdi), 0U);
+    if (enable) rdi_cfg0 |= CSID780_RDI_CFG0_EN;
+    ops->wr32(ops->ctx, region, CSID780_RDI_CFG0(rdi), rdi_cfg0);
+    ops->wr32(ops->ctx, region, CSID780_RDI_CTRL(rdi), enable ? CSID780_RDI_CTRL_START : 0U);
+}
+
 void qcom_cam_csid_stop_multi(const QcomCamOps *ops, uint32_t region, uint32_t rdi_mask)
 {
     if (!ops) return;
