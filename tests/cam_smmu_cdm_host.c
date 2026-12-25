@@ -327,7 +327,7 @@ static void test_smmu_4cb_driver(void)
         assert((hw.cb_sctlr[cb] & QCOM_CAM_SMMU_SCTLR_CFIE) == 0U);  /* CFIE cleared (no CB fault SPIs) */
         assert((hw.cb_sctlr[cb] & QCOM_CAM_SMMU_SCTLR_CFCFG) == 0U); /* Non-stall */
         assert((hw.cb_sctlr[cb] & QCOM_CAM_SMMU_SCTLR_HUPCF) != 0U); /* Non-fatal */
-        const uint32_t exp_tcr = (d < 2U) ? QCOM_CAM_SMMU_TCR_36BIT_NC : QCOM_CAM_SMMU_TCR_32BIT_NC;
+        const uint32_t exp_tcr = QCOM_CAM_SMMU_TCR_36BIT_NC;
         assert(hw.cb_tcr[cb] == exp_tcr);
         assert((hw.cb_tcr[cb] & 0x00003F00U) == 0x00002000U); /* IRGN0=0, ORGN0=0, SH0=2 */
         assert(hw.cb_tcr2[cb] == ((7U << 15) | (1U << 4) | 2U)); /* OAS=40b(2), AS=16b */

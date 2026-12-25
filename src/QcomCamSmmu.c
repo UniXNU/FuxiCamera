@@ -22,11 +22,13 @@ static const CamSmmuSidSpec kCamSmmuSids[QCOM_CAM_SMMU_SID_COUNT] QCOM_CAM_RO_DA
     { QCOM_CAM_SMMU_SID_JPEG,     (uint8_t)QCOM_CAM_SMMU_CB_JPEG, 0U },
 };
 
+/* Match Linux arm-smmu-v2 on SM8550 apps_smmu: all 4 CAMSS Stage-1 CBs use 36-bit IAS
+ * (T0SZ=28, 3-level L1->L2->L3); 32-bit CDM/JPEG IOVA bounds are enforced by IOVA pools. */
 static const uint8_t kCamSmmuCbInputBits[QCOM_CAM_SMMU_CB_COUNT] QCOM_CAM_RO_DATA = {
     36U, /* CB_IFE:  T0SZ=28 */
     36U, /* CB_ICP:  T0SZ=28 */
-    32U, /* CB_CDM:  T0SZ=32 */
-    32U, /* CB_JPEG: T0SZ=32 */
+    36U, /* CB_CDM:  T0SZ=28 */
+    36U, /* CB_JPEG: T0SZ=28 */
 };
 
 static const uint8_t kSmmuAddrBits[6] QCOM_CAM_RO_DATA = {

@@ -802,14 +802,139 @@ bool allocDmaBuf(DmaBuf &d, size_t bytes, uint64_t physMask = kDmaMask40Page, IO
 bool allocMappedDmaBuf(DmaBuf &d, size_t bytes, uint32_t cbMask, uint32_t poolId,
                        QcomCamSmmuMemAttr attr, IOOptionBits mapCacheOpt = 0u)
 {
-    if (!allocDmaBuf(d, bytes, smmuPageMask(), mapCacheOpt)) return false;
-    QcomCamSmmuSgSeg seg{ d.pa, static_cast<uint64_t>(d.bytes) };
+    const size_t sz = align4k(bytes);
+    if (sz == 0u) return false;
+
+    /* Small buffers (<= 64 KiB, e.g. RT-CDM command lists, LUTs) use single contiguous allocation;
+     * large SMMU-mapped buffers (TP10/TNR/scratch/stats/icp_work) use scatter-gather pages so
+     * runtime fragmentation never fails vm_page_find_contiguous while SMMU provides contiguous IOVA. */
+    if (sz <= 65536u) {
+        if (!allocDmaBuf(d, sz, smmuPageMask(), mapCacheOpt)) return false;
+        QcomCamSmmuSgSeg seg{ d.pa, static_cast<uint64_t>(d.bytes) };
+        uint64_t iova = 0ull, mapped = 0ull;
+        if (qcom_cam_smmu_map_sg_shared(&gCam.pipe.smmu, cbMask, poolId, &seg, 1u,
+                                        attr, QCOM_CAM_SMMU_PERM_RW, &iova, &mapped) != QCOM_CAM_SMMU_OK) {
+            if (d.map)  { d.map->release(); d.map = nullptr; }
+            if (d.desc) { d.desc->complete(); d.desc->release(); d.desc = nullptr; }
+            releaseDmaBudget(d.bytes);
+            d = DmaBuf{};
+            return false;
+        }
+        d.iova      = iova;
+        d.iovaBytes = mapped;
+        d.cbMask    = cbMask;
+        d.poolId    = poolId;
+        return true;
+    }
+
+    if (!tryReserveDmaBudget(sz)) return false;
+    const task_t allocTask  = (mapCacheOpt != 0u) ? nullptr : kernel_task;
+    const IOOptionBits opts = static_cast<IOOptionBits>(kIODirectionInOut) |
+                              ((mapCacheOpt != 0u) ? static_cast<IOOptionBits>(kIOMemoryMapperNone) : 0u) |
+                              mapCacheOpt;
+    d.desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(allocTask, opts, sz, smmuPageMask());
+    if (!d.desc) {
+        releaseDmaBudget(sz);
+        return false;
+    }
+    if (d.desc->prepare() != kIOReturnSuccess) {
+        d.desc->release();
+        d.desc = nullptr;
+        releaseDmaBudget(sz);
+        return false;
+    }
+
+    const size_t maxSegs = (sz / QCOM_CAM_SMMU_PAGE_SIZE) + 1u;
+    auto *segs = static_cast<QcomCamSmmuSgSeg *>(IOMallocData(maxSegs * sizeof(QcomCamSmmuSgSeg)));
+    if (!segs) {
+        d.desc->complete();
+        d.desc->release();
+        d.desc = nullptr;
+        releaseDmaBudget(sz);
+        return false;
+    }
+
+    const uint64_t paLimit = (gCam.pipe.smmu.oas_bits >= 64u) ? UINT64_MAX : (1ull << gCam.pipe.smmu.oas_bits);
+    size_t segCnt = 0u;
+    IOByteCount off = 0u;
+    bool sgOk = true;
+    while (off < sz) {
+        IOByteCount segLen = 0u;
+        const addr64_t segPa = d.desc->getPhysicalSegment(off, &segLen, static_cast<IOOptionBits>(kIOMemoryMapperNone));
+        if (!segPa || segLen == 0u || ((segPa | segLen) & QCOM_CAM_SMMU_PAGE_MASK) != 0ull ||
+            segPa >= paLimit || segLen > paLimit - segPa) {
+            sgOk = false;
+            break;
+        }
+        if (segLen > sz - off) segLen = sz - off;
+        if (segCnt > 0u && segs[segCnt - 1u].pa + segs[segCnt - 1u].len == static_cast<uint64_t>(segPa)) {
+            segs[segCnt - 1u].len += static_cast<uint64_t>(segLen);
+        } else {
+            if (segCnt >= maxSegs) { sgOk = false; break; }
+            segs[segCnt].pa  = static_cast<uint64_t>(segPa);
+            segs[segCnt].len = static_cast<uint64_t>(segLen);
+            segCnt++;
+        }
+        off += segLen;
+    }
+    if (!sgOk || segCnt == 0u || off != sz) {
+        IOFreeData(segs, maxSegs * sizeof(QcomCamSmmuSgSeg));
+        d.desc->complete();
+        d.desc->release();
+        d.desc = nullptr;
+        releaseDmaBudget(sz);
+        return false;
+    }
+
+    d.map = d.desc->createMappingInTask(kernel_task, 0u, static_cast<IOOptionBits>(kIOMapAnywhere) | mapCacheOpt);
+    if (!d.map) {
+        IOFreeData(segs, maxSegs * sizeof(QcomCamSmmuSgSeg));
+        d.desc->complete();
+        d.desc->release();
+        d.desc = nullptr;
+        releaseDmaBudget(sz);
+        return false;
+    }
+    d.va    = reinterpret_cast<uint8_t *>(d.map->getVirtualAddress());
+    d.pa    = segs[0].pa;
+    d.bytes = sz;
+    if (!d.va) {
+        IOFreeData(segs, maxSegs * sizeof(QcomCamSmmuSgSeg));
+        d.map->release();
+        d.map = nullptr;
+        d.desc->complete();
+        d.desc->release();
+        d.desc = nullptr;
+        releaseDmaBudget(sz);
+        d = DmaBuf{};
+        return false;
+    }
+    if (mapCacheOpt != 0u) {
+        dcacheCleanInv(d.va, sz);
+        volatile uint32_t *wp = reinterpret_cast<volatile uint32_t *>(d.va);
+        const size_t nwords = sz / sizeof(uint32_t);
+        for (size_t i = 0u; i < nwords; i++) wp[i] = 0u;
+#if defined(__aarch64__) && !defined(QCOM_CAM_HOST_STUB)
+        __asm__ volatile("dsb sy" ::: "memory");
+#else
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+    } else {
+        memset(d.va, 0, sz);
+        dcacheCleanInv(d.va, sz);
+    }
+
     uint64_t iova = 0ull, mapped = 0ull;
-    if (qcom_cam_smmu_map_sg_shared(&gCam.pipe.smmu, cbMask, poolId, &seg, 1u,
-                                    attr, QCOM_CAM_SMMU_PERM_RW, &iova, &mapped) != QCOM_CAM_SMMU_OK) {
-        if (d.map)  { d.map->release(); d.map = nullptr; }
-        if (d.desc) { d.desc->complete(); d.desc->release(); d.desc = nullptr; }
-        releaseDmaBudget(d.bytes);
+    const int mrc = qcom_cam_smmu_map_sg_shared(&gCam.pipe.smmu, cbMask, poolId, segs, segCnt,
+                                                attr, QCOM_CAM_SMMU_PERM_RW, &iova, &mapped);
+    IOFreeData(segs, maxSegs * sizeof(QcomCamSmmuSgSeg));
+    if (mrc != QCOM_CAM_SMMU_OK) {
+        d.map->release();
+        d.map = nullptr;
+        d.desc->complete();
+        d.desc->release();
+        d.desc = nullptr;
+        releaseDmaBudget(sz);
         d = DmaBuf{};
         return false;
     }
@@ -1119,13 +1244,16 @@ void attachOrUnmaskSpisLocked()
 {
     if (!gCam.irqsAttached) {
         if (&armcpu_spi_attach != nullptr) {
+            uint32_t icfgrReadback = 0u;
             uint64_t flags = 0u;
             for (uint32_t i = 0u; i < kCamSpiCount; i++) {
-                if (armcpu_spi_attach(32u + static_cast<uint32_t>(kCamSpis[i].spi),
+                const uint32_t intid = 32u + static_cast<uint32_t>(kCamSpis[i].spi);
+                if (armcpu_spi_attach(intid,
                                       kCamSpis[i].edge != 0u,
                                       camSpiIsr,
                                       const_cast<SpiAttachSpec *>(&kCamSpis[i]),
-                                      &gCam.irqIntid[i], &flags) == 0) {
+                                      &icfgrReadback, &flags) == 0) {
+                    gCam.irqIntid[i]    = intid;
                     gCam.irqAttached[i] = true;
                 }
             }

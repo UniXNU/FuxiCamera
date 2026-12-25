@@ -649,13 +649,56 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         bl.byte_len = qcom_cam_cdm_buf_bytes(&cbuf);
         bl.arb_en   = 1U;
         bl.pad[0] = bl.pad[1] = bl.pad[2] = 0U;
-        if (is_initial && !is_sec) {
+        if (is_initial && !is_sec && p->trace_step) {
+            QcomCamSmmuFaultInfo fi;
+            pipe_zero(&fi, sizeof(fi));
+            if (p->smmu_ready) (void)qcom_cam_smmu_read_fault(&p->smmu, QCOM_CAM_SMMU_CB_CDM, 0, &fi);
+            const uint32_t ccfg = p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_CORE_CFG) : 0U;
+            const uint32_t cen  = p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_CORE_EN) : 0U;
+            pipe_trace(p, 3300U, fi.fsr, (ccfg & 0xFFFFU) | ((cen & 0xFFFFU) << 16));
+            /* First verify minimal 12-byte CHANGE_BASE + GEN_IRQ on alternate CDM bank */
+            const uint32_t probe_bank = bank ^ 1U;
+            if (hw->bufs.cdm_va[probe_bank] && hw->bufs.cdm_iova[probe_bank] != 0U) {
+                QcomCamCdmBuf pbuf;
+                qcom_cam_cdm_buf_init(&pbuf, hw->bufs.cdm_va[probe_bank], 16U);
+                (void)qcom_cam_cdm_emit_change_base(&pbuf, core->ife_cam_base);
+                (void)qcom_cam_cdm_emit_gen_irq(&pbuf, 0U, 0xA5U, 1);
+                QcomCamCdmBlEntry pbl;
+                pbl.iova = hw->bufs.cdm_iova[probe_bank];
+                pbl.byte_len = qcom_cam_cdm_buf_bytes(&pbuf);
+                pbl.arb_en = 1U;
+                pbl.pad[0] = pbl.pad[1] = pbl.pad[2] = 0U;
+                pipe_trace(p, 3301U, pbl.iova, pbl.byte_len);
+                const int prc = qcom_cam_cdm_submit_bl(&p->cdm[cdm_idx], 0U, &pbl, 1U);
+                uint32_t pst = 0U, pusr = 0U;
+                for (uint32_t t = 0U; t < 40U; t++) {
+                    if (p->ops.rd32) {
+                        pst  = p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_IRQ_STATUS(0U));
+                        pusr = p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_USR_DATA);
+                    }
+                    if ((pst & 0x00070006U) != 0U || (pusr & 0xFFU) == 0xA5U) break;
+                    if (p->ops.udelay) p->ops.udelay(p->ops.ctx, 50U);
+                }
+                if (p->smmu_ready) (void)qcom_cam_smmu_read_fault(&p->smmu, QCOM_CAM_SMMU_CB_CDM, 0, &fi);
+                pipe_trace(p, 3302U, (uint32_t)prc | ((pst & 0xFFFFU) << 16), pusr);
+                pipe_trace(p, 3303U, fi.fsr,
+                           p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_CURRENT_USED_AHB_BASE) : 0U);
+            }
             pipe_trace(p, 331U, bl.iova, bl.byte_len);
         }
         rc = qcom_cam_cdm_submit_bl(&p->cdm[cdm_idx], 0U, &bl, 1U);
-        if (is_initial && !is_sec) {
-            pipe_trace(p, 332U, (uint32_t)rc,
+        if (is_initial && !is_sec && p->trace_step) {
+            uint32_t cdm_st = 0U;
+            for (uint32_t t = 0U; t < 20U; t++) {
+                if (p->ops.rd32) cdm_st = p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_IRQ_STATUS(0U));
+                if ((cdm_st & 0x00070006U) != 0U) break;
+                if (p->ops.udelay) p->ops.udelay(p->ops.ctx, 50U);
+            }
+            pipe_trace(p, 332U, (uint32_t)rc | ((cdm_st & 0xFFFFU) << 16),
                        p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_LAST_AHB_ADDR) : 0U);
+            pipe_trace(p, 333U,
+                       p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_LAST_BAD_AHB_ADDR) : 0U,
+                       p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_DEBUG_STATUS) : 0U);
         }
         if (rc != 0) return rc;
         hw->cdm_submits++;
