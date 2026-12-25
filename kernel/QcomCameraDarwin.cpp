@@ -207,6 +207,9 @@ struct CameraBridge {
     /* External completion callback (e.g. FuxiAppleH16CamIn zero-copy bridge) */
     QcomCamHwDoneFn   extDoneCb  = nullptr;
     void             *extDoneCtx = nullptr;
+
+    /* Hard-ISR hit counters per SPI class (csid, vfe, cdm, icp) */
+    volatile uint32_t isrKindCnt[4]{};
 };
 
 CameraBridge gCam;
@@ -1051,7 +1054,10 @@ void ensureIcpBootedLocked()
         }
     }
     if (gCam.icpHfiMapped && !gCam.pipe.icp_ready) {
-        (void)qcom_cam_pipeline_boot_icp(&gCam.pipe, &gCam.icpPil, &gCam.icpMem, QCOM_CAM_CLK_SVS);
+        const int irc = qcom_cam_pipeline_boot_icp(&gCam.pipe, &gCam.icpPil, &gCam.icpMem, QCOM_CAM_CLK_SVS);
+        IOLog("[fuxi-cam] icp boot rc=%d gp3=%u fw=%#x sys=%u sfr=%u\n",
+              irc, gCam.pipe.icp_gp3_last, gCam.pipe.icp.fw_version,
+              static_cast<unsigned>(gCam.pipe.icp.sys_init_done), gCam.pipe.icp.sfr_last_len);
     }
 }
 
@@ -1177,14 +1183,18 @@ void camSpiIsr(void *arg)
 
     int handled = 0;
     if (spec->kind == kSpiCsid) {
+        __atomic_add_fetch(&gCam.isrKindCnt[0], 1u, __ATOMIC_RELAXED);
         uint32_t smask = 0u;
         handled = qcom_cam_pipeline_hw_csid_isr(&gCam.pipe, spec->hwIdx, &smask);
     } else if (spec->kind == kSpiVfe) {
+        __atomic_add_fetch(&gCam.isrKindCnt[1], 1u, __ATOMIC_RELAXED);
         uint32_t sidx = 0xFFFFFFFFu;
         handled = qcom_cam_pipeline_hw_vfe_isr(&gCam.pipe, spec->hwIdx, &sidx);
     } else if (spec->kind == kSpiCdm) {
+        __atomic_add_fetch(&gCam.isrKindCnt[2], 1u, __ATOMIC_RELAXED);
         handled = qcom_cam_pipeline_hw_cdm_isr(&gCam.pipe, spec->hwIdx);
     } else if (spec->kind == kSpiIcp) {
+        __atomic_add_fetch(&gCam.isrKindCnt[3], 1u, __ATOMIC_RELAXED);
         handled = qcom_cam_pipeline_hw_icp_isr(&gCam.pipe);
     }
 
@@ -1602,6 +1612,13 @@ extern "C" int qcom_camera_start(uint32_t idx)
     }
 
     const int rc = qcom_cam_pipeline_start_hw_zero_copy(&gCam.pipe, idx, s.mode_id);
+    IOLog("[fuxi-cam] start st=%u sid=%u mode=%u %ux%u dual=%u path=%u cver=%#x rst=%d sw=%u/%u rc=%d\n",
+          idx, static_cast<unsigned>(s.sensor_id), static_cast<unsigned>(s.mode_id),
+          m->raw_width, m->raw_height,
+          static_cast<unsigned>(s.hw.route.is_dual_ife),
+          static_cast<unsigned>(s.hw.exec_path),
+          s.csid_ver, static_cast<int>(__atomic_load_n(&s.rst_done, __ATOMIC_ACQUIRE)),
+          s.sensor_wr_ok, s.sensor_wr_err, rc);
     if (rc != 0) {
         qcom_cam_pipeline_detach_hw_workspace(&gCam.pipe, idx);
         freeStreamHwWorkspace(idx);
@@ -2317,6 +2334,19 @@ extern "C" void qcom_camera_get_hw_telemetry(QcomCamHwTelemetry *out)
     memset(out, 0, sizeof(*out));
     if (!gCam.initialized) return;
     qcom_cam_pipeline_get_hw_telemetry(&gCam.pipe, out);
+}
+
+extern "C" void qcom_camera_get_hw_debug(QcomCamHwDebug *out, uint32_t out_isr[4])
+{
+    if (out_isr) {
+        for (uint32_t i = 0u; i < 4u; i++) {
+            out_isr[i] = __atomic_load_n(&gCam.isrKindCnt[i], __ATOMIC_RELAXED);
+        }
+    }
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    if (!gCam.initialized) return;
+    qcom_cam_pipeline_get_hw_debug(&gCam.pipe, out);
 }
 
 extern "C" void qcom_camera_get_info(QcomCameraInfo *out)

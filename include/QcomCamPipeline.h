@@ -186,6 +186,31 @@ typedef struct QcomCamHwTelemetry {
     uint32_t eis_samples;        /* Total 400 Hz gyro + 509 Hz Hall samples fused into ICA411 */
 } QcomCamHwTelemetry;
 
+/* Live Titan 780 bring-up & IRQ diagnostics (read-only snapshot for H16CamHw2 IORegistry) */
+typedef struct QcomCamHwDebug {
+    int32_t  icp_boot_rc;
+    uint32_t icp_gp3_last;
+    uint32_t icp_fw_ver;
+    uint32_t icp_sys_init;
+    uint32_t icp_tx_pkts;
+    uint32_t icp_rx_pkts;
+    uint32_t icp_sfr_len;
+    uint32_t csid_sof_cnt;
+    uint32_t ife_disp_cnt;
+    uint32_t ife_vid_cnt;
+    uint32_t vfe_ovf_cnt;
+    uint32_t last_vfe_st0;
+    uint32_t cdm_err_cnt;
+    uint32_t cdm_done_cnt;
+    uint32_t dual_mask;
+    uint32_t mode_id[4];
+    uint32_t exec_path[4];
+    uint32_t csid_ver[4];
+    uint32_t rst_done[4];
+    uint32_t sensor_wr_ok[4];
+    uint32_t sensor_wr_err[4];
+} QcomCamHwDebug;
+
 /* Per-stream internal WB-IS hardware DMA workspace attached before start_hw_zero_copy */
 typedef struct QcomCamStreamHwBuffers {
     uint64_t  scratch_y_iova;
@@ -434,6 +459,15 @@ typedef struct QcomCamPipeline {
     uint8_t                lrc_uploaded;
     uint8_t                qsc_uploaded;
     uint8_t                pad[2];
+    int32_t                icp_boot_rc;
+    uint32_t               icp_gp3_last;
+    uint32_t               csid_sof_cnt;
+    uint32_t               ife_disp_cnt;
+    uint32_t               ife_vid_cnt;
+    uint32_t               vfe_ovf_cnt;
+    uint32_t               last_vfe_st0;
+    uint32_t               cdm_err_cnt;
+    uint32_t               cdm_done_cnt;
 
     /* ISR-safe wait-free MPSC completion ring drained by RT worker thread */
     QcomCamHwDoneItem      done_ring[QCOM_CAM_HW_DONE_RING_CAP];
@@ -504,6 +538,7 @@ uint32_t qcom_cam_pipeline_hw_drain_done(QcomCamPipeline *p);
 /* EIS control & live hardware telemetry */
 int  qcom_cam_pipeline_set_eis_enable(QcomCamPipeline *p, uint32_t idx, int enable);
 void qcom_cam_pipeline_get_hw_telemetry(const QcomCamPipeline *p, QcomCamHwTelemetry *out);
+void qcom_cam_pipeline_get_hw_debug(const QcomCamPipeline *p, QcomCamHwDebug *out);
 
 /* Per-stream RAW10 & PD DMA ring attachment (RDI / ZSL / PDAF) */
 int  qcom_cam_pipeline_attach_raw_ring(QcomCamPipeline *p, uint32_t idx,

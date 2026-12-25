@@ -569,6 +569,7 @@ class AppleH16CamIn : public IOService {
     uint32_t           fSel6FailCount = 0U;
     uint32_t           fSel13FailCount = 0U;
     int32_t            fLastStartRc = 0;
+    uint32_t           fLastS54Mask = 0U;
     int32_t            fLastZcRc = 0;
     uint32_t           fLogCmdCount = 0U;
     uint32_t           fLogSelCount = 0U;
@@ -1763,6 +1764,58 @@ public:
         hp = appendStr(hw_buf, sizeof(hw_buf), hp, " zrc=");
         (void)appendI32(hw_buf, sizeof(hw_buf), hp, __atomic_load_n(&fLastZcRc, __ATOMIC_RELAXED));
         setProperty("H16CamHw", hw_buf);
+
+        QcomCamHwDebug hd{};
+        uint32_t isr_k[4]{};
+        qcom_camera_get_hw_debug(&hd, isr_k);
+        char dbg_buf[220];
+        dbg_buf[0] = '\0';
+        size_t dp = 0U;
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, "irc=");
+        dp = appendI32(dbg_buf, sizeof(dbg_buf), dp, hd.icp_boot_rc);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, " gp3=");
+        dp = appendU32(dbg_buf, sizeof(dbg_buf), dp, hd.icp_gp3_last);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, " sys=");
+        dp = appendU32(dbg_buf, sizeof(dbg_buf), dp, hd.icp_sys_init);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, " sfr=");
+        dp = appendU32(dbg_buf, sizeof(dbg_buf), dp, hd.icp_sfr_len);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, " m=");
+        dp = appendHex32(dbg_buf, sizeof(dbg_buf), dp, __atomic_load_n(&fLastS54Mask, __ATOMIC_RELAXED));
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, " dual=");
+        dp = appendHex32(dbg_buf, sizeof(dbg_buf), dp, hd.dual_mask);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, " isr=");
+        dp = appendU32(dbg_buf, sizeof(dbg_buf), dp, isr_k[0]);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, "/");
+        dp = appendU32(dbg_buf, sizeof(dbg_buf), dp, isr_k[1]);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, "/");
+        dp = appendU32(dbg_buf, sizeof(dbg_buf), dp, isr_k[2]);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, "/");
+        dp = appendU32(dbg_buf, sizeof(dbg_buf), dp, isr_k[3]);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, " sof=");
+        dp = appendU32(dbg_buf, sizeof(dbg_buf), dp, hd.csid_sof_cnt);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, " d/v=");
+        dp = appendU32(dbg_buf, sizeof(dbg_buf), dp, hd.ife_disp_cnt);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, "/");
+        dp = appendU32(dbg_buf, sizeof(dbg_buf), dp, hd.ife_vid_cnt);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, " cerr=");
+        dp = appendU32(dbg_buf, sizeof(dbg_buf), dp, hd.cdm_err_cnt);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, " ovf=");
+        dp = appendU32(dbg_buf, sizeof(dbg_buf), dp, hd.vfe_ovf_cnt);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, " vst0=");
+        dp = appendHex32(dbg_buf, sizeof(dbg_buf), dp, hd.last_vfe_st0);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, " sw0=");
+        dp = appendU32(dbg_buf, sizeof(dbg_buf), dp, hd.sensor_wr_ok[0]);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, "/");
+        dp = appendU32(dbg_buf, sizeof(dbg_buf), dp, hd.sensor_wr_err[0]);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, " sw2=");
+        dp = appendU32(dbg_buf, sizeof(dbg_buf), dp, hd.sensor_wr_ok[2]);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, "/");
+        dp = appendU32(dbg_buf, sizeof(dbg_buf), dp, hd.sensor_wr_err[2]);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, " md=");
+        dp = appendU32(dbg_buf, sizeof(dbg_buf), dp, hd.mode_id[0]);
+        dp = appendStr(dbg_buf, sizeof(dbg_buf), dp, "/");
+        (void)appendU32(dbg_buf, sizeof(dbg_buf), dp, hd.mode_id[2]);
+        setProperty("H16CamHw2", dbg_buf);
     }
 
     void noteCmdFail(uint16_t opcode, uint32_t size, int32_t rc) {
@@ -1818,6 +1871,7 @@ public:
 
     IOReturn handleStartCamera(uint32_t ch_mask) {
         __atomic_add_fetch(&native_h16_stats[8], 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&fLastS54Mask, ch_mask, __ATOMIC_RELAXED);
         int32_t rc = 0;
         uint32_t newly_started = 0U;
         {
