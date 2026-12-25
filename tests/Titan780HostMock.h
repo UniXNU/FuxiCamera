@@ -101,6 +101,7 @@ static uint32_t        gMockIcpPendingHead = 0U;
 static uint32_t        gMockIcpPendingTail = 0U;
 static uint32_t        gMockIcpPendingCnt  = 0U;
 static uint32_t        gMockIcpTotalFrames = 0U;
+static uint32_t        gMockIcpConfigIoCnt = 0U;
 static uint32_t        gMockIcpNextHandle  = 0xA001U;
 static std::mutex      gMockIcpMtx;
 
@@ -333,6 +334,7 @@ static void mockIcpPumpControlCmds()
                    ptype == QCOM_CAM_HFI_CMD_IPEBPS_ASYNC_INDIRECT) {
             const uint32_t op = rx[2];
             if (op == QCOM_CAM_HFI_OP_IPE_CONFIG_IO || op == QCOM_CAM_HFI_OP_BPS_CONFIG_IO) {
+                if (op == QCOM_CAM_HFI_OP_IPE_CONFIG_IO) gMockIcpConfigIoCnt++;
                 uint32_t ack[10] = {
                     40U, QCOM_CAM_HFI_MSG_IPEBPS_ASYNC_INDIRECT_ACK, op,
                     rx[3], rx[4], rx[5], rx[6], 0U,

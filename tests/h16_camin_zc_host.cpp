@@ -567,6 +567,76 @@ int main()
     assert(callScalarMethod(uc, 10U, cmdArgs, 4U, nullptr, 0U) == kIOReturnSuccess);
     assert(svc->fCtrl->ch[0].eis_enabled == 1U);
 
+    /* P0-3 regression: non-NV12 (BGRA) & misaligned NV12 surfaces MUST be rejected in SEL 6! */
+    {
+        MockIoSurface bgraSurf{};
+        bgraSurf.id     = 103U;
+        bgraSurf.w      = 640U;
+        bgraSurf.h      = 480U;
+        bgraSurf.stride = 640U * 4U;
+        bgraSurf.fmt    = 0x42475241U; /* 'BGRA' */
+        bgraSurf.planes = 0U;
+        bgraSurf.desc   = new MockSurfaceDesc(((640ULL * 4ULL * 480ULL) + 16383ULL) & ~16383ULL,
+                                              0x0000000350000000ULL, 1U, 0xCC);
+        MockIoSurface badStrSurf{};
+        badStrSurf.id     = 104U;
+        badStrSurf.w      = 640U;
+        badStrSurf.h      = 480U;
+        badStrSurf.stride = 648U; /* Not 16B aligned! */
+        badStrSurf.fmt    = 0x34323066U; /* '420f' */
+        badStrSurf.planes = 2U;
+        badStrSurf.p0_off = 0ULL; badStrSurf.p0_str = 648U; badStrSurf.p0_w = 640U; badStrSurf.p0_h = 480U; badStrSurf.p0_sz = 648ULL * 480ULL;
+        badStrSurf.p1_off = 648ULL * 480ULL; badStrSurf.p1_str = 648U; badStrSurf.p1_h = 240U; badStrSurf.p1_sz = 648ULL * 240ULL;
+        badStrSurf.desc   = new MockSurfaceDesc(((648ULL * 720ULL) + 16383ULL) & ~16383ULL,
+                                                0x0000000360000000ULL, 1U, 0xDD);
+        gMockSurfs[2] = &bgraSurf;
+        gMockSurfs[3] = &badStrSurf;
+
+        uint64_t sidBgra = 103ULL, sidBadStr = 104ULL;
+        assert(callScalarMethod(uc, 81U, &sidBgra, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(callScalarMethod(uc, 81U, &sidBadStr, 1U, nullptr, 0U) == kIOReturnSuccess);
+
+        FuxiH16SendBufferItem rejItem{};
+        rejItem.surface_id = 103U;
+        rejItem.pool_id    = (FUXI_H16_CH_REAR_WIDE << 8) | FUXI_H16_POOL_TYPE_PREVIEW;
+        IOExternalMethodArguments rejArgs{};
+        rejArgs.selector           = 6U;
+        rejArgs.asyncWakePort      = 0x777U;
+        rejArgs.structureInput     = &rejItem;
+        rejArgs.structureInputSize = sizeof(rejItem);
+        assert(uc->externalMethod(6U, &rejArgs, nullptr, nullptr, nullptr) == kIOReturnUnsupported);
+        assert(svc->fLastZcRc == -4);
+
+        rejItem.surface_id = 104U;
+        assert(uc->externalMethod(6U, &rejArgs, nullptr, nullptr, nullptr) == kIOReturnBadArgument);
+        assert(svc->fLastZcRc == -4);
+
+        assert(callScalarMethod(uc, 82U, &sidBgra, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(callScalarMethod(uc, 82U, &sidBadStr, 1U, nullptr, 0U) == kIOReturnSuccess);
+        bgraSurf.desc->release();
+        badStrSurf.desc->release();
+        gMockSurfs[2] = nullptr;
+        gMockSurfs[3] = nullptr;
+    }
+
+    /* P1-4 regression: SEL 96 (SetStrobeState) targets active rear stream (not hardcoded 0!) */
+    {
+        assert(qcom_camera_set_flash_mode(0U, QCOM_CAM_FLASH_OFF) == 0);
+        assert(qcom_camera_set_flash_mode(2U, QCOM_CAM_FLASH_OFF) == 0);
+        const uint32_t savedMask = svc->fCtrl->streaming_mask;
+        const uint32_t savedBack = svc->fCtrl->ch[FUXI_H16_CH_REAR_ULTRAWIDE].backing_stream;
+        /* Front active + Rear Ultra-wide active on stream 2 -> MUST target stream 2, NOT 0 or 1! */
+        svc->fCtrl->streaming_mask = (1U << FUXI_H16_CH_FRONT) | (1U << FUXI_H16_CH_REAR_ULTRAWIDE);
+        svc->fCtrl->ch[FUXI_H16_CH_REAR_ULTRAWIDE].backing_stream = 2U;
+        assert(callScalarMethod(uc, 96U, &strobeOn, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(qcom_camera_get_flash_mode(2U) == QCOM_CAM_FLASH_AUTO);
+        assert(qcom_camera_get_flash_mode(0U) == QCOM_CAM_FLASH_OFF);
+        assert(callScalarMethod(uc, 96U, &strobeOff, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(qcom_camera_get_flash_mode(2U) == QCOM_CAM_FLASH_OFF);
+        svc->fCtrl->ch[FUXI_H16_CH_REAR_ULTRAWIDE].backing_stream = savedBack;
+        svc->fCtrl->streaming_mask = savedMask;
+    }
+
     /* 5. Clean teardown: SEL 82 (meta), SEL 55 (StopCamera), SEL 12 (PowerOffCamera), clientClose -> idle collapse! */
     assert(callScalarMethod(uc, 82U, &sidMeta, 1U, nullptr, 0U) == kIOReturnSuccess);
     assert(callScalarMethod(uc, 55U, &startMask, 1U, nullptr, 0U) == kIOReturnSuccess);

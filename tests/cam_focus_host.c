@@ -1627,6 +1627,29 @@ static void test_hybrid_pdaf_convergence_and_rois(void)
     assert(qcom_cam_af_update_face_roi(&af, NULL, 0) == 1);
     assert(af.roi.source == QCOM_CAM_AF_ROI_CENTER);
 
+    /* 6. P0-1 regression: PDAF_JUMP_1 / PDAF_JUMP_2 MUST fall back to COARSE_SWEEP -> LOCKED when PD is absent */
+    {
+        QcomCamAfState af_fb;
+        qcom_cam_af_init(&af_fb, QCOM_CAM_REAR_MAIN, &ecal);
+        QcomCamAfRoi tap = { QCOM_CAM_AF_ROI_TOUCH, 32768U, 32768U, 10486U, 10486U, 1000U, 0U };
+        assert(qcom_cam_af_set_roi(&af_fb, &tap) == 0);
+        assert(af_fb.phase == QCOM_CAM_AF_PDAF_JUMP_1);
+        assert(qcom_cam_af_step(&af_fb, 500ULL, &next_dac) == 1);
+        assert(af_fb.phase == QCOM_CAM_AF_COARSE_SWEEP);
+
+        af_fb.phase = QCOM_CAM_AF_PDAF_JUMP_2;
+        assert(qcom_cam_af_step_from_hw_caf(&af_fb, 500ULL, NULL, 256U, &next_dac) == 1);
+        assert(af_fb.phase == QCOM_CAM_AF_COARSE_SWEEP);
+
+        /* Sweep to convergence (peak around DAC 500) */
+        for (int it = 0; it < 200 && af_fb.phase != QCOM_CAM_AF_LOCKED; it++) {
+            const int32_t d = (int32_t)af_fb.cur_dac - 500;
+            const uint64_t sc = 10000ULL / (uint64_t)(1 + d * d);
+            (void)qcom_cam_af_step(&af_fb, sc, &next_dac);
+        }
+        assert(af_fb.phase == QCOM_CAM_AF_LOCKED);
+    }
+
     free(tpd);
     free(pd_buf);
     free(tcal);

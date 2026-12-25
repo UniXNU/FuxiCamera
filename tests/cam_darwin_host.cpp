@@ -62,8 +62,87 @@ static bool verifyAllBytesEqual(const uint8_t *buf, size_t len, uint8_t canary)
 
 } // namespace
 
+static void testPipelineP0UnitGuards()
+{
+    QcomCamPipeline *p = static_cast<QcomCamPipeline *>(calloc(1U, sizeof(*p)));
+    assert(p != nullptr);
+    QcomCamOps ops{};
+    ops.rd32   = [](void *, uint32_t, uint32_t) -> uint32_t { return 0U; };
+    ops.wr32   = [](void *, uint32_t, uint32_t, uint32_t) {};
+    ops.udelay = [](void *, uint32_t) {};
+    qcom_cam_pipeline_init(p, &ops);
+
+    /* P0-1: set_af_roi() when PD is not active enters COARSE_SWEEP immediately (never PDAF_JUMP_1!) */
+    QcomCamAfRoi tap = { QCOM_CAM_AF_ROI_TOUCH, 32768U, 32768U, 10486U, 10486U, 1000U, 0U };
+    p->streams[0].pd_active = 0U;
+    assert(qcom_cam_pipeline_set_af_roi(p, 0U, &tap) == 0);
+    assert(p->streams[0].af.phase == QCOM_CAM_AF_COARSE_SWEEP);
+
+    /* P0-5: submit_bps_still() guards pending_still_active (-16) and never feeds scratch_y_iova! */
+    QcomCamZeroCopyTarget tgt{};
+    tgt.y_iova       = 0x20000000ULL;
+    tgt.uv_iova      = 0x20200000ULL;
+    tgt.y_stride     = 1920U;
+    tgt.uv_stride    = 1920U;
+    tgt.width        = 1920U;
+    tgt.height       = 1080U;
+    tgt.pixel_format = 0x34323066U;
+    tgt.is_still     = 1U;
+    p->icp_ready = 1U;
+    p->streams[0].hw.route.is_lite = 0U;
+    p->streams[0].hw.bufs.scratch_y_iova = 0x10000000ULL;
+    p->streams[0].hw.bufs.icp_work_bytes = QCOM_CAM_ICP_WORK_SLAB_BYTES;
+    p->streams[0].hw.bufs.tp10_iova[0]   = 0x30000000ULL;
+    p->streams[0].hw.bufs.bps_tp10_iova  = 0U;
+    /* raw_iova == 0 on Full IFE -> queues cleanly instead of sending scratch_y_iova to BPS */
+    assert(qcom_cam_pipeline_submit_bps_still(p, 0U, &tgt, 0ULL, 0U) == 0);
+    assert(p->streams[0].hw.zc_count == 1U && p->streams[0].hw.pending_still_active == 0U);
+    /* raw_iova == 0 on IFE_LITE -> rejected (-2) */
+    p->streams[0].hw.route.is_lite = 1U;
+    assert(qcom_cam_pipeline_submit_bps_still(p, 0U, &tgt, 0ULL, 0U) == -2);
+    /* Missing dedicated bps_tp10_iova on IFE_LITE -> rejected (-3), never clobbers tp10_iova[0] */
+    assert(qcom_cam_pipeline_submit_bps_still(p, 0U, &tgt, 0x40000000ULL, 5480U) == -3);
+    /* Pending still busy guard -> -16 (-EBUSY) */
+    p->streams[0].hw.pending_still_active = 1U;
+    p->streams[0].hw.pending_still_target.job_cookie = 0xAAAAULL;
+    assert(qcom_cam_pipeline_submit_bps_still(p, 0U, &tgt, 0x40000000ULL, 5480U) == -16);
+    assert(p->streams[0].hw.pending_still_target.job_cookie == 0xAAAAULL);
+
+    /* P0-6: hw_vfe_isr skips busy in-flight tp10 slots when advancing tp10_hw_slot! */
+    static uint32_t mockBusStatus = 0U;
+    ops.rd32 = [](void *, uint32_t, uint32_t off) -> uint32_t {
+        if (off == IFE780_BUS_IRQ_STATUS_0) {
+            return mockBusStatus;
+        }
+        return 0U;
+    };
+    ops.wr32 = [](void *, uint32_t, uint32_t off, uint32_t val) {
+        if (off == IFE780_BUS_IRQ_CLEAR_0) {
+            mockBusStatus &= ~val;
+        }
+    };
+    p->ops = ops;
+    QcomCamStreamHwState *hw = &p->streams[0].hw;
+    hw->hw_active             = 1U;
+    hw->route.is_lite         = 0U;
+    hw->route.primary.vfe_region = QCOM_CAM_REG_VFE0;
+    hw->bufs.tp10_slots       = 4U;
+    hw->tp10_hw_slot          = 0U;
+    hw->inflight_ipe_valid[0] = 1U; hw->inflight_ipe_is_bps_still[0] = 0U; hw->inflight_ipe_tp10_slot[0] = 1U;
+    hw->inflight_ipe_valid[1] = 1U; hw->inflight_ipe_is_bps_still[1] = 0U; hw->inflight_ipe_tp10_slot[1] = 2U;
+    __atomic_store_n(&p->streams[0].streaming, 1, __ATOMIC_RELEASE);
+    mockBusStatus = IFE780_BUS_IRQ0_COMP_GRP(IFE780_COMP_GRP_VIDEO_FULL);
+    uint32_t sidx = 0U;
+    assert(qcom_cam_pipeline_hw_vfe_isr(p, QCOM_CAM_REG_VFE0, &sidx) == 1);
+    assert(hw->tp10_ready_slot == 0U);
+    assert(hw->tp10_hw_slot == 3U); /* Skipped busy slots 1 and 2! */
+
+    free(p);
+}
+
 int main()
 {
+    testPipelineP0UnitGuards();
     initTitan780HardwareMocks();
 
     /* 1. Probe: 4-CB SMMU (bottom-up), 5x RT-CDM, 13-NIU CAMNOC; ICP PIL & all 14 SPIs DEFERRED until stream wake! */
@@ -204,7 +283,7 @@ int main()
     assert(native_camera_hw_stats[9] == 50);
 
     /* 4. Queue Starvation -> scratch_sink (ZERO completion of returned IOSurface!) */
-    const uint32_t prevDone = gDone.count;
+    uint32_t prevDone = gDone.count;
     const uint32_t prevDrops = hw.scratch_drops;
     mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
     (void)qcom_camera_hw_process_pending();
@@ -216,7 +295,50 @@ int main()
     assert(gDone.count == prevDone); /* Returned IOSurface NOT re-completed or corrupted! */
     assert(verifyAllBytesEqual(surfCanary, surfBytes, 0xA5));
 
-    /* 5. PATH C: BPS 680 Still + Dual-LED Pre-Flash/Main-Flash + stillModeSettings OIS -> IPE STILL_OUT! */
+    /* 4b. P0-2 + P0-6 regression: IPE_CONFIG_IO reconfig on target dims/fmt change AND 4 disjoint per-slot FP IOVAs! */
+    {
+        const uint32_t cfgBefore = gMockIcpConfigIoCnt;
+        uint32_t seenFpIovas[4]{};
+        for (uint32_t f = 0U; f < 4U; f++) {
+            QcomCamZeroCopyTarget t{};
+            t.y_iova       = surfIova + yOff;
+            t.uv_iova      = surfIova + uvOff;
+            t.y_stride     = surfStr;
+            t.uv_stride    = surfStr;
+            /* Frame 0..2 use 1280x720 '420v' (differs from scratch 1280x720 '420f'), Frame 3 uses 1920x1080 '420f' */
+            t.width        = (f < 3U) ? 1280U : surfW;
+            t.height       = (f < 3U) ? 720U  : surfH;
+            t.pixel_format = (f < 3U) ? 0x34323076U : 0x34323066U;
+            t.job_cookie   = 0x2000ULL + f;
+            assert(qcom_camera_submit_zero_copy_job(0U, &t) == 0);
+            mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
+            (void)qcom_camera_hw_process_pending();
+        }
+        assert(waitForMockIcpPending(4U));
+        /* Must have reconfigured IPE twice: once for 1280x720 '420v', once for 1920x1080 '420f' (frames 1 & 2 reused!) */
+        assert(gMockIcpConfigIoCnt == cfgBefore + 2U);
+        /* All 4 in-flight IPE_FRAME_PROCESS IOVAs must be strictly disjoint (spaced by SLOT_STRIDE) */
+        for (uint32_t f = 0U; f < 4U; f++) {
+            const uint32_t idx = (gMockIcpPendingHead + f) % 32U;
+            seenFpIovas[f] = gMockIcpPending[idx].pkt_iova;
+            assert(seenFpIovas[f] != 0U);
+            for (uint32_t j = 0U; j < f; j++) {
+                const uint32_t diff = (seenFpIovas[f] > seenFpIovas[j])
+                                          ? (seenFpIovas[f] - seenFpIovas[j])
+                                          : (seenFpIovas[j] - seenFpIovas[f]);
+                assert(diff >= QCOM_CAM_ICPW_IPE_SLOT_STRIDE);
+            }
+        }
+        for (uint32_t f = 0U; f < 4U; f++) {
+            assert(mockIcpCompleteNextFrame(0U));
+        }
+        assert(waitForDoneCount(prevDone + 4U));
+        prevDone = gDone.count;
+    }
+
+    /* 5. Still capture with Dual-LED Pre-Flash/Main-Flash + async strobe hold:
+     *    When no RAW10 RDI ring is attached, MUST NOT feed NV12 scratch_y_iova into BPS!
+     *    Routes cleanly onto Full IFE/IPE Path A queue, and keeps flash strobe armed until done! */
     QcomCamZeroCopyTarget stillTgt{};
     stillTgt.y_iova        = surfIova + yOff;
     stillTgt.uv_iova       = surfIova + uvOff;
@@ -233,18 +355,17 @@ int main()
     uint32_t fired = 0U, sMa = 0U, sCct = 0U;
     assert(qcom_camera_capture_still_zero_copy(0U, &stillTgt, 120U, &fired, &sMa, &sCct) == 0);
     assert(fired == 1U && sMa == 800U && sCct > 0U);
-    assert(gStrobeCalls == 1U && gStrobeLastWarm == 450U && gStrobeEndCalls == 1U);
+    assert(gStrobeCalls == 1U && gStrobeLastWarm == 450U && gStrobeEndCalls == 0U); /* Held across async readout! */
+    assert(mockIcpPendingCount() == 0U); /* Never submitted bogus NV12 scratch to BPS! */
 
-    /* Stage 1: Complete BPS 680 -> Stage 2: Pipeline chains IPE 680 STILL_OUT -> Complete IPE 680! */
-    assert(mockIcpPendingCount() >= 1U);
-    assert(mockIcpCompleteNextFrame(0U)); /* BPS_DONE */
-    (void)qcom_camera_hw_process_pending(); /* Chains IPE_STILL_OUT */
+    /* Complete via Full IFE VIDEO_FULL -> IPE 680 STILL_OUT; strobe ends cleanly on completion! */
+    mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
+    (void)qcom_camera_hw_process_pending();
     assert(waitForMockIcpPending(1U));
-    assert(mockIcpCompleteNextFrame(0U)); /* IPE STILL_OUT DONE */
+    assert(mockIcpCompleteNextFrame(0U)); /* IPE done */
     assert(waitForDoneCount(prevDone + 1U));
     assert(gDone.last_target.job_cookie == 0x5711ULL && gDone.last_status == 0);
-    qcom_camera_get_hw_telemetry(&hw);
-    assert(hw.bps_frames >= 1U);
+    assert(gStrobeEndCalls == 1U); /* Strobe ended cleanly AFTER async still completed! */
     assert(verifyAllBytesEqual(surfCanary, surfBytes, 0xA5));
 
     /* 6. PATH B: 1080p@120 Slow-Mo Direct IFE DISPLAY_FULL WM[4..5] -> Zero-Copy IOSurface! */

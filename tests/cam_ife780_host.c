@@ -612,6 +612,16 @@ static void test_bus_wr_ubwc_iosurface_and_irq(void)
                                                        0x80400080ULL, 1920U,
                                                        1920U, 1080U, NULL) == 0);
 
+    /* P0-4 regression: linear NV12 BUS_WR requires 16 B stride alignment (not 64 B), rejects 8 B */
+    assert(qcom_cam_ife780_emit_display_full_iosurface(&buf,
+                                                       0x80100040ULL, 1936U,
+                                                       0x80400080ULL, 1936U,
+                                                       1920U, 1080U, NULL) == 0);
+    assert(qcom_cam_ife780_emit_display_full_iosurface(&buf,
+                                                       0x80100040ULL, 1928U,
+                                                       0x80400080ULL, 1928U,
+                                                       1920U, 1080U, NULL) == -2);
+
     /* Path A: UBWC 4.0 TP10 on VIDEO_FULL WM[0..1] with fuxi HBB=16 (0x1036), 4096B aligned */
     QcomCamIfe780UbwcLayout tp10;
     assert(qcom_cam_ife780_emit_video_full_ubwc_tp10(&buf, 0x90000000ULL, 3840U, 2160U, NULL, &tp10) == 0);

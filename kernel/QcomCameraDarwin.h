@@ -182,6 +182,7 @@ int      qcom_camera_get_lsc(QcomCamSensorId id, QcomCamLscTable *out);
 /* Synchronized QcomPmicFlash hooks (weak extern "C" link, safe when QcomPmicFlash absent) */
 int  qcom_camera_flash_available(void);
 int  qcom_camera_set_flash_mode(uint32_t idx, QcomCamFlashMode mode);
+QcomCamFlashMode qcom_camera_get_flash_mode(uint32_t idx);
 int  qcom_camera_set_torch_cct(uint32_t level_milli, uint32_t warm_permille);
 int  qcom_camera_capture_still_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h,
                                     int use_flash, uint32_t timeout_ms);

@@ -67,28 +67,47 @@ extern "C" {
 #define QCOM_CAM_STATS_SLAB_BYTES     0x70000U /* 448 KiB (16 KiB aligned) */
 
 /* ICP IPE/BPS Indirect Command / Striping / ICA / IQ / Scratch slab (CB_ICP SHARED_ICP 32-bit WB-IS) */
-#define QCOM_CAM_ICPW_OFF_IPE_CFG     0x00000U /* QcomCamIpeConfigIo (0x2E18 B) */
-#define QCOM_CAM_ICPW_OFF_IPE_FP      0x03000U /* QcomCamIpeFrameProcess (0xA108 B) */
-#define QCOM_CAM_ICPW_OFF_IPE_IQ      0x0E000U /* QcomCamIpeIqSettingsBlob (0x18DC B) */
-#define QCOM_CAM_ICPW_OFF_IPE_STRIPE  0x10000U /* IPE striping blob (0x24000 B cap) */
-#define QCOM_CAM_ICPW_CAP_IPE_STRIPE  0x24000U
-#define QCOM_CAM_ICPW_OFF_ICA_EVEN    0x34000U /* ICA1 DMI Sel 2 even bank (0x3580 B) */
-#define QCOM_CAM_ICPW_OFF_ICA_ODD     0x38000U /* ICA1 DMI Sel 3 odd bank  (0x3580 B) */
-#define QCOM_CAM_ICPW_OFF_ICA_PERSP   0x3C000U /* ICA1 DMI Sel 1 persp (0x0120 B) */
-#define QCOM_CAM_ICPW_OFF_CDM_ARR_IQ  0x3C400U /* QcomCamIcpCdmProgramArray (IQ base) */
-#define QCOM_CAM_ICPW_OFF_CDM_ARR_ICA 0x3C800U /* QcomCamIcpCdmProgramArray (ICA1) */
-#define QCOM_CAM_ICPW_OFF_CDM_ARR_BPS 0x3CC00U /* QcomCamIcpCdmProgramArray (BPS) */
-#define QCOM_CAM_ICPW_OFF_IPE_CDM_IQ  0x3D000U /* IPE embedded IQ CDM BL (6 KiB) */
-#define QCOM_CAM_ICPW_OFF_IPE_CDM_ICA 0x3E800U /* IPE embedded ICA CDM BL (6 KiB) */
-#define QCOM_CAM_ICPW_OFF_BPS_CFG     0x40000U /* QcomCamBpsConfigIo (0x04E0 B) */
-#define QCOM_CAM_ICPW_OFF_BPS_FP      0x41000U /* QcomCamBpsFrameProcess (0x1350 B) */
-#define QCOM_CAM_ICPW_OFF_BPS_IQ      0x43000U /* QcomCamBpsIqSettingsBlob (0x04FC B) */
-#define QCOM_CAM_ICPW_OFF_BPS_STRIPE  0x44000U /* BPS striping blob (0x10000 B cap) */
-#define QCOM_CAM_ICPW_CAP_BPS_STRIPE  0x10000U
-#define QCOM_CAM_ICPW_OFF_BPS_CDM     0x54000U /* BPS embedded CDM BL (16 KiB) */
-#define QCOM_CAM_ICPW_OFF_SCRATCH     0x58000U /* Per-handle IPE/BPS scratch (96 KiB) */
-#define QCOM_CAM_ICPW_CAP_SCRATCH     0x18000U
-#define QCOM_CAM_ICP_WORK_SLAB_BYTES  0x70000U /* 448 KiB (16 KiB aligned) */
+#define QCOM_CAM_IPE_INFLIGHT_SLOTS     4U
+
+#define QCOM_CAM_ICPW_OFF_IPE_CFG       0x00000U /* QcomCamIpeConfigIo (0x2E18 B -> 0x3000) */
+#define QCOM_CAM_ICPW_OFF_BPS_CFG       0x03000U /* QcomCamBpsConfigIo (0x04E0 B -> 0x1000) */
+#define QCOM_CAM_ICPW_OFF_BPS_FP        0x04000U /* QcomCamBpsFrameProcess (0x1350 B -> 0x2000) */
+#define QCOM_CAM_ICPW_OFF_BPS_IQ        0x06000U /* QcomCamBpsIqSettingsBlob (0x04FC B -> 0x1000) */
+#define QCOM_CAM_ICPW_OFF_BPS_STRIPE    0x07000U /* BPS striping blob (0x10000 B cap) */
+#define QCOM_CAM_ICPW_CAP_BPS_STRIPE    0x10000U
+#define QCOM_CAM_ICPW_OFF_BPS_CDM       0x17000U /* BPS embedded CDM BL (16 KiB) */
+#define QCOM_CAM_ICPW_OFF_CDM_ARR_BPS   0x1B000U /* QcomCamIcpCdmProgramArray (BPS) */
+#define QCOM_CAM_ICPW_OFF_SCRATCH       0x1C000U /* Per-handle IPE/BPS scratch (96 KiB) */
+#define QCOM_CAM_ICPW_CAP_SCRATCH       0x18000U
+
+/* Disjoint per-slot IPE descriptor slices (4 x 0x3D000 = 0xF4000) so frame N+1 never overwrites frame N! */
+#define QCOM_CAM_ICPW_IPE_SLOTS_BASE    0x34000U
+#define QCOM_CAM_ICPW_IPE_SLOT_STRIDE   0x3D000U /* 244 KiB per in-flight slot (4 KiB aligned) */
+#define QCOM_CAM_ICPW_SLOT_IPE_FP       0x00000U /* QcomCamIpeFrameProcess (0xA108 B -> 0xB000) */
+#define QCOM_CAM_ICPW_SLOT_IPE_IQ       0x0B000U /* QcomCamIpeIqSettingsBlob (0x18DC B -> 0x2000) */
+#define QCOM_CAM_ICPW_SLOT_IPE_STRIPE   0x0D000U /* IPE striping blob (0x24000 B cap) */
+#define QCOM_CAM_ICPW_CAP_IPE_STRIPE    0x24000U
+#define QCOM_CAM_ICPW_SLOT_ICA_EVEN     0x31000U /* ICA1 DMI Sel 2 even bank (0x3580 B -> 0x4000) */
+#define QCOM_CAM_ICPW_SLOT_ICA_ODD      0x35000U /* ICA1 DMI Sel 3 odd bank  (0x3580 B -> 0x4000) */
+#define QCOM_CAM_ICPW_SLOT_ICA_PERSP    0x39000U /* ICA1 DMI Sel 1 persp (0x0120 B) */
+#define QCOM_CAM_ICPW_SLOT_CDM_ARR_IQ   0x39400U /* QcomCamIcpCdmProgramArray (IQ base) */
+#define QCOM_CAM_ICPW_SLOT_CDM_ARR_ICA  0x39800U /* QcomCamIcpCdmProgramArray (ICA1) */
+#define QCOM_CAM_ICPW_SLOT_IPE_CDM_IQ   0x3A000U /* IPE embedded IQ CDM BL (6 KiB) */
+#define QCOM_CAM_ICPW_SLOT_IPE_CDM_ICA  0x3B800U /* IPE embedded ICA CDM BL (6 KiB) */
+
+#define QCOM_CAM_ICPW_SLOT_BASE(s)      (QCOM_CAM_ICPW_IPE_SLOTS_BASE + (uint32_t)(s) * QCOM_CAM_ICPW_IPE_SLOT_STRIDE)
+#define QCOM_CAM_ICPW_OFF_IPE_FP        (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_FP)
+#define QCOM_CAM_ICPW_OFF_IPE_IQ        (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_IQ)
+#define QCOM_CAM_ICPW_OFF_IPE_STRIPE    (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_STRIPE)
+#define QCOM_CAM_ICPW_OFF_ICA_EVEN      (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_ICA_EVEN)
+#define QCOM_CAM_ICPW_OFF_ICA_ODD       (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_ICA_ODD)
+#define QCOM_CAM_ICPW_OFF_ICA_PERSP     (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_ICA_PERSP)
+#define QCOM_CAM_ICPW_OFF_CDM_ARR_IQ    (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_CDM_ARR_IQ)
+#define QCOM_CAM_ICPW_OFF_CDM_ARR_ICA   (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_CDM_ARR_ICA)
+#define QCOM_CAM_ICPW_OFF_IPE_CDM_IQ    (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_CDM_IQ)
+#define QCOM_CAM_ICPW_OFF_IPE_CDM_ICA   (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_CDM_ICA)
+
+#define QCOM_CAM_ICP_WORK_SLAB_BYTES    0x128000U /* 1,184 KiB (16 KiB aligned) */
 
 /* Hardware event bits posted by hard ISRs (lock-free atomic OR) for RT worker processing */
 #define QCOM_CAM_HWEVT_CSID_SOF       (1U << 0)
@@ -167,6 +186,12 @@ typedef struct QcomCamStreamHwBuffers {
     uint64_t  tp10_iova[QCOM_CAM_TP10_RING_SLOTS];
     uint32_t  tp10_slot_bytes;
     uint32_t  tp10_slots;
+    uint64_t  tnr_iova[QCOM_CAM_IPE_TNR_RING_SLOTS]; /* Dedicated TF22 TNR ring (never aliases tp10!) */
+    uint32_t  tnr_slots;
+    uint32_t  tnr_slot_bytes;
+    uint64_t  bps_tp10_iova;                         /* Dedicated Path C BPS -> IPE STILL_OUT TP10 buffer */
+    uint32_t  bps_tp10_bytes;
+    uint32_t  hw_buf_pad;
     uint32_t *cdm_va[QCOM_CAM_CDM_PING_PONG];
     uint32_t  cdm_iova[QCOM_CAM_CDM_PING_PONG];
     uint32_t  cdm_cap_words;
@@ -214,7 +239,26 @@ typedef struct QcomCamStreamHwState {
     uint8_t                  ipe_io_configured;
     uint8_t                  bps_io_configured;
     uint8_t                  pending_still_active;
-    uint8_t                  pad0;
+    uint8_t                  tnr_active;
+    uint32_t                 ipe_cfg_w;
+    uint32_t                 ipe_cfg_h;
+    uint32_t                 ipe_cfg_y_stride;
+    uint32_t                 ipe_cfg_uv_stride;
+    uint32_t                 ipe_cfg_full_range;
+    uint32_t                 ipe_cfg_eis_mx;
+    uint32_t                 ipe_cfg_eis_my;
+    uint8_t                  ipe_cfg_vid_en;
+    uint8_t                  ipe_cfg_vid_full_range;
+    uint8_t                  ipe_cfg_app_en;
+    uint8_t                  ipe_cfg_pad;
+    uint32_t                 ipe_cfg_vid_w;
+    uint32_t                 ipe_cfg_vid_h;
+    uint32_t                 ipe_cfg_vid_y_stride;
+    uint32_t                 ipe_cfg_vid_uv_stride;
+    uint32_t                 ipe_cfg_app_w;
+    uint32_t                 ipe_cfg_app_h;
+    uint32_t                 ipe_cfg_app_y_stride;
+    uint32_t                 ipe_cfg_app_uv_stride;
 
     uint32_t                 icp_ipe_sess;      /* 0xFFFFFFFF = none */
     uint32_t                 icp_bps_sess;      /* 0xFFFFFFFF = none */
@@ -249,6 +293,8 @@ typedef struct QcomCamStreamHwState {
     QcomCamZeroCopyTarget    inflight_ipe[4];
     uint8_t                  inflight_ipe_valid[4];
     uint8_t                  inflight_ipe_scratch[4];
+    uint8_t                  inflight_ipe_tp10_slot[4];
+    uint8_t                  inflight_ipe_is_bps_still[4];
     QcomCamZeroCopyTarget    pending_still_target;
 } QcomCamStreamHwState;
 
