@@ -246,6 +246,32 @@ typedef enum QcomCamSfeMode {
 #define QCOM_CAM_IPE680_MAX_STRIPES        64U
 #define QCOM_CAM_BPS680_MAX_STRIPES        48U
 
+/* Authentic IPE 680 Striping Coordinate Indices (CAMERA_ICP.elf DIE 0x0cb6be,
+ * enum _IpeStripingLibraryOutputStripeCoordinates, ipestripingmanagerwrapper.h:200). */
+#define QCOM_CAM_IPE_STRIPE_PORT_MAIN_FETCH  0U
+#define QCOM_CAM_IPE_STRIPE_PORT_REF_FETCH   1U
+#define QCOM_CAM_IPE_STRIPE_PORT_FIRST_WRITE 20U
+#define QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT    20U /* 0x14 = IPE_DISP_OUT */
+#define QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT   21U /* 0x15 = IPE_VIDEO_OUT */
+#define QCOM_CAM_IPE_STRIPE_PORT_TF_DS4_OUT  22U /* 0x16 = IPE_TF_DS_4_OUT */
+#define QCOM_CAM_IPE_STRIPE_PORT_TF_FULL_Y   23U /* 0x17 = IPE_TF_FULL_OUT_Y */
+#define QCOM_CAM_IPE_STRIPE_PORT_TF_FULL_C   24U /* 0x18 = IPE_TF_FULL_OUT_C */
+#define QCOM_CAM_IPE_STRIPE_PORT_APP_OUT     30U /* 0x1E = IPE_APP_OUT */
+#define QCOM_CAM_IPE_STRIPE_PORT_COUNT       42U
+
+/* Authentic IPE 680 MNDS Instance Indices (CAMERA_ICP.elf .data mndsInstMapping_52 @ 0x0ebb30 = {1..6},
+ * instBaseAddrs_Mnds_55 @ 0x0ea750 = {0x9060, 0x9260, 0x9860, 0x9a60, 0xa060, 0xa260}; [0] is unused!). */
+#define QCOM_CAM_IPE_MNDS_IDX_DISP_Y         1U  /* 0x9060 Display Luma */
+#define QCOM_CAM_IPE_MNDS_IDX_DISP_C         2U  /* 0x9260 Display Chroma */
+#define QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y        3U  /* 0x9860 Video Luma */
+#define QCOM_CAM_IPE_MNDS_IDX_VIDEO_C        4U  /* 0x9A60 Video Chroma */
+#define QCOM_CAM_IPE_MNDS_IDX_APP_Y          5U  /* 0xA060 App Luma */
+#define QCOM_CAM_IPE_MNDS_IDX_APP_C          6U  /* 0xA260 App Chroma */
+
+/* Authentic BPS 680 Striping Coordinate Indices (CAMERA_ICP.elf DIE 0x039955). */
+#define QCOM_CAM_BPS_STRIPE_PORT_MAIN_FETCH  0U
+#define QCOM_CAM_BPS_STRIPE_PORT_COUNT       7U
+
 /* DIE 0x27246 + _CRCv10SLibParams: 0x0C (12 bytes) */
 typedef struct QcomCamStripingCrc1d {
     int32_t enable;       /* +0x00 */
@@ -281,7 +307,7 @@ typedef struct QcomCamIpeStripingOutPass {
     uint8_t               zoomWindow[0x20];      /* +0x1DC (30B + 2B align) */
     uint8_t               anrPassParams[0x18];   /* +0x1FC */
     uint8_t               tfPassParams[0x18];    /* +0x214 */
-    uint16_t              lineRange[2][42];      /* +0x22C ([0]=firstLine, [1]=lastLine) */
+    uint16_t              lineRange[42][2];      /* +0x22C (DIE 0x29afe: [port][0]=firstLine, [port][1]=lastLine) */
     int16_t               LTMDCEnable;           /* +0x2D4 */
     int16_t               LTMIPEnable;           /* +0x2D6 */
     uint32_t              hdrMode;               /* +0x2D8 */
@@ -321,7 +347,7 @@ typedef struct QcomCamIpeStripingOutMultiFrame {
 
 /* DIE 0x8064e: 0x8F8 (2,296 bytes) */
 typedef struct QcomCamIpeStripingOutStripe {
-    uint16_t              pixelRange[2][42];   /* +0x000 ([0]=firstPixel, [1]=lastPixel) */
+    uint16_t              pixelRange[42][2];   /* +0x000 (DIE 0x801a8: [port][0]=firstPixel, [port][1]=lastPixel) */
     uint8_t               stripe[2][2];        /* +0x0A8 (left/right edge flags) */
     uint8_t               module1d[0x1DC];     /* +0x0AC */
     uint8_t               anrStripeParams[0x4C]; /* +0x288 */
@@ -345,7 +371,7 @@ typedef struct QcomCamIpeStripingOutStripe {
 
 /* DIE 0x26f68: 0x1BC (444 bytes) */
 typedef struct QcomCamBpsStripingOutPass {
-    uint16_t              lineRange[2][7];             /* +0x000 */
+    uint16_t              lineRange[7][2];             /* +0x000 (DIE 0x2707e: [port][0]=firstLine, [port][1]=lastLine) */
     uint8_t               module1d[0x10];              /* +0x01C (14B + 2B align) */
     QcomCamStripingCrc1d  cropPass[16];                /* +0x02C (0xC0 B) */
     QcomCamStripingMnds1d mndsPass[3];                 /* +0x0EC (0x90 B) */
@@ -375,7 +401,7 @@ typedef struct QcomCamBpsStripingOutMultiFrame {
 
 /* DIE 0x38290: 0x350 (848 bytes) */
 typedef struct QcomCamBpsStripingOutStripe {
-    uint16_t              pixelRange[2][7];    /* +0x000 */
+    uint16_t              pixelRange[7][2];    /* +0x000 (DIE 0x384d1: [port][0]=firstPixel, [port][1]=lastPixel) */
     uint8_t               stripe[2];           /* +0x01C */
     uint8_t               module1d[0x0E];      /* +0x01E */
     QcomCamStripingCrc1d  cropStripe[16];      /* +0x02C (0xC0 B) */
@@ -601,6 +627,8 @@ typedef struct QcomCamIpeMultiOutCfg {
     uint32_t             eis_margin_y;
     uint32_t             max_batch_size; /* 1 normal; 4..8 for 120/240fps HFR */
     QcomCamIpeTopologyType topology;
+    uint8_t              tnr_enable;     /* 1 = enable TF22 TNR slots 4 & 10 in IPE_CONFIG_IO; 0 = omit */
+    uint8_t              pad_mo[3];
 } QcomCamIpeMultiOutCfg;
 
 /* ============================================================================

@@ -76,6 +76,21 @@ static inline void icp_rmb(const QcomCamIcpCtx *ctx)
     }
 }
 
+static inline uint64_t icp_lock_irqsave(const QcomCamIcpCtx *ctx)
+{
+    if (ctx && ctx->pil && ctx->pil->lock_irqsave) {
+        return ctx->pil->lock_irqsave(ctx->pil->ctx);
+    }
+    return 0ULL;
+}
+
+static inline void icp_unlock_irqrestore(const QcomCamIcpCtx *ctx, uint64_t flags)
+{
+    if (ctx && ctx->pil && ctx->pil->unlock_irqrestore) {
+        ctx->pil->unlock_irqrestore(ctx->pil->ctx, flags);
+    }
+}
+
 static inline uint32_t icp_read_once_u32(const volatile uint32_t *p)
 {
     return *p;
@@ -276,10 +291,10 @@ int qcom_cam_icp_boot(QcomCamIcpCtx *ctx, QcomCamClkCorner corner)
 
     ctx->fw_version    = icp_rd32(ctx->ops, QCOM_CAM_REG_ICP_CSR, QCOM_CAM_ICP_CSR_GP1_FW_VERSION);
     ctx->api_version   = icp_rd32(ctx->ops, QCOM_CAM_REG_ICP_CSR, QCOM_CAM_ICP_CSR_GP9_API_VERSION);
-    ctx->booted        = 1U;
-    ctx->sys_init_done = 0U;
-    ctx->pc_prep_done  = 0U;
-    ctx->wdog_tripped  = 0U;
+    __atomic_store_n(&ctx->booted, 1U, __ATOMIC_RELEASE);
+    __atomic_store_n(&ctx->sys_init_done, 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&ctx->pc_prep_done, 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&ctx->wdog_tripped, 0U, __ATOMIC_RELEASE);
     return QCOM_CAM_ICP_OK;
 }
 
@@ -405,16 +420,16 @@ int qcom_cam_icp_shutdown(QcomCamIcpCtx *ctx, int send_pc_prep)
     }
 
     qcom_cam_hw_disable_icp(ctx->ops);
-    ctx->booted        = 0U;
-    ctx->sys_init_done = 0U;
+    __atomic_store_n(&ctx->booted, 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&ctx->sys_init_done, 0U, __ATOMIC_RELEASE);
     return (pil_rc == 0) ? QCOM_CAM_ICP_OK : QCOM_CAM_ICP_ERR_PIL;
 }
 
 /* ============================================================================
- * Lock-Free HFI v2 Circular Ring Transport (camera.ko 0x124140 / 0x1243d0)
+ * Serialized HFI v2 Circular Ring Transport (camera.ko 0x124140 / 0x1243d0)
  * ============================================================================ */
 
-int qcom_cam_icp_hfi_write_cmd(QcomCamIcpCtx *ctx, const void *pkt, uint32_t pkt_bytes)
+static int icp_hfi_write_cmd_locked(QcomCamIcpCtx *ctx, const void *pkt, uint32_t pkt_bytes)
 {
     if (!ctx || !ctx->ops || !ctx->mem.qtbl_va || !ctx->mem.q0_cmd_va || !pkt) {
         return QCOM_CAM_ICP_ERR_ARG;
@@ -463,9 +478,18 @@ int qcom_cam_icp_hfi_write_cmd(QcomCamIcpCtx *ctx, const void *pkt, uint32_t pkt
     return QCOM_CAM_ICP_OK;
 }
 
-int qcom_cam_icp_hfi_read_queue(QcomCamIcpCtx *ctx, uint32_t q_idx,
-                                uint32_t *out_words, uint32_t max_words,
-                                uint32_t *out_read_words)
+int qcom_cam_icp_hfi_write_cmd(QcomCamIcpCtx *ctx, const void *pkt, uint32_t pkt_bytes)
+{
+    if (!ctx) return QCOM_CAM_ICP_ERR_ARG;
+    const uint64_t flags = icp_lock_irqsave(ctx);
+    const int rc = icp_hfi_write_cmd_locked(ctx, pkt, pkt_bytes);
+    icp_unlock_irqrestore(ctx, flags);
+    return rc;
+}
+
+static int icp_hfi_read_queue_locked(QcomCamIcpCtx *ctx, uint32_t q_idx,
+                                     uint32_t *out_words, uint32_t max_words,
+                                     uint32_t *out_read_words)
 {
     if (!ctx || !ctx->mem.qtbl_va || !out_words || max_words == 0U || !out_read_words) {
         return QCOM_CAM_ICP_ERR_ARG;
@@ -533,6 +557,17 @@ int qcom_cam_icp_hfi_read_queue(QcomCamIcpCtx *ctx, uint32_t q_idx,
     icp_wmb(ctx);
     *out_read_words = copied;
     return QCOM_CAM_ICP_OK;
+}
+
+int qcom_cam_icp_hfi_read_queue(QcomCamIcpCtx *ctx, uint32_t q_idx,
+                                uint32_t *out_words, uint32_t max_words,
+                                uint32_t *out_read_words)
+{
+    if (!ctx) return QCOM_CAM_ICP_ERR_ARG;
+    const uint64_t flags = icp_lock_irqsave(ctx);
+    const int rc = icp_hfi_read_queue_locked(ctx, q_idx, out_words, max_words, out_read_words);
+    icp_unlock_irqrestore(ctx, flags);
+    return rc;
 }
 
 int qcom_cam_icp_drain_debug_queue(QcomCamIcpCtx *ctx, QcomCamIcpDbgRecord *out_recs,
@@ -691,107 +726,10 @@ int qcom_cam_icp_set_fw_dump_level(QcomCamIcpCtx *ctx, uint32_t dump_mode)
  * Multi-Session Handle Lifecycle & Frame Processing
  * ============================================================================ */
 
-int qcom_cam_icp_create_handle(QcomCamIcpCtx *ctx, QcomCamHfiHandleType handle_type,
-                               uint64_t user_cookie, uint32_t *out_session_idx)
-{
-    if (!ctx || !out_session_idx || !icp_handle_type_valid(handle_type)) {
-        return QCOM_CAM_ICP_ERR_ARG;
-    }
-
-    uint32_t slot = QCOM_CAM_ICP_MAX_SESSIONS;
-    for (uint32_t i = 0U; i < QCOM_CAM_ICP_MAX_SESSIONS; i++) {
-        if (ctx->sessions[i].state == QCOM_CAM_ICP_SESS_FREE) {
-            slot = i;
-            break;
-        }
-    }
-    if (slot == QCOM_CAM_ICP_MAX_SESSIONS) return QCOM_CAM_ICP_ERR_NOSLOT;
-
-    QcomCamIcpSession *s = &ctx->sessions[slot];
-    icp_memzero(s, sizeof(*s));
-    s->state       = QCOM_CAM_ICP_SESS_CREATING;
-    s->handle_type = handle_type;
-    s->user_cookie = user_cookie;
-
-    QcomCamHfiCmdCreateHandle pkt;
-    pkt.nSize       = (uint32_t)sizeof(pkt);
-    pkt.ePacketType = QCOM_CAM_HFI_CMD_IPEBPS_CREATE_HANDLE;
-    pkt.eHandleType = (uint32_t)handle_type;
-    qcom_cam_icp_u64_split((uint64_t)slot, &pkt.userArg1Lo, &pkt.userArg1Hi);
-    qcom_cam_icp_u64_split(user_cookie,    &pkt.userArg2Lo, &pkt.userArg2Hi);
-
-    const int rc = qcom_cam_icp_hfi_write_cmd(ctx, &pkt, (uint32_t)sizeof(pkt));
-    if (rc != QCOM_CAM_ICP_OK) {
-        s->state = QCOM_CAM_ICP_SESS_FREE;
-        return rc;
-    }
-
-    *out_session_idx = slot;
-    return QCOM_CAM_ICP_OK;
-}
-
-int qcom_cam_icp_config_io(QcomCamIcpCtx *ctx, uint32_t session_idx,
-                           uint32_t config_io_iova, uint64_t user_cookie)
-{
-    if (!ctx || session_idx >= QCOM_CAM_ICP_MAX_SESSIONS || config_io_iova == 0U) {
-        return QCOM_CAM_ICP_ERR_ARG;
-    }
-    QcomCamIcpSession *s = &ctx->sessions[session_idx];
-    if (s->state != QCOM_CAM_ICP_SESS_READY && s->state != QCOM_CAM_ICP_SESS_CONFIGURED) {
-        return QCOM_CAM_ICP_ERR_STATE;
-    }
-
-    QcomCamHfiCmdAsync pkt;
-    icp_memzero(&pkt, sizeof(pkt));
-    pkt.nSize       = (uint32_t)sizeof(pkt); /* 40 B */
-    pkt.ePacketType = QCOM_CAM_HFI_CMD_IPEBPS_ASYNC_INDIRECT;
-    pkt.eCmdOpcode  = icp_is_bps_handle(s->handle_type)
-                          ? (uint32_t)QCOM_CAM_HFI_OP_BPS_CONFIG_IO
-                          : (uint32_t)QCOM_CAM_HFI_OP_IPE_CONFIG_IO;
-    qcom_cam_icp_u64_split((uint64_t)session_idx, &pkt.userArg1Lo, &pkt.userArg1Hi);
-    qcom_cam_icp_u64_split(user_cookie,           &pkt.userArg2Lo, &pkt.userArg2Hi);
-    pkt.nNumHandles          = 1U;
-    pkt.hHandles[0]          = s->fw_handle;
-    pkt.payload.indirectAddr = config_io_iova;
-
-    return qcom_cam_icp_hfi_write_cmd(ctx, &pkt, (uint32_t)sizeof(pkt));
-}
-
-int qcom_cam_icp_submit_frame_indirect(QcomCamIcpCtx *ctx, uint32_t session_idx,
-                                       uint32_t frame_proc_iova, uint32_t req_id,
-                                       uint64_t frame_cookie)
-{
-    if (!ctx || session_idx >= QCOM_CAM_ICP_MAX_SESSIONS || frame_proc_iova == 0U) {
-        return QCOM_CAM_ICP_ERR_ARG;
-    }
-    QcomCamIcpSession *s = &ctx->sessions[session_idx];
-    if (s->state != QCOM_CAM_ICP_SESS_CONFIGURED) return QCOM_CAM_ICP_ERR_STATE;
-
-    QcomCamHfiCmdAsync pkt;
-    icp_memzero(&pkt, sizeof(pkt));
-    pkt.nSize       = (uint32_t)sizeof(pkt); /* 40 B */
-    pkt.ePacketType = QCOM_CAM_HFI_CMD_IPEBPS_ASYNC_INDIRECT;
-    pkt.eCmdOpcode  = icp_is_bps_handle(s->handle_type)
-                          ? (uint32_t)QCOM_CAM_HFI_OP_BPS_FRAME_PROCESS
-                          : (uint32_t)QCOM_CAM_HFI_OP_IPE_FRAME_PROCESS;
-    qcom_cam_icp_u64_split((uint64_t)session_idx, &pkt.userArg1Lo, &pkt.userArg1Hi);
-    qcom_cam_icp_u64_split(frame_cookie,          &pkt.userArg2Lo, &pkt.userArg2Hi);
-    pkt.nNumHandles          = 1U;
-    pkt.hHandles[0]          = s->fw_handle;
-    pkt.payload.indirectAddr = frame_proc_iova;
-
-    const int rc = qcom_cam_icp_hfi_write_cmd(ctx, &pkt, (uint32_t)sizeof(pkt));
-    if (rc == QCOM_CAM_ICP_OK) {
-        s->in_flight_frames++;
-        s->last_req_id = req_id;
-    }
-    return rc;
-}
-
-int qcom_cam_icp_send_async_direct(QcomCamIcpCtx *ctx, uint32_t session_idx,
-                                   QcomCamHfiIpeBpsOpcode opcode,
-                                   uint64_t user_arg1, uint64_t user_arg2,
-                                   const uint32_t *direct_words, uint32_t word_cnt)
+static int icp_send_async_direct_locked(QcomCamIcpCtx *ctx, uint32_t session_idx,
+                                        QcomCamHfiIpeBpsOpcode opcode,
+                                        uint64_t user_arg1, uint64_t user_arg2,
+                                        const uint32_t *direct_words, uint32_t word_cnt)
 {
     if (!ctx) return QCOM_CAM_ICP_ERR_ARG;
     if (word_cnt > 0U && !direct_words) return QCOM_CAM_ICP_ERR_ARG;
@@ -820,7 +758,135 @@ int qcom_cam_icp_send_async_direct(QcomCamIcpCtx *ctx, uint32_t session_idx,
         buf[9U + i] = direct_words[i];
     }
 
-    return qcom_cam_icp_hfi_write_cmd(ctx, buf, pkt_bytes);
+    return icp_hfi_write_cmd_locked(ctx, buf, pkt_bytes);
+}
+
+int qcom_cam_icp_create_handle(QcomCamIcpCtx *ctx, QcomCamHfiHandleType handle_type,
+                               uint64_t user_cookie, uint32_t *out_session_idx)
+{
+    if (!ctx || !out_session_idx || !icp_handle_type_valid(handle_type)) {
+        return QCOM_CAM_ICP_ERR_ARG;
+    }
+
+    const uint64_t flags = icp_lock_irqsave(ctx);
+    uint32_t slot = QCOM_CAM_ICP_MAX_SESSIONS;
+    for (uint32_t i = 0U; i < QCOM_CAM_ICP_MAX_SESSIONS; i++) {
+        if (ctx->sessions[i].state == QCOM_CAM_ICP_SESS_FREE) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == QCOM_CAM_ICP_MAX_SESSIONS) {
+        icp_unlock_irqrestore(ctx, flags);
+        return QCOM_CAM_ICP_ERR_NOSLOT;
+    }
+
+    QcomCamIcpSession *s = &ctx->sessions[slot];
+    icp_memzero(s, sizeof(*s));
+    s->handle_type = handle_type;
+    s->user_cookie = user_cookie;
+    __atomic_store_n(&s->state, QCOM_CAM_ICP_SESS_CREATING, __ATOMIC_RELEASE);
+
+    QcomCamHfiCmdCreateHandle pkt;
+    pkt.nSize       = (uint32_t)sizeof(pkt);
+    pkt.ePacketType = QCOM_CAM_HFI_CMD_IPEBPS_CREATE_HANDLE;
+    pkt.eHandleType = (uint32_t)handle_type;
+    qcom_cam_icp_u64_split((uint64_t)slot, &pkt.userArg1Lo, &pkt.userArg1Hi);
+    qcom_cam_icp_u64_split(user_cookie,    &pkt.userArg2Lo, &pkt.userArg2Hi);
+
+    const int rc = icp_hfi_write_cmd_locked(ctx, &pkt, (uint32_t)sizeof(pkt));
+    if (rc != QCOM_CAM_ICP_OK) {
+        __atomic_store_n(&s->state, QCOM_CAM_ICP_SESS_FREE, __ATOMIC_RELEASE);
+        icp_unlock_irqrestore(ctx, flags);
+        return rc;
+    }
+
+    *out_session_idx = slot;
+    icp_unlock_irqrestore(ctx, flags);
+    return QCOM_CAM_ICP_OK;
+}
+
+int qcom_cam_icp_config_io(QcomCamIcpCtx *ctx, uint32_t session_idx,
+                           uint32_t config_io_iova, uint64_t user_cookie)
+{
+    if (!ctx || session_idx >= QCOM_CAM_ICP_MAX_SESSIONS || config_io_iova == 0U) {
+        return QCOM_CAM_ICP_ERR_ARG;
+    }
+
+    const uint64_t flags = icp_lock_irqsave(ctx);
+    QcomCamIcpSession *s = &ctx->sessions[session_idx];
+    if (s->state != QCOM_CAM_ICP_SESS_READY && s->state != QCOM_CAM_ICP_SESS_CONFIGURED) {
+        icp_unlock_irqrestore(ctx, flags);
+        return QCOM_CAM_ICP_ERR_STATE;
+    }
+
+    QcomCamHfiCmdAsync pkt;
+    icp_memzero(&pkt, sizeof(pkt));
+    pkt.nSize       = (uint32_t)sizeof(pkt); /* 40 B */
+    pkt.ePacketType = QCOM_CAM_HFI_CMD_IPEBPS_ASYNC_INDIRECT;
+    pkt.eCmdOpcode  = icp_is_bps_handle(s->handle_type)
+                          ? (uint32_t)QCOM_CAM_HFI_OP_BPS_CONFIG_IO
+                          : (uint32_t)QCOM_CAM_HFI_OP_IPE_CONFIG_IO;
+    qcom_cam_icp_u64_split((uint64_t)session_idx, &pkt.userArg1Lo, &pkt.userArg1Hi);
+    qcom_cam_icp_u64_split(user_cookie,           &pkt.userArg2Lo, &pkt.userArg2Hi);
+    pkt.nNumHandles          = 1U;
+    pkt.hHandles[0]          = s->fw_handle;
+    pkt.payload.indirectAddr = config_io_iova;
+
+    const int rc = icp_hfi_write_cmd_locked(ctx, &pkt, (uint32_t)sizeof(pkt));
+    icp_unlock_irqrestore(ctx, flags);
+    return rc;
+}
+
+int qcom_cam_icp_submit_frame_indirect(QcomCamIcpCtx *ctx, uint32_t session_idx,
+                                       uint32_t frame_proc_iova, uint32_t req_id,
+                                       uint64_t frame_cookie)
+{
+    if (!ctx || session_idx >= QCOM_CAM_ICP_MAX_SESSIONS || frame_proc_iova == 0U) {
+        return QCOM_CAM_ICP_ERR_ARG;
+    }
+
+    const uint64_t flags = icp_lock_irqsave(ctx);
+    QcomCamIcpSession *s = &ctx->sessions[session_idx];
+    if (s->state != QCOM_CAM_ICP_SESS_CONFIGURED) {
+        icp_unlock_irqrestore(ctx, flags);
+        return QCOM_CAM_ICP_ERR_STATE;
+    }
+
+    QcomCamHfiCmdAsync pkt;
+    icp_memzero(&pkt, sizeof(pkt));
+    pkt.nSize       = (uint32_t)sizeof(pkt); /* 40 B */
+    pkt.ePacketType = QCOM_CAM_HFI_CMD_IPEBPS_ASYNC_INDIRECT;
+    pkt.eCmdOpcode  = icp_is_bps_handle(s->handle_type)
+                          ? (uint32_t)QCOM_CAM_HFI_OP_BPS_FRAME_PROCESS
+                          : (uint32_t)QCOM_CAM_HFI_OP_IPE_FRAME_PROCESS;
+    qcom_cam_icp_u64_split((uint64_t)session_idx, &pkt.userArg1Lo, &pkt.userArg1Hi);
+    qcom_cam_icp_u64_split(frame_cookie,          &pkt.userArg2Lo, &pkt.userArg2Hi);
+    pkt.nNumHandles          = 1U;
+    pkt.hHandles[0]          = s->fw_handle;
+    pkt.payload.indirectAddr = frame_proc_iova;
+
+    const int rc = icp_hfi_write_cmd_locked(ctx, &pkt, (uint32_t)sizeof(pkt));
+    if (rc == QCOM_CAM_ICP_OK) {
+        s->in_flight_frames++;
+        s->last_req_id = req_id;
+    }
+    icp_unlock_irqrestore(ctx, flags);
+    return rc;
+}
+
+int qcom_cam_icp_send_async_direct(QcomCamIcpCtx *ctx, uint32_t session_idx,
+                                   QcomCamHfiIpeBpsOpcode opcode,
+                                   uint64_t user_arg1, uint64_t user_arg2,
+                                   const uint32_t *direct_words, uint32_t word_cnt)
+{
+    if (!ctx) return QCOM_CAM_ICP_ERR_ARG;
+    const uint64_t flags = icp_lock_irqsave(ctx);
+    const int rc = icp_send_async_direct_locked(ctx, session_idx, opcode,
+                                                user_arg1, user_arg2,
+                                                direct_words, word_cnt);
+    icp_unlock_irqrestore(ctx, flags);
+    return rc;
 }
 
 int qcom_cam_icp_abort_requests(QcomCamIcpCtx *ctx, uint32_t session_idx,
@@ -830,24 +896,30 @@ int qcom_cam_icp_abort_requests(QcomCamIcpCtx *ctx, uint32_t session_idx,
     if (!ctx || session_idx >= QCOM_CAM_ICP_MAX_SESSIONS || !req_ids || req_cnt == 0U || req_cnt > 32U) {
         return QCOM_CAM_ICP_ERR_ARG;
     }
-    const QcomCamIcpSession *s = &ctx->sessions[session_idx];
-    const QcomCamHfiIpeBpsOpcode op = icp_is_bps_handle(s->handle_type)
-                                          ? QCOM_CAM_HFI_OP_BPS_ABORT
-                                          : QCOM_CAM_HFI_OP_IPE_ABORT;
     uint32_t payload[1U + 32U];
     payload[0] = req_cnt;
     for (uint32_t i = 0U; i < req_cnt; i++) payload[1U + i] = req_ids[i];
 
-    return qcom_cam_icp_send_async_direct(ctx, session_idx, op,
-                                          (uint64_t)session_idx, user_cookie,
-                                          payload, 1U + req_cnt);
+    const uint64_t flags = icp_lock_irqsave(ctx);
+    const QcomCamIcpSession *s = &ctx->sessions[session_idx];
+    const QcomCamHfiIpeBpsOpcode op = icp_is_bps_handle(s->handle_type)
+                                          ? QCOM_CAM_HFI_OP_BPS_ABORT
+                                          : QCOM_CAM_HFI_OP_IPE_ABORT;
+    const int rc = icp_send_async_direct_locked(ctx, session_idx, op,
+                                                (uint64_t)session_idx, user_cookie,
+                                                payload, 1U + req_cnt);
+    icp_unlock_irqrestore(ctx, flags);
+    return rc;
 }
 
 int qcom_cam_icp_destroy_handle(QcomCamIcpCtx *ctx, uint32_t session_idx, uint64_t user_cookie)
 {
     if (!ctx || session_idx >= QCOM_CAM_ICP_MAX_SESSIONS) return QCOM_CAM_ICP_ERR_ARG;
+
+    const uint64_t flags = icp_lock_irqsave(ctx);
     QcomCamIcpSession *s = &ctx->sessions[session_idx];
     if (s->state == QCOM_CAM_ICP_SESS_FREE || s->state == QCOM_CAM_ICP_SESS_CREATING) {
+        icp_unlock_irqrestore(ctx, flags);
         return QCOM_CAM_ICP_ERR_STATE;
     }
 
@@ -855,13 +927,16 @@ int qcom_cam_icp_destroy_handle(QcomCamIcpCtx *ctx, uint32_t session_idx, uint64
                                           ? QCOM_CAM_HFI_OP_BPS_DESTROY
                                           : QCOM_CAM_HFI_OP_IPE_DESTROY;
     const QcomCamIcpSessionState prev_state = s->state;
-    s->state = QCOM_CAM_ICP_SESS_DESTROYING;
+    __atomic_store_n(&s->state, QCOM_CAM_ICP_SESS_DESTROYING, __ATOMIC_RELEASE);
 
     /* DESTROY is a 36-byte DIRECT async packet with zero trailing payload words. */
-    const int rc = qcom_cam_icp_send_async_direct(ctx, session_idx, op,
-                                                  (uint64_t)session_idx, user_cookie,
-                                                  NULL, 0U);
-    if (rc != QCOM_CAM_ICP_OK) s->state = prev_state;
+    const int rc = icp_send_async_direct_locked(ctx, session_idx, op,
+                                                (uint64_t)session_idx, user_cookie,
+                                                NULL, 0U);
+    if (rc != QCOM_CAM_ICP_OK) {
+        __atomic_store_n(&s->state, prev_state, __ATOMIC_RELEASE);
+    }
+    icp_unlock_irqrestore(ctx, flags);
     return rc;
 }
 
@@ -884,11 +959,65 @@ int qcom_cam_icp_mem_map(QcomCamIcpCtx *ctx, int is_unmap, uint64_t user_arg,
 }
 
 /* ============================================================================
- * GIC_SPI 463 ISR & Q1 Message Demultiplexer
+ * GIC_SPI 463 Interrupt Handler & Message Demultiplexer (Callbacks Run Unlocked!)
  * ============================================================================ */
 
-static void icp_dispatch_packet(QcomCamIcpCtx *ctx, const uint32_t *words,
-                                uint32_t pkt_dw, QcomCamIcpIrqEvent *ev)
+#define ICP_IRQ_CB_BATCH_CAP 16U
+
+typedef enum IcpPendingCbKind {
+    ICP_CB_NONE          = 0U,
+    ICP_CB_SYS_INIT      = 1U,
+    ICP_CB_CREATE_HANDLE = 2U,
+    ICP_CB_CONFIG_IO     = 3U,
+    ICP_CB_FRAME_DONE    = 4U,
+    ICP_CB_DESTROY       = 5U,
+    ICP_CB_ERROR         = 6U,
+} IcpPendingCbKind;
+
+typedef struct IcpPendingCb {
+    IcpPendingCbKind          kind;
+    uint32_t                  a;
+    uint32_t                  b;
+    uint32_t                  c;
+    uint32_t                  d;
+    uint64_t                  cookie;
+    QcomCamHfiSystemSupported caps;
+} IcpPendingCb;
+
+static void icp_flush_callbacks(const QcomCamIcpEventCallbacks *cb,
+                                const IcpPendingCb *cbs, uint32_t cnt)
+{
+    if (!cb || !cbs) return;
+    for (uint32_t i = 0U; i < cnt; i++) {
+        const IcpPendingCb *it = &cbs[i];
+        switch (it->kind) {
+        case ICP_CB_SYS_INIT:
+            if (cb->on_sys_init_done) cb->on_sys_init_done(cb->ctx, it->a, &it->caps);
+            break;
+        case ICP_CB_CREATE_HANDLE:
+            if (cb->on_create_handle_done) cb->on_create_handle_done(cb->ctx, it->a, it->b, it->c);
+            break;
+        case ICP_CB_CONFIG_IO:
+            if (cb->on_config_io_done) cb->on_config_io_done(cb->ctx, it->a, it->b, it->c, it->d);
+            break;
+        case ICP_CB_FRAME_DONE:
+            if (cb->on_frame_done) cb->on_frame_done(cb->ctx, it->a, it->cookie, it->b, it->c, it->d);
+            break;
+        case ICP_CB_DESTROY:
+            if (cb->on_destroy_done) cb->on_destroy_done(cb->ctx, it->a, it->b);
+            break;
+        case ICP_CB_ERROR:
+            if (cb->on_error) cb->on_error(cb->ctx, it->a, it->b, it->c, it->d);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+static void icp_process_packet_locked(QcomCamIcpCtx *ctx, const uint32_t *words,
+                                      uint32_t pkt_dw, QcomCamIcpIrqEvent *ev,
+                                      IcpPendingCb *cbs, uint32_t *cb_cnt)
 {
     const uint32_t pkt_bytes = pkt_dw * 4U;
     const uint32_t pkt_type  = words[1];
@@ -902,20 +1031,24 @@ static void icp_dispatch_packet(QcomCamIcpCtx *ctx, const uint32_t *words,
         const uint32_t err = words[2];
         const uint32_t num_props = words[3];
         if (err == QCOM_CAM_HFI_ERR_NONE) {
-            ctx->sys_init_done = 1U;
             if (num_props >= 1U && pkt_bytes >= 20U + sizeof(QcomCamHfiSystemSupported)) {
                 icp_memcpy(&ctx->caps, &words[5], sizeof(ctx->caps));
             }
+            __atomic_store_n(&ctx->sys_init_done, 1U, __ATOMIC_RELEASE);
         }
         ev->sys_init_done = 1U;
-        if (ctx->cb.on_sys_init_done) {
-            ctx->cb.on_sys_init_done(ctx->cb.ctx, err, &ctx->caps);
+        if (ctx->cb.on_sys_init_done && *cb_cnt < ICP_IRQ_CB_BATCH_CAP) {
+            IcpPendingCb *dst = &cbs[(*cb_cnt)++];
+            icp_memzero(dst, sizeof(*dst));
+            dst->kind = ICP_CB_SYS_INIT;
+            dst->a    = err;
+            dst->caps = ctx->caps;
         }
         break;
     }
     case QCOM_CAM_HFI_MSG_SYS_PC_PREP_DONE: {
         if (pkt_bytes >= 12U && words[2] == QCOM_CAM_HFI_ERR_NONE) {
-            ctx->pc_prep_done = 1U;
+            __atomic_store_n(&ctx->pc_prep_done, 1U, __ATOMIC_RELEASE);
         }
         ev->pc_prep_done = 1U;
         break;
@@ -945,8 +1078,14 @@ static void icp_dispatch_packet(QcomCamIcpCtx *ctx, const uint32_t *words,
             ctx->last_sys_error = data1 ? data1 : 1U;
             icp_snapshot_sfr(ctx);
         }
-        if (ctx->cb.on_error) {
-            ctx->cb.on_error(ctx->cb.ctx, sess_id, event_id, data1, data2);
+        if (ctx->cb.on_error && *cb_cnt < ICP_IRQ_CB_BATCH_CAP) {
+            IcpPendingCb *dst = &cbs[(*cb_cnt)++];
+            icp_memzero(dst, sizeof(*dst));
+            dst->kind = ICP_CB_ERROR;
+            dst->a    = sess_id;
+            dst->b    = event_id;
+            dst->c    = data1;
+            dst->d    = data2;
         }
         break;
     }
@@ -960,14 +1099,19 @@ static void icp_dispatch_packet(QcomCamIcpCtx *ctx, const uint32_t *words,
             s->last_error = ack.eErrorType;
             if (ack.eErrorType == QCOM_CAM_HFI_ERR_NONE) {
                 s->fw_handle = ack.hHandle;
-                s->state     = QCOM_CAM_ICP_SESS_READY;
+                __atomic_store_n(&s->state, QCOM_CAM_ICP_SESS_READY, __ATOMIC_RELEASE);
             } else {
-                s->state = QCOM_CAM_ICP_SESS_FREE;
+                __atomic_store_n(&s->state, QCOM_CAM_ICP_SESS_FREE, __ATOMIC_RELEASE);
             }
         }
         ev->create_done_count++;
-        if (ctx->cb.on_create_handle_done) {
-            ctx->cb.on_create_handle_done(ctx->cb.ctx, slot, ack.hHandle, ack.eErrorType);
+        if (ctx->cb.on_create_handle_done && *cb_cnt < ICP_IRQ_CB_BATCH_CAP) {
+            IcpPendingCb *dst = &cbs[(*cb_cnt)++];
+            icp_memzero(dst, sizeof(*dst));
+            dst->kind = ICP_CB_CREATE_HANDLE;
+            dst->a    = slot;
+            dst->b    = ack.hHandle;
+            dst->c    = ack.eErrorType;
         }
         break;
     }
@@ -999,12 +1143,18 @@ static void icp_dispatch_packet(QcomCamIcpCtx *ctx, const uint32_t *words,
                 if (err == QCOM_CAM_HFI_ERR_NONE) {
                     s->scratch_mem_size = scratch_sz;
                     s->cdm_buf_size     = cdm_sz;
-                    s->state            = QCOM_CAM_ICP_SESS_CONFIGURED;
+                    __atomic_store_n(&s->state, QCOM_CAM_ICP_SESS_CONFIGURED, __ATOMIC_RELEASE);
                 }
             }
             ev->config_done_count++;
-            if (ctx->cb.on_config_io_done) {
-                ctx->cb.on_config_io_done(ctx->cb.ctx, slot, scratch_sz, cdm_sz, err);
+            if (ctx->cb.on_config_io_done && *cb_cnt < ICP_IRQ_CB_BATCH_CAP) {
+                IcpPendingCb *dst = &cbs[(*cb_cnt)++];
+                icp_memzero(dst, sizeof(*dst));
+                dst->kind = ICP_CB_CONFIG_IO;
+                dst->a    = slot;
+                dst->b    = scratch_sz;
+                dst->c    = cdm_sz;
+                dst->d    = err;
             }
         } else if (op == QCOM_CAM_HFI_OP_IPE_FRAME_PROCESS || op == QCOM_CAM_HFI_OP_BPS_FRAME_PROCESS) {
             uint32_t hang_sz   = 0U;
@@ -1023,21 +1173,38 @@ static void icp_dispatch_packet(QcomCamIcpCtx *ctx, const uint32_t *words,
             }
             if (err != QCOM_CAM_HFI_ERR_NONE) ev->error_count++;
             ev->frame_done_count++;
-            if (ctx->cb.on_frame_done) {
-                ctx->cb.on_frame_done(ctx->cb.ctx, slot, arg2, err, hang_addr, hang_sz);
+            if (ctx->cb.on_frame_done && *cb_cnt < ICP_IRQ_CB_BATCH_CAP) {
+                IcpPendingCb *dst = &cbs[(*cb_cnt)++];
+                icp_memzero(dst, sizeof(*dst));
+                dst->kind   = ICP_CB_FRAME_DONE;
+                dst->a      = slot;
+                dst->b      = err;
+                dst->c      = hang_addr;
+                dst->d      = hang_sz;
+                dst->cookie = arg2;
             }
         } else if (op == QCOM_CAM_HFI_OP_IPE_DESTROY || op == QCOM_CAM_HFI_OP_BPS_DESTROY) {
             if (slot < QCOM_CAM_ICP_MAX_SESSIONS) {
                 icp_memzero(&ctx->sessions[slot], sizeof(ctx->sessions[slot]));
             }
             ev->destroy_done_count++;
-            if (ctx->cb.on_destroy_done) {
-                ctx->cb.on_destroy_done(ctx->cb.ctx, slot, err);
+            if (ctx->cb.on_destroy_done && *cb_cnt < ICP_IRQ_CB_BATCH_CAP) {
+                IcpPendingCb *dst = &cbs[(*cb_cnt)++];
+                icp_memzero(dst, sizeof(*dst));
+                dst->kind = ICP_CB_DESTROY;
+                dst->a    = slot;
+                dst->b    = err;
             }
         } else if (err != QCOM_CAM_HFI_ERR_NONE) {
             ev->error_count++;
-            if (ctx->cb.on_error) {
-                ctx->cb.on_error(ctx->cb.ctx, slot, op, err, 0U);
+            if (ctx->cb.on_error && *cb_cnt < ICP_IRQ_CB_BATCH_CAP) {
+                IcpPendingCb *dst = &cbs[(*cb_cnt)++];
+                icp_memzero(dst, sizeof(*dst));
+                dst->kind = ICP_CB_ERROR;
+                dst->a    = slot;
+                dst->b    = op;
+                dst->c    = err;
+                dst->d    = 0U;
             }
         }
         break;
@@ -1052,9 +1219,19 @@ int qcom_cam_icp_handle_irq(QcomCamIcpCtx *ctx, QcomCamIcpIrqEvent *ev)
     if (!ctx || !ctx->ops || !ev) return 0;
     icp_memzero(ev, sizeof(*ev));
 
+    IcpPendingCb cbs[ICP_IRQ_CB_BATCH_CAP];
+    uint32_t cb_cnt = 0U;
+    QcomCamIcpEventCallbacks cb_copy;
+
+    uint64_t flags = icp_lock_irqsave(ctx);
+    cb_copy = ctx->cb;
+
     const uint32_t st = icp_rd32(ctx->ops, QCOM_CAM_REG_ICP_CIRQ, QCOM_CAM_ICP_CIRQ_OB_IRQ_STATUS);
     ev->ob_irq_status = st;
-    if (st == 0U) return 0;
+    if (st == 0U) {
+        icp_unlock_irqrestore(ctx, flags);
+        return 0;
+    }
 
     /* Exact camera.ko cam_icp_v2_handle_irq (0x11e44c): write CLEAR then immediately write CMD=0x2! */
     icp_wr32(ctx->ops, QCOM_CAM_REG_ICP_CIRQ, QCOM_CAM_ICP_CIRQ_OB_IRQ_CLEAR, st);
@@ -1065,22 +1242,29 @@ int qcom_cam_icp_handle_irq(QcomCamIcpCtx *ctx, QcomCamIcpIrqEvent *ev)
     if ((st & QCOM_CAM_ICP_OB_IRQ_WDOG0) != 0U) {
         icp_wr32(ctx->ops, QCOM_CAM_REG_ICP_WD0, QCOM_CAM_ICP_WD0_CTL, 0U);
         icp_wr32(ctx->ops, QCOM_CAM_REG_ICP_WD0, QCOM_CAM_ICP_WD0_CLR, 1U);
-        ctx->wdog_tripped = 1U;
+        __atomic_store_n(&ctx->wdog_tripped, 1U, __ATOMIC_RELEASE);
         ev->wdog_bark     = 1U;
         ev->error_count++;
         icp_snapshot_sfr(ctx);
-        if (ctx->cb.on_error) {
-            ctx->cb.on_error(ctx->cb.ctx, 0U, QCOM_CAM_HFI_EVENT_SYS_ERROR, st, 0xBAD0U);
+        if (cb_copy.on_error && cb_cnt < ICP_IRQ_CB_BATCH_CAP) {
+            IcpPendingCb *dst = &cbs[cb_cnt++];
+            icp_memzero(dst, sizeof(*dst));
+            dst->kind = ICP_CB_ERROR;
+            dst->a    = 0U;
+            dst->b    = QCOM_CAM_HFI_EVENT_SYS_ERROR;
+            dst->c    = st;
+            dst->d    = 0xBAD0U;
         }
     }
 
-    /* Drain Q1 message ring on HFI MSG IRQ (bit 2 = 0x04). */
+    /* Drain Q1 message ring on HFI MSG IRQ (bit 2 = 0x04) under icp_lock,
+     * dispatching callbacks strictly OUTSIDE the spinlock! */
     if ((st & QCOM_CAM_ICP_OB_IRQ_HFI_MSG) != 0U) {
         uint32_t scratch[512];
         for (;;) {
             uint32_t read_dw = 0U;
-            const int rc = qcom_cam_icp_hfi_read_queue(ctx, QCOM_CAM_HFI_Q_TYPE_MSG,
-                                                       scratch, 512U, &read_dw);
+            const int rc = icp_hfi_read_queue_locked(ctx, QCOM_CAM_HFI_Q_TYPE_MSG,
+                                                     scratch, 512U, &read_dw);
             if (rc == QCOM_CAM_ICP_ERR_QEMPTY) break;
             if (rc != QCOM_CAM_ICP_OK) {
                 ev->error_count++;
@@ -1094,11 +1278,22 @@ int qcom_cam_icp_handle_irq(QcomCamIcpCtx *ctx, QcomCamIcpIrqEvent *ev)
                     ev->error_count++;
                     break;
                 }
-                icp_dispatch_packet(ctx, &scratch[off], pkt_dw, ev);
+                if (cb_cnt >= ICP_IRQ_CB_BATCH_CAP) {
+                    icp_unlock_irqrestore(ctx, flags);
+                    icp_flush_callbacks(&cb_copy, cbs, cb_cnt);
+                    cb_cnt = 0U;
+                    flags = icp_lock_irqsave(ctx);
+                    cb_copy = ctx->cb;
+                }
+                icp_process_packet_locked(ctx, &scratch[off], pkt_dw, ev, cbs, &cb_cnt);
                 off += pkt_dw;
             }
         }
     }
 
+    icp_unlock_irqrestore(ctx, flags);
+    if (cb_cnt > 0U) {
+        icp_flush_callbacks(&cb_copy, cbs, cb_cnt);
+    }
     return 1;
 }

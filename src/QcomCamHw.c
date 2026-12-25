@@ -1375,7 +1375,8 @@ static const SensorHwResources kSensorHwRes[4] QCOM_CAM_RO_DATA = {
       FUXI_CAM_GPIO_RST_TELE, FUXI_CAM_GPIO_VANA_TELE, 0U, 1U, 1U, 1U, 1U },
 };
 
-int qcom_cam_hw_sensor_power_get(const QcomCamOps *ops, QcomCamPowerState *ps, uint32_t sensor_id)
+int qcom_cam_hw_sensor_power_get_ex(const QcomCamOps *ops, QcomCamPowerState *ps,
+                                    uint32_t sensor_id, int manage_ife_clks)
 {
     if (!ops || !ps || sensor_id >= 4U) return -1;
     const SensorHwResources *sr = &kSensorHwRes[sensor_id];
@@ -1388,34 +1389,37 @@ int qcom_cam_hw_sensor_power_get(const QcomCamOps *ops, QcomCamPowerState *ps, u
     }
 
     int rc = 0;
-    /* Enable shared full-CSID or IFE_LITE clock domains on 0 -> 1 transitions */
-    if (sr->uses_full_ife) {
-        if (ps->ref_csid_clks == 0U) {
-            (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CBCR);
-            (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CSIPHY_RX_CBCR);
-        }
-        if (ps->ref_ife_gdsc[sr->ife_idx] == 0U) {
-            rc = qcom_cam_hw_enable_ife(ops, sr->ife_idx, NULL, NULL, NULL);
-            if (rc != 0) {
-                if (ps->ref_csid_clks == 0U) {
-                    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CBCR);
-                    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CSIPHY_RX_CBCR);
-                }
-                hw_unlock(ops);
-                return rc;
+    /* Legacy static full-CSID / IFE_LITE refcounting (skipped when caller uses dynamic route power_get!) */
+    if (manage_ife_clks) {
+        if (sr->uses_full_ife) {
+            if (ps->ref_csid_clks == 0U) {
+                (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CBCR);
+                (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CSIPHY_RX_CBCR);
             }
+            if (ps->ref_ife_gdsc[sr->ife_idx] == 0U) {
+                rc = qcom_cam_hw_enable_ife(ops, sr->ife_idx, NULL, NULL, NULL);
+                if (rc != 0) {
+                    if (ps->ref_csid_clks == 0U) {
+                        qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CBCR);
+                        qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CSIPHY_RX_CBCR);
+                    }
+                    hw_unlock(ops);
+                    return rc;
+                }
+            }
+            ps->ref_csid_clks++;
+            ps->ref_ife_gdsc[sr->ife_idx]++;
+        } else {
+            if (ps->ref_ife_lite_clks == 0U) {
+                (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CBCR);
+                (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CPAS_IFE_LITE_CBCR);
+                (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CSID_CBCR);
+                (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CPHY_RX_CBCR);
+                (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_AHB_CBCR);
+            }
+            ps->ref_ife_lite_clks++;
         }
-        ps->ref_csid_clks++;
-        ps->ref_ife_gdsc[sr->ife_idx]++;
-    } else {
-        if (ps->ref_ife_lite_clks == 0U) {
-            (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CBCR);
-            (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CPAS_IFE_LITE_CBCR);
-            (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CSID_CBCR);
-            (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CPHY_RX_CBCR);
-            (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_AHB_CBCR);
-        }
-        ps->ref_ife_lite_clks++;
+        ps->static_ife_mask |= (uint8_t)(1U << sensor_id);
     }
 
     /* Dedicated sensor clocks & GPIOs */
@@ -1461,7 +1465,13 @@ int qcom_cam_hw_sensor_power_get(const QcomCamOps *ops, QcomCamPowerState *ps, u
     return 0;
 }
 
-void qcom_cam_hw_sensor_power_put(const QcomCamOps *ops, QcomCamPowerState *ps, uint32_t sensor_id)
+int qcom_cam_hw_sensor_power_get(const QcomCamOps *ops, QcomCamPowerState *ps, uint32_t sensor_id)
+{
+    return qcom_cam_hw_sensor_power_get_ex(ops, ps, sensor_id, 1);
+}
+
+void qcom_cam_hw_sensor_power_put_ex(const QcomCamOps *ops, QcomCamPowerState *ps,
+                                     uint32_t sensor_id, int manage_ife_clks)
 {
     if (!ops || !ps || sensor_id >= 4U) return;
     const SensorHwResources *sr = &kSensorHwRes[sensor_id];
@@ -1488,30 +1498,34 @@ void qcom_cam_hw_sensor_power_put(const QcomCamOps *ops, QcomCamPowerState *ps, 
     qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, sr->csiphy_cbcr);
     qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, sr->phyrx_timer_cbcr);
 
-    /* Release IFE0/1 and shared CSID/IFE_LITE clock domains ONLY when their refcounts reach 0 */
-    if (sr->uses_full_ife) {
-        if (ps->ref_ife_gdsc[sr->ife_idx] > 0U) {
-            ps->ref_ife_gdsc[sr->ife_idx]--;
-            if (ps->ref_ife_gdsc[sr->ife_idx] == 0U) {
-                qcom_cam_hw_disable_ife(ops, sr->ife_idx);
+    /* Release static IFE/CSID/IFE_LITE clock domains ONLY if acquired via static sensor_power_get! */
+    const uint8_t sbit = (uint8_t)(1U << sensor_id);
+    if (manage_ife_clks && (ps->static_ife_mask & sbit) != 0U) {
+        ps->static_ife_mask &= (uint8_t)~sbit;
+        if (sr->uses_full_ife) {
+            if (ps->ref_ife_gdsc[sr->ife_idx] > 0U) {
+                ps->ref_ife_gdsc[sr->ife_idx]--;
+                if (ps->ref_ife_gdsc[sr->ife_idx] == 0U) {
+                    qcom_cam_hw_disable_ife(ops, sr->ife_idx);
+                }
             }
-        }
-        if (ps->ref_csid_clks > 0U) {
-            ps->ref_csid_clks--;
-            if (ps->ref_csid_clks == 0U) {
-                qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CBCR);
-                qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CSIPHY_RX_CBCR);
+            if (ps->ref_csid_clks > 0U) {
+                ps->ref_csid_clks--;
+                if (ps->ref_csid_clks == 0U) {
+                    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CBCR);
+                    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CSIPHY_RX_CBCR);
+                }
             }
-        }
-    } else {
-        if (ps->ref_ife_lite_clks > 0U) {
-            ps->ref_ife_lite_clks--;
-            if (ps->ref_ife_lite_clks == 0U) {
-                qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CBCR);
-                qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CPAS_IFE_LITE_CBCR);
-                qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CSID_CBCR);
-                qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CPHY_RX_CBCR);
-                qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_AHB_CBCR);
+        } else {
+            if (ps->ref_ife_lite_clks > 0U) {
+                ps->ref_ife_lite_clks--;
+                if (ps->ref_ife_lite_clks == 0U) {
+                    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CBCR);
+                    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CPAS_IFE_LITE_CBCR);
+                    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CSID_CBCR);
+                    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CPHY_RX_CBCR);
+                    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_AHB_CBCR);
+                }
             }
         }
     }
@@ -1527,6 +1541,128 @@ void qcom_cam_hw_sensor_power_put(const QcomCamOps *ops, QcomCamPowerState *ps, 
 
     /* CRITICAL SAFETY: NEVER collapse TITAN_TOP_GDSCR, NEVER disable GCC_CAM_HF_AXI or
      * CAMCC_CORE_AHB, and NEVER disable cross-subsystem rails L14B (touch) or BOB1 (audio)! */
+    hw_unlock(ops);
+}
+
+void qcom_cam_hw_sensor_power_put(const QcomCamOps *ops, QcomCamPowerState *ps, uint32_t sensor_id)
+{
+    qcom_cam_hw_sensor_power_put_ex(ops, ps, sensor_id, 1);
+}
+
+int qcom_cam_hw_ife_route_power_get(const QcomCamOps *ops, QcomCamPowerState *ps,
+                                    int is_lite, uint32_t primary_ife_idx,
+                                    int is_dual_ife, uint32_t secondary_ife_idx,
+                                    QcomCamClkCorner corner)
+{
+    if (!ops || !ps) return -1;
+    if (!is_lite) {
+        if (primary_ife_idx >= 3U) return -2;
+        if (is_dual_ife && (secondary_ife_idx >= 3U || secondary_ife_idx == primary_ife_idx)) return -2;
+    }
+
+    hw_lock(ops);
+    if (is_lite) {
+        if (ps->ref_ife_lite_clks == 0U) {
+            (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CBCR);
+            (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CPAS_IFE_LITE_CBCR);
+            (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CSID_CBCR);
+            (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CPHY_RX_CBCR);
+            (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_AHB_CBCR);
+        }
+        ps->ref_ife_lite_clks++;
+        hw_unlock(ops);
+        return 0;
+    }
+
+    const int enabled_csid_now = (ps->ref_csid_clks == 0U) ? 1 : 0;
+    if (enabled_csid_now) {
+        (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CBCR);
+        (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CSIPHY_RX_CBCR);
+    }
+
+    const int enabled_pri_now = (ps->ref_ife_gdsc[primary_ife_idx] == 0U) ? 1 : 0;
+    int rc = 0;
+    if (enabled_pri_now) {
+        rc = qcom_cam_hw_enable_ife_at_corner(ops, primary_ife_idx, corner, NULL, NULL, NULL);
+        if (rc != 0) {
+            if (enabled_csid_now) {
+                qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CBCR);
+                qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CSIPHY_RX_CBCR);
+            }
+            hw_unlock(ops);
+            return rc;
+        }
+    } else {
+        (void)qcom_cam_hw_set_ife_rate(ops, primary_ife_idx, corner, NULL);
+    }
+
+    if (is_dual_ife) {
+        const int enabled_sec_now = (ps->ref_ife_gdsc[secondary_ife_idx] == 0U) ? 1 : 0;
+        if (enabled_sec_now) {
+            rc = qcom_cam_hw_enable_ife_at_corner(ops, secondary_ife_idx, corner, NULL, NULL, NULL);
+            if (rc != 0) {
+                if (enabled_pri_now) qcom_cam_hw_disable_ife(ops, primary_ife_idx);
+                if (enabled_csid_now) {
+                    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CBCR);
+                    qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CSIPHY_RX_CBCR);
+                }
+                hw_unlock(ops);
+                return rc;
+            }
+        } else {
+            (void)qcom_cam_hw_set_ife_rate(ops, secondary_ife_idx, corner, NULL);
+        }
+    }
+
+    ps->ref_csid_clks++;
+    ps->ref_ife_gdsc[primary_ife_idx]++;
+    if (is_dual_ife) {
+        ps->ref_ife_gdsc[secondary_ife_idx]++;
+    }
+    hw_unlock(ops);
+    return 0;
+}
+
+void qcom_cam_hw_ife_route_power_put(const QcomCamOps *ops, QcomCamPowerState *ps,
+                                     int is_lite, uint32_t primary_ife_idx,
+                                     int is_dual_ife, uint32_t secondary_ife_idx)
+{
+    if (!ops || !ps) return;
+    hw_lock(ops);
+    if (is_lite) {
+        if (ps->ref_ife_lite_clks > 0U) {
+            ps->ref_ife_lite_clks--;
+            if (ps->ref_ife_lite_clks == 0U) {
+                qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CBCR);
+                qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CPAS_IFE_LITE_CBCR);
+                qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CSID_CBCR);
+                qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_CPHY_RX_CBCR);
+                qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_IFE_LITE_AHB_CBCR);
+            }
+        }
+        hw_unlock(ops);
+        return;
+    }
+
+    if (is_dual_ife && secondary_ife_idx < 3U && ps->ref_ife_gdsc[secondary_ife_idx] > 0U) {
+        ps->ref_ife_gdsc[secondary_ife_idx]--;
+        if (ps->ref_ife_gdsc[secondary_ife_idx] == 0U) {
+            qcom_cam_hw_disable_ife(ops, secondary_ife_idx);
+        }
+    }
+    if (primary_ife_idx < 3U && ps->ref_ife_gdsc[primary_ife_idx] > 0U) {
+        ps->ref_ife_gdsc[primary_ife_idx]--;
+        if (ps->ref_ife_gdsc[primary_ife_idx] == 0U) {
+            qcom_cam_hw_disable_ife(ops, primary_ife_idx);
+        }
+    }
+    if (ps->ref_csid_clks > 0U) {
+        ps->ref_csid_clks--;
+        if (ps->ref_csid_clks == 0U) {
+            qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CBCR);
+            qcom_cam_disable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSID_CSIPHY_RX_CBCR);
+        }
+    }
     hw_unlock(ops);
 }
 
@@ -1580,6 +1716,18 @@ void qcom_cam_hw_wake_sensors(const QcomCamOps *ops)
 void qcom_cam_hw_idle_collapse(const QcomCamOps *ops, QcomCamPowerState *ps)
 {
     if (!ops) return;
+    /* Safety guard: NEVER collapse IFE/sensor clocks while any stream or dynamic CSID/IFE route is active! */
+    if (ps) {
+        hw_lock(ops);
+        const int busy = (ps->active_sensor_mask != 0U ||
+                          ps->ref_csid_clks != 0U ||
+                          ps->ref_ife_lite_clks != 0U ||
+                          ps->ref_ife_gdsc[0] != 0U ||
+                          ps->ref_ife_gdsc[1] != 0U ||
+                          ps->ref_ife_gdsc[2] != 0U) ? 1 : 0;
+        hw_unlock(ops);
+        if (busy) return;
+    }
     /* 1. Sensors in reset, external AVDD GPIOs 69/66/91/57 LOW, MCLK1..4 OFF, IFE0/1/2 + PLL3/4/5 OFF. */
     qcom_cam_hw_power_down_safe(ops);
 

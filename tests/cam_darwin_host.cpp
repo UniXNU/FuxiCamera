@@ -136,6 +136,136 @@ static void testPipelineP0UnitGuards()
     assert(qcom_cam_pipeline_hw_vfe_isr(p, QCOM_CAM_REG_VFE0, &sidx) == 1);
     assert(hw->tp10_ready_slot == 0U);
     assert(hw->tp10_hw_slot == 3U); /* Skipped busy slots 1 and 2! */
+    assert(hw->ife_rearm_needed == 1U);
+
+    /* P1-4: Verify QCOM_CAM_HW_DONE_RING_CAP == 512 (comfortably exceeds 4 x 68 = 272 max flush items!) */
+    static_assert(QCOM_CAM_HW_DONE_RING_CAP == 512U, "done_ring must hold >= 512 completions");
+
+    /* P0-6: Static layout proof that BPS scratch, BPS FW CDM, IPE scratch, and all 4 IPE FW CDM slices
+     * are strictly non-overlapping and fit cleanly inside 2 MiB QCOM_CAM_ICP_WORK_SLAB_BYTES! */
+    static_assert(QCOM_CAM_ICPW_OFF_BPS_SCRATCH + QCOM_CAM_ICPW_CAP_BPS_SCRATCH <= QCOM_CAM_ICPW_OFF_BPS_FW_CDM, "BPS scratch disjoint from BPS FW CDM");
+    static_assert(QCOM_CAM_ICPW_OFF_BPS_FW_CDM + QCOM_CAM_ICPW_CAP_BPS_FW_CDM <= QCOM_CAM_ICPW_OFF_IPE_SCRATCH, "BPS FW CDM disjoint from IPE scratch");
+    static_assert(QCOM_CAM_ICPW_OFF_IPE_SCRATCH + QCOM_CAM_ICPW_CAP_IPE_SCRATCH <= QCOM_CAM_ICPW_IPE_SLOTS_BASE, "IPE scratch disjoint from IPE slots");
+    static_assert(QCOM_CAM_ICPW_SLOT_BASE(3U) + QCOM_CAM_ICPW_SLOT_IPE_FW_CDM + QCOM_CAM_ICPW_CAP_IPE_FW_CDM == QCOM_CAM_ICP_WORK_SLAB_BYTES, "4 slots fill exact 2 MiB slab");
+
+    /* P0-1: Verify qcom_cam_pipeline_boot_icp() refuses icp_ready = 1 when SYS_INIT_DONE never arrives! */
+    {
+        static uint32_t deadIcpCsr = 1U;
+        QcomCamOps deadOps{};
+        deadOps.rd32 = [](void *, uint32_t reg, uint32_t off) -> uint32_t {
+            if (reg == QCOM_CAM_REG_ICP_CSR && off == QCOM_CAM_ICP_CSR_GP3_FW_INIT_DONE) return deadIcpCsr;
+            if (reg == QCOM_CAM_REG_CAMCC && off == CAMCC_PLL9_BASE + CAMCC_PLL_MODE) return (1U << 31) | 7U;
+            return 0U; /* OB_IRQ_STATUS == 0 -> SYS_INIT_DONE never arrives! */
+        };
+        deadOps.wr32   = [](void *, uint32_t, uint32_t, uint32_t) {};
+        deadOps.udelay = [](void *, uint32_t) {};
+        QcomCamPipeline *dp = static_cast<QcomCamPipeline *>(calloc(1U, sizeof(*dp)));
+        assert(dp != nullptr);
+        qcom_cam_pipeline_init(dp, &deadOps);
+        auto *qt  = static_cast<QcomCamHfiQueueTable *>(calloc(1U, sizeof(QcomCamHfiQueueTable)));
+        auto *q0  = static_cast<uint32_t *>(calloc(QCOM_CAM_HFI_Q0_CMD_DWORDS, sizeof(uint32_t)));
+        auto *q1  = static_cast<uint32_t *>(calloc(QCOM_CAM_HFI_Q1_MSG_DWORDS, sizeof(uint32_t)));
+        auto *q2  = static_cast<uint32_t *>(calloc(QCOM_CAM_HFI_Q2_DBG_DWORDS, sizeof(uint32_t)));
+        auto *sfr = static_cast<QcomCamHfiSfrHdr *>(calloc(1U, QCOM_CAM_ICP_SIZE_SFR_TOTAL));
+        assert(qt && q0 && q1 && q2 && sfr);
+        QcomCamIcpMemMap dmem{};
+        qcom_cam_icp_mem_map_defaults(&dmem, qt, q0, q1, q2, sfr);
+        QcomCamIcpPilOps dpil{};
+        dpil.load_and_auth_pil = [](void *, uint32_t, uint64_t, uint32_t) -> int { return 0; };
+        dpil.shutdown_pil      = [](void *, uint32_t) -> int { return 0; };
+        assert(qcom_cam_pipeline_boot_icp(dp, &dpil, &dmem, QCOM_CAM_CLK_SVS) != 0);
+        assert(dp->icp_ready == 0U && dp->icp.sys_init_done == 0U && dp->icp.booted == 0U);
+        free(sfr); free(q2); free(q1); free(q0); free(qt); free(dp);
+    }
+
+    /* P0-8: Verify Path A & Path B CSID_SOF pre-arm arms Frame N+1 BEFORE VFE EOF without clobbering Frame N! */
+    {
+        QcomCamPipeline *sp = static_cast<QcomCamPipeline *>(calloc(1U, sizeof(*sp)));
+        assert(sp != nullptr);
+        QcomCamOps sops{};
+        sops.rd32   = [](void *, uint32_t, uint32_t) -> uint32_t { return 0U; };
+        sops.wr32   = [](void *, uint32_t, uint32_t, uint32_t) {};
+        sops.udelay = [](void *, uint32_t) {};
+        qcom_cam_pipeline_init(sp, &sops);
+        uint32_t cdmBuf[1024]{};
+        QcomCamStreamHwState *shw = &sp->streams[0].hw;
+        shw->hw_active             = 1U;
+        shw->exec_path             = QCOM_CAM_HW_PATH_A_IFE_IPE;
+        shw->route.is_lite         = 0U;
+        shw->route.primary.ife_idx = 0U;
+        shw->route.primary.vfe_region  = QCOM_CAM_REG_VFE0;
+        shw->route.primary.csid_region = QCOM_CAM_REG_CSID0;
+        shw->route.primary.cdm_region  = QCOM_CAM_REG_RT_CDM0;
+        shw->route.primary.ife_cam_base  = QCOM_CAM_CDM_BASE_IFE0;
+        shw->route.primary.csid_cam_base = QCOM_CAM_CDM_BASE_CSID0;
+        sp->cdm_ready              = 1U;
+        sp->cdm[0].initialized     = 1U;
+        sp->cdm[0].ops             = &sops;
+        sp->cdm[0].region          = QCOM_CAM_REG_RT_CDM0;
+        sp->cdm[0].fifo_depth[0]   = 64U;
+        shw->bufs.cdm_va[0]        = cdmBuf;
+        shw->bufs.cdm_va[1]        = cdmBuf;
+        shw->bufs.cdm_iova[0]      = 0x00100000U;
+        shw->bufs.cdm_iova[1]      = 0x00104000U;
+        shw->bufs.cdm_cap_words    = 1024U;
+        shw->bufs.scratch_y_iova   = 0x20000000ULL;
+        shw->bufs.scratch_uv_iova  = 0x20200000ULL;
+        shw->bufs.scratch_stride   = 1280U;
+        shw->bufs.scratch_w        = 1280U;
+        shw->bufs.scratch_h        = 720U;
+        shw->bufs.tp10_slots       = 4U;
+        for (uint32_t k = 0U; k < 4U; k++) shw->bufs.tp10_iova[k] = 0x30000000ULL + k * 0x02000000ULL;
+        shw->tp10_hw_slot          = 0U;
+        sp->streams[0].sensor_id   = QCOM_CAM_REAR_MAIN;
+        sp->streams[0].mode_id     = QCOM_CAM_MODE_VIDEO_16_9_30;
+        __atomic_store_n(&sp->streams[0].streaming, 1, __ATOMIC_RELEASE);
+
+        /* Path A: SOF on Frame 0 immediately pre-arms slot 1 via CDM BEFORE EOF! */
+        __atomic_or_fetch(&shw->pending_events, QCOM_CAM_HWEVT_CSID_SOF, __ATOMIC_RELEASE);
+        assert(qcom_cam_pipeline_hw_worker_step(sp, 0U) == 1);
+        assert(shw->tp10_next_armed == 1U && shw->tp10_armed_slot == 1U);
+        assert(shw->cdm_submits == 1U);
+
+        /* Path B: SOF on Frame 0 pre-arms queued Surf1 (cookie=0xBB) BEFORE EOF, then EOF promotes Surf1
+         * and completes Surf0 (cookie=0xAA) without overwriting returned Surf0; next SOF with empty queue
+         * pre-arms scratch_sink so Surf1 is NEVER overwritten after completion! */
+        shw->exec_path             = QCOM_CAM_HW_PATH_B_IFE_DIR;
+        shw->cdm_submits           = 0U;
+        shw->ife_next_armed        = 0U;
+        shw->active_ife_is_scratch = 0U;
+        shw->active_ife_target.y_iova     = 0x40000000ULL;
+        shw->active_ife_target.uv_iova    = 0x40200000ULL;
+        shw->active_ife_target.y_stride   = 1920U;
+        shw->active_ife_target.uv_stride  = 1920U;
+        shw->active_ife_target.width      = 1920U;
+        shw->active_ife_target.height     = 1080U;
+        shw->active_ife_target.job_cookie = 0xAAULL;
+
+        QcomCamZeroCopyTarget surf1 = shw->active_ife_target;
+        surf1.y_iova     = 0x41000000ULL;
+        surf1.uv_iova    = 0x41200000ULL;
+        surf1.job_cookie = 0xBBULL;
+        assert(qcom_cam_pipeline_queue_zc_target(sp, 0U, &surf1) == 0);
+
+        /* Frame 0 SOF -> arms Surf1 immediately! */
+        __atomic_or_fetch(&shw->pending_events, QCOM_CAM_HWEVT_CSID_SOF, __ATOMIC_RELEASE);
+        assert(qcom_cam_pipeline_hw_worker_step(sp, 0U) == 1);
+        assert(shw->ife_next_armed == 1U && shw->armed_ife_is_scratch == 0U);
+        assert(shw->armed_ife_target.job_cookie == 0xBBULL);
+        assert(shw->cdm_submits == 1U);
+
+        /* Frame 0 EOF -> completes Surf0 and promotes Surf1 -> active (zero extra post-EOF CDM!) */
+        __atomic_or_fetch(&shw->pending_events, QCOM_CAM_HWEVT_IFE_DISP, __ATOMIC_RELEASE);
+        assert(qcom_cam_pipeline_hw_worker_step(sp, 0U) == 1);
+        assert(shw->active_ife_target.job_cookie == 0xBBULL && shw->active_ife_is_scratch == 0U);
+        assert(shw->ife_next_armed == 0U && shw->cdm_submits == 1U);
+
+        /* Frame 1 SOF with empty queue -> arms scratch_sink so Surf1 is NEVER clobbered by Frame 2! */
+        __atomic_or_fetch(&shw->pending_events, QCOM_CAM_HWEVT_CSID_SOF, __ATOMIC_RELEASE);
+        assert(qcom_cam_pipeline_hw_worker_step(sp, 0U) == 1);
+        assert(shw->ife_next_armed == 1U && shw->armed_ife_is_scratch == 1U && shw->cdm_submits == 2U);
+        free(sp);
+    }
 
     free(p);
 }
@@ -535,6 +665,91 @@ int main()
             std::lock_guard<std::mutex> lk(gDone.mtx);
             assert(gDone.last_target.job_cookie == 0x11110003ULL && gDone.last_status == 0);
         }
+
+        /* P0-1: Verify icpHfiUncached (0xC000_0000, 7 MiB) was allocated & mapped with kIOMapWriteCombineCache! */
+        assert((gIcpHfiAllocOpts & kIOMapWriteCombineCache) != 0U);
+        assert((gIcpHfiMapOpts   & kIOMapWriteCombineCache) != 0U);
+
+        /* P0-3 / P0-6 / P0-7: Submit 2 concurrent dual-scaler frames with SecondaryScaler 4K (3840x2160)
+         * LARGER than PrimaryScaler 1080p (1920x1080) and inspect live IpeFrameProcess + Striping + ConfigIo:
+         *   - Working IPE pass resolution = 3840x2160 (max(disp, video)) so downscaler-only MNDS works!
+         *   - Per-slot cdmBufferAddress is strictly disjoint across slot 0 vs slot 1 AND disjoint from Slot 16 scratch!
+         *   - Slot 60 (BLTM_STATS) is NEVER set on YUV TOPO_DEFAULT! */
+        QcomCamZeroCopyTarget dual = t1;
+        dual.width              = 1920U;
+        dual.height             = 1080U;
+        dual.y_stride           = 1920U;
+        dual.uv_stride          = 1920U;
+        dual.video_y_iova       = surfIova;
+        dual.video_uv_iova      = surfIova + 3840ULL * 2160ULL;
+        dual.video_y_stride     = 3840U;
+        dual.video_uv_stride    = 3840U;
+        dual.video_width        = 3840U;
+        dual.video_height       = 2160U;
+        dual.video_pixel_format = 0x34323076U;
+        dual.job_cookie         = 0x22220001ULL;
+        dual.video_job_cookie   = 0x22221001ULL;
+        assert(qcom_camera_submit_zero_copy_job(0U, &dual) == 0);
+        dual.job_cookie         = 0x22220002ULL;
+        dual.video_job_cookie   = 0x22221002ULL;
+        assert(qcom_camera_submit_zero_copy_job(0U, &dual) == 0);
+
+        mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
+        (void)qcom_camera_hw_process_pending();
+        assert(waitForMockIcpPending(1U));
+        mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
+        (void)qcom_camera_hw_process_pending();
+        assert(waitForMockIcpPending(2U));
+
+        /* Find the live 2 MiB icp_work slab for stream 0 and verify slot 0 vs slot 1 invariants directly! */
+        uint8_t *wslab = nullptr;
+        for (uint32_t wi = 0U; wi < gIcpWorkSlabCnt; wi++) {
+            if (gIcpWorkSlabs[wi]) { wslab = gIcpWorkSlabs[wi]; break; }
+        }
+        assert(wslab != nullptr);
+        const auto *fp0 = reinterpret_cast<const QcomCamIpeFrameProcess *>(wslab + QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_FP);
+        const auto *fp1 = reinterpret_cast<const QcomCamIpeFrameProcess *>(wslab + QCOM_CAM_ICPW_SLOT_BASE(1U) + QCOM_CAM_ICPW_SLOT_IPE_FP);
+        const uint32_t scr0 = fp0->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_IO_SCRATCH].bufferPtr[0];
+        const uint32_t cdm0 = fp0->cmdData.cdmBufferAddress;
+        const uint32_t cdm1 = fp1->cmdData.cdmBufferAddress;
+        assert(scr0 != 0U && cdm0 != 0U && cdm1 != 0U);
+        assert(cdm0 != cdm1);
+        assert(cdm0 >= scr0 + QCOM_CAM_ICPW_CAP_IPE_SCRATCH);
+        assert(cdm1 >= cdm0 + QCOM_CAM_ICPW_CAP_IPE_FW_CDM);
+        assert(fp0->cmdData.cdmBufferSize == QCOM_CAM_ICPW_CAP_IPE_FW_CDM);
+        assert(fp0->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_LTM_STATS].bufferPtr[0] == 0U);
+        assert(fp0->cmdData.frameSets[0].icaGeoParameters.ica1[0].outputWidthPixels  == 3840U);
+        assert(fp0->cmdData.frameSets[0].icaGeoParameters.ica1[0].outputHeightPixels == 2160U);
+
+        const auto *smf0 = reinterpret_cast<const QcomCamIpeStripingOutMultiFrame *>(wslab + QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_STRIPE);
+        assert(smf0->frame.passes[0].mndsPass[0].en == 0U && smf0->frame.passes[0].mndsPass[0].output_l == 0U);
+        assert(smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y].en == 1U &&
+               smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y].output_l == 1080U);
+        assert(smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C].en == 1U &&
+               smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C].output_l == 540U);
+        assert(smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].en == 0U &&
+               smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].output_l == 2160U);
+        assert(smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].en == 0U &&
+               smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].output_l == 1080U);
+
+        assert(mockIcpCompleteNextFrame(0U));
+        assert(mockIcpCompleteNextFrame(0U));
+        assert(waitForDoneCount(doneBefore + 5U));
+
+        /* P0-7: Non-TNR still capture omits slots 4 & 10 AND slot 60 (BLTM_STATS) in IPE_CONFIG_IO! */
+        QcomCamZeroCopyTarget stillT = t1;
+        stillT.is_still   = 1U;
+        stillT.job_cookie = 0x22220003ULL;
+        assert(qcom_camera_submit_zero_copy_job(0U, &stillT) == 0);
+        mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
+        (void)qcom_camera_hw_process_pending();
+        assert(waitForMockIcpPending(1U));
+        const auto *cfgIo = reinterpret_cast<const QcomCamIpeConfigIo *>(wslab + QCOM_CAM_ICPW_OFF_IPE_CFG);
+        assert(cfgIo->cmdData.images[QCOM_CAM_IPE_IN_FULL_REF].info.format   == 0U);
+        assert(cfgIo->cmdData.images[QCOM_CAM_IPE_OUT_FULL_REF].info.format  == 0U);
+        assert(cfgIo->cmdData.images[QCOM_CAM_IPE_OUT_LTM_STATS].info.format == 0U);
+        assert(mockIcpCompleteNextFrame(0U));
+        assert(waitForDoneCount(doneBefore + 6U));
     }
 
     qcom_camera_stop_stream(0U);

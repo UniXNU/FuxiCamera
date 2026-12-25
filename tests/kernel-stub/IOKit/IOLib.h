@@ -34,6 +34,7 @@ static constexpr OSReturn kOSReturnSuccess      = 0;
 
 static constexpr IOOptionBits kIOMapAnywhere               = 1u;
 static constexpr IOOptionBits kIOMapInhibitCache           = 2u;
+static constexpr IOOptionBits kIOMapWriteCombineCache      = 0x00000400u; /* XNU: kIOWriteCombineCache (4) << 8 */
 static constexpr IOOptionBits kIODirectionOut              = 1u;
 static constexpr IOOptionBits kIODirectionIn               = 2u;
 static constexpr IOOptionBits kIODirectionInOut            = 3u;

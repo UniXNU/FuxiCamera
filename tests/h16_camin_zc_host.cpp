@@ -914,6 +914,155 @@ int main()
         gMockSurfs[30] = gMockSurfs[31] = gMockSurfs[32] = gMockSurfs[33] = gMockSurfs[34] = nullptr;
     }
 
+    /* 4c. P1-2 Partial-Batch Failure Atomic Validation/Rollback + P1-1 PendingSecItem Flush-While-Attaching! */
+    {
+        auto makeNv12 = [](uint32_t id, uint32_t w, uint32_t h, uint32_t fmt, uint64_t pa) -> MockIoSurface {
+            MockIoSurface s{};
+            s.id     = id;
+            s.w      = w;
+            s.h      = h;
+            s.stride = w;
+            s.fmt    = fmt;
+            s.planes = (fmt == kFmt420f || fmt == kFmt420v) ? 2U : 1U;
+            s.p0_off = 0ULL; s.p0_str = w; s.p0_w = w; s.p0_h = h; s.p0_sz = static_cast<uint64_t>(w) * h;
+            s.p1_off = s.p0_sz; s.p1_str = w; s.p1_h = h / 2U; s.p1_sz = static_cast<uint64_t>(w) * (h / 2U);
+            const size_t total = ((static_cast<size_t>(s.p0_sz + s.p1_sz) + 16383U) & ~static_cast<size_t>(16383U));
+            s.desc   = new MockSurfaceDesc(total, pa, 1U, 0xA5);
+            return s;
+        };
+        MockIoSurface bMeta{};
+        bMeta.id     = 401U;
+        bMeta.w      = FUXI_H16_META_BUF_SIZE;
+        bMeta.h      = 1U;
+        bMeta.stride = FUXI_H16_META_BUF_SIZE;
+        bMeta.fmt    = 0U;
+        bMeta.planes = 0U;
+        bMeta.desc   = new MockSurfaceDesc((FUXI_H16_META_BUF_SIZE + 16383U) & ~16383U, 0x00000003A0000000ULL, 1U, 0x00);
+        MockIoSurface bSec   = makeNv12(402U, 1280U, 960U,  kFmt420f,    0x00000003A4000000ULL);
+        MockIoSurface bBadPx = makeNv12(403U, 1920U, 1440U, 0x42475241U, 0x00000003A8000000ULL); /* 'BGRA' unsupported! */
+        MockIoSurface bGoodP = makeNv12(404U, 1920U, 1440U, kFmt420f,    0x00000003AC000000ULL);
+        gMockSurfs[40] = &bMeta;
+        gMockSurfs[41] = &bSec;
+        gMockSurfs[42] = &bBadPx;
+        gMockSurfs[43] = &bGoodP;
+
+        uint64_t sidBM = 401ULL, sidBS = 402ULL, sidBB = 403ULL, sidBG = 404ULL;
+        assert(callScalarMethod(uc, 81U, &sidBM, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(callScalarMethod(uc, 81U, &sidBS, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(callScalarMethod(uc, 81U, &sidBB, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(callScalarMethod(uc, 81U, &sidBG, 1U, nullptr, 0U) == kIOReturnSuccess);
+
+        /* P1-2: Batch [META, SecondaryScaler, Unsupported BGRA PrimaryScaler] MUST fail atomically with
+         * kIOReturnUnsupported and ZERO queue mutations / ZERO leaked in_flight_dma! */
+        const uint32_t sentBefore = svc->fTotalBufsSent;
+        FuxiH16SendBufferItem badBatch[3]{};
+        badBatch[0].surface_id = 401U; badBatch[0].pool_id = 0x00000000U; badBatch[0].callback = 0x55550001ULL;
+        badBatch[1].surface_id = 402U; badBatch[1].pool_id = 0x00000009U; badBatch[1].callback = 0x55550002ULL;
+        badBatch[2].surface_id = 403U; badBatch[2].pool_id = 0x00000001U; badBatch[2].callback = 0x55550003ULL;
+        IOExternalMethodArguments bbArgs{};
+        bbArgs.structureInput     = badBatch;
+        bbArgs.structureInputSize = sizeof(badBatch);
+        bbArgs.asyncWakePort      = 0x4444U;
+        assert(uc->externalMethod(6U, &bbArgs, nullptr, nullptr, nullptr) == kIOReturnUnsupported);
+        assert(svc->fLastZcRc == -4);
+        assert(svc->fTotalBufsSent == sentBefore);
+        assert(svc->fChQueues[0].meta.count == 0U);
+        assert(svc->fChQueues[0].secondary.count == 0U);
+        /* Verify bSec has in_flight_dma == 0 by unmapping & remapping cleanly! */
+        assert(callScalarMethod(uc, 82U, &sidBS, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(bSec.desc->complete_calls.load() == 1U);
+        assert(callScalarMethod(uc, 81U, &sidBS, 1U, nullptr, 0U) == kIOReturnSuccess);
+
+        /* P1-2b: Fill HW zc_queue to 64 items, then submit 65th batch [META, Secondary, Primary] -> Pass 3
+         * qcom_camera_submit_zero_copy_job() fails with -3 -> MUST roll back META, Secondary, and Primary
+         * cleanly (zero leaked FIFO items, zero leaked in_flight_dma, zero spurious async callbacks)! */
+        for (uint32_t k = 0U; k < 64U; ++k) {
+            FuxiH16SendBufferItem fillIt{};
+            fillIt.surface_id = 404U;
+            fillIt.pool_id    = 0x00000001U;
+            fillIt.callback   = 0x66000000ULL + k;
+            IOExternalMethodArguments fArgs{};
+            fArgs.structureInput     = &fillIt;
+            fArgs.structureInputSize = sizeof(fillIt);
+            fArgs.asyncWakePort      = 0x4444U;
+            assert(uc->externalMethod(6U, &fArgs, nullptr, nullptr, nullptr) == kIOReturnSuccess);
+        }
+        uint32_t recsPreFull = 0U;
+        {
+            std::lock_guard<std::mutex> lk(gAsyncMtx);
+            recsPreFull = gAsyncRecCnt;
+        }
+        const uint32_t sentPreFull = svc->fTotalBufsSent;
+        FuxiH16SendBufferItem fullBatch[3]{};
+        fullBatch[0].surface_id = 401U; fullBatch[0].pool_id = 0x00000000U; fullBatch[0].callback = 0x77000001ULL;
+        fullBatch[1].surface_id = 402U; fullBatch[1].pool_id = 0x00000009U; fullBatch[1].callback = 0x77000002ULL;
+        fullBatch[2].surface_id = 404U; fullBatch[2].pool_id = 0x00000001U; fullBatch[2].callback = 0x77000003ULL;
+        IOExternalMethodArguments fbArgs{};
+        fbArgs.structureInput     = fullBatch;
+        fbArgs.structureInputSize = sizeof(fullBatch);
+        fbArgs.asyncWakePort      = 0x4444U;
+        assert(uc->externalMethod(6U, &fbArgs, nullptr, nullptr, nullptr) == kIOReturnNoResources);
+        assert(svc->fTotalBufsSent == sentPreFull);
+        assert(svc->fChQueues[0].meta.count == 0U);
+        assert(svc->fChQueues[0].secondary.count == 0U);
+        {
+            std::lock_guard<std::mutex> lk(gAsyncMtx);
+            assert(gAsyncRecCnt == recsPreFull); /* Zero spurious async completion on failed SEL 6! */
+        }
+        /* Flush the 64 queued fill jobs cleanly so stream 0 returns to idle */
+        qcom_camera_flush_zero_copy_jobs(0U, static_cast<int>(kIOReturnAborted));
+        assert(svc->fChQueues[0].meta.count == 0U && svc->fChQueues[0].secondary.count == 0U);
+
+        /* P1-1: Verify drainChannelPendingQueues() marks attaching SecondaryScaler items with flush_pending=true
+         * (keeping owner intact on channel flush, and clearing owner=nullptr on client teardown so a freed client
+         * is NEVER dereferenced)! */
+        PendingSecItem syntheticSec{};
+        syntheticSec.attaching     = true;
+        syntheticSec.flush_pending = false;
+        syntheticSec.surface_id    = 402U;
+        syntheticSec.cookie        = 0x99887766ULL;
+        syntheticSec.owner         = uc;
+        syntheticSec.owner_task    = clientTask;
+        syntheticSec.pool_id       = 0x00000009U;
+        IOLockLock(svc->fLock);
+        uint32_t pmIdx = kPreMapCap;
+        PreMappedSurface *pmSec = svc->findPreMappedLocked(402U, clientTask, &pmIdx);
+        assert(pmSec != nullptr);
+        syntheticSec.premap_idx = pmIdx;
+        __atomic_add_fetch(&pmSec->in_flight_dma, 1U, __ATOMIC_ACQ_REL);
+        assert(svc->secFifoPushLocked(svc->fChQueues[0].secondary, syntheticSec));
+        IOLockUnlock(svc->fLock);
+
+        /* Channel flush while attaching==true sets flush_pending=true & flush_status=kIOReturnAborted! */
+        svc->flushChannelBuffers(0U, kIOReturnAborted);
+        IOLockLock(svc->fLock);
+        assert(svc->fChQueues[0].secondary.count == 1U);
+        PendingSecItem &sRef = svc->fChQueues[0].secondary.items[svc->fChQueues[0].secondary.head];
+        assert(sRef.attaching && sRef.flush_pending && sRef.flush_status == kIOReturnAborted && sRef.owner == uc);
+        IOLockUnlock(svc->fLock);
+
+        /* Client-targeted drain (as in cleanupClientResources) additionally clears owner=nullptr! */
+        svc->drainChannelPendingQueues(0U, uc, kIOReturnAborted);
+        IOLockLock(svc->fLock);
+        assert(svc->fChQueues[0].secondary.count == 1U);
+        assert(sRef.flush_pending && sRef.owner == nullptr);
+        /* Clean up synthetic item & decrement in_flight_dma so SEL 82 completes cleanly. */
+        PendingSecItem popped{};
+        assert(svc->secFifoPopByCookieLocked(svc->fChQueues[0].secondary, 0x99887766ULL, &popped));
+        DetachedSurface det{};
+        const bool hadDet = svc->releasePreMapDmaLocked(popped.premap_idx, popped.surface_id, popped.owner_task, &det);
+        IOLockUnlock(svc->fLock);
+        assert(!hadDet);
+
+        assert(callScalarMethod(uc, 82U, &sidBM, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(callScalarMethod(uc, 82U, &sidBS, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(callScalarMethod(uc, 82U, &sidBB, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(callScalarMethod(uc, 82U, &sidBG, 1U, nullptr, 0U) == kIOReturnSuccess);
+        assert(bSec.desc->complete_calls.load() == 2U);
+        bMeta.desc->release(); bSec.desc->release(); bBadPx.desc->release(); bGoodP.desc->release();
+        gMockSurfs[40] = gMockSurfs[41] = gMockSurfs[42] = gMockSurfs[43] = nullptr;
+    }
+
     /* 5. Clean teardown: SEL 82 (meta), SEL 55 (StopCamera), SEL 12 (PowerOffCamera), clientClose -> idle collapse! */
     assert(callScalarMethod(uc, 82U, &sidMeta, 1U, nullptr, 0U) == kIOReturnSuccess);
     assert(callScalarMethod(uc, 55U, &startMask, 1U, nullptr, 0U) == kIOReturnSuccess);
