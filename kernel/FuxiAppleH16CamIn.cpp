@@ -2218,6 +2218,26 @@ public:
         p14 = appendStr(f14, sizeof(f14), p14, "/");
         (void)appendHex32(f14, sizeof(f14), p14, hf.vfe0_wm0_dbg1);
         setProperty("H16CamHw14", f14);
+
+        char f15[300];
+        f15[0] = '\0';
+        size_t p15 = 0U;
+        p15 = appendStr(f15, sizeof(f15), p15, "bst=");
+        p15 = appendHex32(f15, sizeof(f15), p15, hf.vfe0_bus_st0_seen);
+        p15 = appendStr(f15, sizeof(f15), p15, "/");
+        p15 = appendHex32(f15, sizeof(f15), p15, hf.vfe0_bus_dbg_top);
+        p15 = appendStr(f15, sizeof(f15), p15, " cip=");
+        p15 = appendHex32(f15, sizeof(f15), p15, hf.csid0_ipp_seen);
+        p15 = appendStr(f15, sizeof(f15), p15, " w0=");
+        p15 = appendHex32(f15, sizeof(f15), p15, hf.vfe0_wm0_img0);
+        p15 = appendStr(f15, sizeof(f15), p15, "/");
+        p15 = appendHex32(f15, sizeof(f15), p15, hf.vfe0_wm0_ubwc);
+        p15 = appendStr(f15, sizeof(f15), p15, " td=");
+        for (uint32_t k = 0U; k < 9U; ++k) {
+            if (k > 0U) p15 = appendStr(f15, sizeof(f15), p15, "/");
+            p15 = appendHex32(f15, sizeof(f15), p15, hf.vfe0_top_dbg[k]);
+        }
+        setProperty("H16CamHw15", f15);
     }
 
     void noteCmdFail(uint16_t opcode, uint32_t size, int32_t rc) {

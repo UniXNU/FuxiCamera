@@ -72,6 +72,7 @@ extern "C" {
 #define IFE780_PERIOD_CFG                  0x008CU /* vfe780_top_common_reg.period_cfg (0 = every frame) */
 #define IFE780_IRQ_SUB_PATTERN_CFG         0x0090U /* vfe780_top_common_reg.irq_sub_pattern_cfg (1 = every frame) */
 #define IFE780_EPOCH_HEIGHT_CFG            0x009CU /* vfe780_top_common_reg.epoch_height_cfg */
+#define IFE780_TOP_DEBUG(n)                (0x00A0U + 4U * (n)) /* n = 0..16 (vfe780_top_common_reg.top_debug) */
 #define IFE780_TOP_DEBUG_CFG               0x00FCU /* vfe780_top_common_reg.top_debug_cfg (3 = enable) */
 #define IFE780_TOP_BUS_OVERFLOW_STATUS     IFE780_DIAG_CONFIG
 #define IFE780_TOP_VIOLATION_STATUS        IFE780_IPP_VIOLATION_STATUS
@@ -109,6 +110,8 @@ extern "C" {
 #define IFE780_BUS_IMAGE_SIZE_VIOLATION    0x0C64U /* vfe780_bus_hw_info+0x34 (cam_vfe_bus_ver3_err_irq_top_half 0xb5ed8) */
 #define IFE780_BUS_OVERFLOW_STATUS         0x0C68U /* vfe780_bus_hw_info+0x38 */
 #define IFE780_BUS_CONS_VIOLATION_STATUS   0x0C70U /* vfe780_bus_hw_info+0x3c (cam_vfe_bus_ver3_err_irq_top_half 0xb5ef0) */
+#define IFE780_BUS_DEBUG_STATUS_TOP_CFG    0x0CD4U /* vfe780_bus_hw_info.common_reg.debug_status_top_cfg */
+#define IFE780_BUS_DEBUG_STATUS_TOP        0x0CD8U /* vfe780_bus_hw_info.common_reg.debug_status_top */
 #define IFE780_BUS_TEST_BUS_CTRL           0x0CDCU
 
 /* Exact VFE780 BUS_IRQ_STATUS_0 bits (camera.ko .data+0x308d4 & cam_vfe_bus_ver3_err_irq_bottom_half 0xb5fb8):
