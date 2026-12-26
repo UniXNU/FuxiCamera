@@ -2161,6 +2161,7 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
             pxl.decode_format = (active_dt == CSID780_DT_RAW12) ? CSID780_DECODE_RAW12 : CSID780_DECODE_RAW10;
             pxl.is_cphy       = d->is_cphy;
             pxl.ts_stb_eof    = 0U; /* Latch 19.2 MHz QTimer on SOF */
+            pxl.bayer_hw      = (uint8_t)qcom_cam_ife780_bayer_hw_phase(d->bayer_fmt);
             if (hw->route.is_dual_ife) {
                 const QcomCamIfe780StripeGeom *sg = (c == 0U) ? &hw->stripe_plan.left : &hw->stripe_plan.right;
                 pxl.h_crop_en   = 1U;

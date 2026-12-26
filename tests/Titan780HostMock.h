@@ -765,7 +765,7 @@ extern "C" void qcom_cam_host_mmio_write_hook(uint32_t region, uint32_t off, uin
         uint64_t pa = 0ULL;
         uint32_t sz = 0U;
         if (qcom_cam_hw_region_info(region, &pa, &sz) == 0) {
-            if (off == IFE780_GLOBAL_RESET_CMD) {
+            if (off == IFE780_GLOBAL_RESET_CMD && val == IFE780_GLOBAL_RESET_ALL) {
                 if (uint32_t *st = regWord(pa, IFE780_TOP_IRQ_STATUS_0)) *st = 0x80000000U;
             } else if (off == IFE780_BUS_IRQ_CMD && val == 1U) {
                 if (uint32_t *s0 = regWord(pa, IFE780_BUS_IRQ_STATUS_0)) {

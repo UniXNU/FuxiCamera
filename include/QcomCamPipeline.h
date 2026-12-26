@@ -56,16 +56,16 @@ extern "C" {
 #define QCOM_CAM_LUT_OFF_IHIST_ZERO   0x2000U /* 1 KiB zeroed DMI init buffer for IFEIHist (0xC008) */
 #define QCOM_CAM_LUT_SLAB_BYTES       0x4000U /* 16 KiB */
 
-/* Hardware 3A / AFD / CAF10 / LTM / FD Stats slab (CB_IFE WB-IS) */
-#define QCOM_CAM_STATS_OFF_AEC_BE     0x00000U /* 16x16 x 24B = 6,144 B */
-#define QCOM_CAM_STATS_OFF_AWB_BG     0x02000U /* 64x48 x 24B = 73,728 B */
-#define QCOM_CAM_STATS_OFF_CAF10      0x16000U /* 16x12 x 32B = 6,144 B */
-#define QCOM_CAM_STATS_OFF_RS16       0x18000U /* 8x256 up to 16B/cell = 32,768 B (0x18000..0x20000) */
-#define QCOM_CAM_STATS_OFF_LTM_DC     0x20000U /* 15x13 x  4B =   780 B */
-#define QCOM_CAM_STATS_OFF_BHIST      0x21000U /* 4,096 B */
-#define QCOM_CAM_STATS_OFF_IHIST      0x22000U /* 2,048 B */
-#define QCOM_CAM_STATS_OFF_FD_Y8      0x24000U /* 640x480 = 307,200 B (0x4B000 -> 0x6F000) */
-#define QCOM_CAM_STATS_SLAB_BYTES     0x74000U /* 464 KiB (16 KiB aligned) */
+/* Hardware 3A / AFD / CAF10 / LTM / FD Stats slab (CB_IFE WB-IS) — non-overlapping 4 KiB-aligned regions */
+#define QCOM_CAM_STATS_OFF_AEC_BE     0x00000U /* 16x16 x 24B = 6,144 B (32 KiB slot) */
+#define QCOM_CAM_STATS_OFF_AWB_BG     0x08000U /* up to 64x48 x 64B (256 KiB slot: 0x08000..0x48000) */
+#define QCOM_CAM_STATS_OFF_CAF10      0x48000U /* 16x12 x 32B = 6,144 B (32 KiB slot) */
+#define QCOM_CAM_STATS_OFF_RS16       0x50000U /* 8x256 up to 16B/cell = 32,768 B (0x50000..0x58000) */
+#define QCOM_CAM_STATS_OFF_LTM_DC     0x58000U /* 15x13 x  4B =   780 B */
+#define QCOM_CAM_STATS_OFF_BHIST      0x59000U /* 4,096 B */
+#define QCOM_CAM_STATS_OFF_IHIST      0x5A000U /* 2,048 B */
+#define QCOM_CAM_STATS_OFF_FD_Y8      0x5C000U /* 640x480 = 307,200 B (0x4B000 -> 0xA7000) */
+#define QCOM_CAM_STATS_SLAB_BYTES     0xB0000U /* 704 KiB (16 KiB aligned) */
 
 /* ICP IPE/BPS Indirect Command / Striping / ICA / IQ / Scratch slab (CB_ICP SHARED_ICP 32-bit WB-IS) */
 #define QCOM_CAM_IPE_INFLIGHT_SLOTS     4U

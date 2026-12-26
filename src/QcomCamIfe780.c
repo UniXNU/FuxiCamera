@@ -77,8 +77,7 @@ static const uint32_t kIfe780SafeBypassRegs[] QCOM_CAM_RO_DATA = {
     0x3D58U, 0x3D5CU, 0x3D60U,
     /* BC101 */
     0x3F60U, 0x3F64U, 0x3F68U,
-    /* COMPDECOMP20 */
-    0x4160U,
+    /* NOTE: COMPDECOMP20 (0x4160) reset default is 0x04 on SM8550 silicon — do NOT overwrite with 0! */
     /* GIC311 */
     0x4758U, 0x475CU, 0x4760U,
     /* BPCABF411 */
@@ -1013,8 +1012,10 @@ int qcom_cam_ife780_emit_mnds23(QcomCamCdmBuf *buf, uint32_t mnds_base,
     if (out_w > in_w || out_h > in_h) return -2;
 
     /* Exact Xiaomi 13 camera.qcom.so camxifemnds23titan680.cpp (0xf04c68..0xf05d60) 10-reg layout:
-     *   +0x00 MODULE_CFG:   bit[0]=EN (1 iff downscaling), bit[8]=PRE_CROP_EN
-     *   +0x04 CONFIG:       bit[9]=H_EN, bit[10]=V_EN
+     *   +0x00 MODULE_CFG:   bit[0]=EN (ALWAYS 1 for active output paths even at 1:1 per 0xf04e30 & 0xf05d24,
+     *                       live-verified on SM8550: MNDS_Y OFF -> 0x0c70=1, MNDS_Y ON -> 0x0c70=0),
+     *                       bit[8]=PRE_CROP_EN
+     *   +0x04 CONFIG:       bit[9]=H_EN (1), bit[10]=V_EN (1)
      *   +0x08 IN_SIZE:      [29:16]=(in_w-1), [13:0]=(in_h-1)  (verified 0xf04dd0, 0xf05008, 0xf05cd8!)
      *   +0x0C H_PHASE_STEP: [31:30]=h_reso, [28:0]=Q21 step (in_w / out_w)
      *   +0x10 H_PHASE_INIT: [28:0]=Q21 phase init
@@ -1023,11 +1024,9 @@ int qcom_cam_ife780_emit_mnds23(QcomCamCdmBuf *buf, uint32_t mnds_base,
      *   +0x1C PRE_CROP_V:   [29:16]=first_y, [13:0]=last_y (0 when pre_crop disabled)
      *   +0x20 PRE_CROP_H:   [29:16]=first_x, [13:0]=last_x
      *   +0x24 AA_WEIGHT:    [19:16]=aa_h, [3:0]=aa_v */
-    const uint32_t h_en = (out_w < in_w) ? 1U : 0U;
-    const uint32_t v_en = (out_h < in_h) ? 1U : 0U;
     const uint32_t pre_crop_en = (h_pixel_offset != 0U) ? 1U : 0U;
-    const uint32_t mod_cfg = ((h_en || v_en) ? 1U : 0U) | (pre_crop_en << 8);
-    const uint32_t cfg_reg = (h_en << 9) | (v_en << 10);
+    const uint32_t mod_cfg = 1U | (pre_crop_en << 8);
+    const uint32_t cfg_reg = (1U << 9) | (1U << 10);
 
     const uint32_t h_reso = ife780_mnds_interp_reso(in_w, out_w);
     const uint32_t v_reso = ife780_mnds_interp_reso(in_h, out_h);
@@ -1174,15 +1173,14 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
 
         /* 3. IFE TOP core configuration (0x0024..0x002C) + SFE_HDR_MUX (0x6560 = 0 direct CSID)
          *    Verified verbatim in Xiaomi 13 camera.qcom.so IFEPipelineTitan780::SetCommonConfig
-         *    (0xd095ac..0xd09790) & cam_vfe_top_ver4.c:21,594-611:
+         *    (0xd095ac..0xd09790) & live SM8550 silicon:
          *      bit 0 = 0 (live CSID IPP; 1 is offline Fetch Engine!)
-         *      bits[3:2] = bayer_hw
+         *      bits[3:2] = 0 (INPUT_TYPE = BAYER; 1 = YUV422 — NEVER bayer_hw! Bayer pattern lives in CSID 0x330 & DemuxBLS141 0x3B60)
          *      bit 4 = 0 (ihist_src_sel = default)
          *      bits[9:8] = 0 (DSP_EN = disabled; NOT dual_ife!)
          *      bits[16:13] = 0x1E000 (!vid_ds16_r2pd | !vid_ds4_r2pd | !disp_ds16_r2pd | !disp_ds4_r2pd) */
         uint32_t top_regs[3];
-        top_regs[0] = IFE780_CORE_CFG0_NON_R2PD_MASK |
-                      ((bayer_hw & 0x3U) << IFE780_CORE_CFG0_BAYER_SHIFT);
+        top_regs[0] = IFE780_CORE_CFG0_NON_R2PD_MASK | IFE780_CORE_CFG0_INPUT_BAYER;
         top_regs[1] = 0U; /* CORE_CFG_1 */
         top_regs[2] = 0U; /* THROTTLE_CFG = 0 (unthrottled) */
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_CORE_CFG_0, top_regs, 3U);
@@ -1215,14 +1213,9 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
     }
 
     if ((stage_mask & IFE780_CDM_STAGE_IQ_REGS) != 0U) {
-        /* 4. IFEDemux10 (0x3960, 0x3968..0x396C) — Bayer CFA + unity gains (AWB runs in WB211) */
-        uint32_t demux_cfg = 1U | ((bayer_hw & 0x7U) << 8);
+        /* 4. IFEDemux10 (0x3960): YUV422-only per camera.qcom.so camxifedemux10titan680.cpp — keep disabled (0) for Bayer! */
+        uint32_t demux_cfg = 0U;
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_DEMUX10_CFG, &demux_cfg, 1U);
-        if (rc != 0) return rc;
-        uint32_t demux_gains[2];
-        demux_gains[0] = 0x04000400U; /* Gr=1024, Gb=1024 */
-        demux_gains[1] = 0x04000400U; /* R=1024,  B=1024 */
-        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_DEMUX10_CFG + 0x08U, demux_gains, 2U);
         if (rc != 0) return rc;
 
         /* 5. IFEDemuxBLS141 (0x3B60, 0x3B68..0x3B94) & IFEBLS121 (0x4B60, 0x4B68..0x4B7C) */
@@ -1332,7 +1325,7 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
             if (rc != 0) return rc;
         } else {
             uint32_t lsc_off[3];
-            lsc_off[0] = 0U; lsc_off[1] = 0U; lsc_off[2] = 0U;
+            lsc_off[0] = 0U; lsc_off[1] = 0U; lsc_off[2] = 0x10U; /* Preserve SM8550 silicon reset 0x4360 = 0x10 */
             rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_LSC421_BASE + IFE780_DMI_OFF_LUT_BANK_SEL, lsc_off, 3U);
             if (rc != 0) return rc;
         }
@@ -1357,8 +1350,9 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
             if (rc != 0) return rc;
         }
 
-        /* 8. IFEDemosaic361 (0x5660, 0x5668..0x5674 — MANDATORY Bayer -> RGB) */
-        uint32_t dem_cfg = 0x0000B401U; /* EN|dir_g|dir_rb|dyn_g|luma_chroma_enhance */
+        /* 8. IFEDemosaic361 (0x5660, 0x5668..0x5674 — MANDATORY Bayer -> RGB)
+         *    NEVER set bit 10 (0x0400 = cositedRGB) which halves horizontal width on Titan 780 silicon! */
+        uint32_t dem_cfg = 0x0000B001U; /* EN|dir_g|dir_rb|dyn_g|luma_chroma_enhance (cositedRGB=0) */
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_DEMOSAIC361_CFG, &dem_cfg, 1U);
         if (rc != 0) return rc;
         uint32_t dem_regs[4];
@@ -1549,16 +1543,15 @@ int qcom_cam_ife780_emit_wm_config(QcomCamCdmBuf *buf, const QcomCamIfe780WmCfg 
     const uint32_t base = IFE780_WM_BASE((uint32_t)cfg->wm_id);
     uint32_t packer = IFE780_PACKER_LINEAR_PLAIN8; /* 0x03 = PACKER_FMT_VER3_PLAIN_8_LSB_MSB_10 */
     uint32_t ubwc_mode = IFE780_UBWC_MODE_LINEAR;
-    const uint32_t ubwc_hbb_base = cfg->hbb_is_16 ? IFE780_UBWC_MODE_HBB16_BASE : IFE780_UBWC_MODE_HBB15_BASE;
     if (cfg->fmt == IFE780_FMT_UBWC_NV12) {
         packer    = IFE780_PACKER_UBWC_NV12;
-        ubwc_mode = (cfg->is_chroma_plane ? 0x0400U : 0x0000U) | ubwc_hbb_base;
+        ubwc_mode = cfg->is_chroma_plane ? IFE780_UBWC_MODE_NV12_UV : IFE780_UBWC_MODE_NV12_Y;
     } else if (cfg->fmt == IFE780_FMT_UBWC_NV12_4R) {
         packer    = IFE780_PACKER_UBWC_NV12;
-        ubwc_mode = (cfg->is_chroma_plane ? 0x1400U : 0x1000U) | ubwc_hbb_base;
+        ubwc_mode = cfg->is_chroma_plane ? IFE780_UBWC_MODE_NV12_4R_UV : IFE780_UBWC_MODE_NV12_4R_Y;
     } else if (cfg->fmt == IFE780_FMT_UBWC_TP10) {
         packer    = IFE780_PACKER_UBWC_TP10;
-        ubwc_mode = (cfg->is_chroma_plane ? 0x0C00U : 0x0800U) | ubwc_hbb_base;
+        ubwc_mode = cfg->is_chroma_plane ? IFE780_UBWC_MODE_TP10_UV : IFE780_UBWC_MODE_TP10_Y;
     } else if (cfg->fmt == IFE780_FMT_STATS_PLAIN32) {
         packer    = IFE780_PACKER_PLAIN_32;
     } else if (cfg->fmt == IFE780_FMT_STATS_PLAIN64) {

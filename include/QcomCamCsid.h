@@ -202,6 +202,7 @@ typedef struct QcomCamCsidPxlConfig {
     uint8_t  h_crop_en;
     uint8_t  v_crop_en;
     uint8_t  ts_stb_eof;     /* 0 = latch 19.2 MHz QTimer on SOF (default), 1 = EOF */
+    uint8_t  bayer_hw;       /* Titan 780 CAMIF_FRAME_CFG bits[26:24]: 0=RGGB,1=GRBG,2=BGGR,3=GBRG */
     uint16_t first_pixel;
     uint16_t last_pixel;
     uint16_t first_line;
