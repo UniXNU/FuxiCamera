@@ -137,6 +137,7 @@ extern "C" {
 #define IFE780_COMP_GRP_STATS_BG           6U /* WM14..15-> CSID BUF_DONE bit 6 */
 #define IFE780_COMP_GRP_STATS_CAF          7U /* WM16    -> CSID BUF_DONE bit 7 */
 #define IFE780_COMP_GRP_STATS_RS           9U /* WM18    -> CSID BUF_DONE bit 9 */
+#define IFE780_COMP_GRP_STATS_IHIST        10U /* WM19   -> CSID BUF_DONE bit 10 */
 #define IFE780_COMP_GRP_PDAF               11U /* WM20..22-> CSID BUF_DONE bit 11 */
 
 /* Per-WM base & verified camera.ko offsets */
