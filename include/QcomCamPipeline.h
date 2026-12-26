@@ -357,6 +357,11 @@ typedef struct QcomCamHwFaultDiag {
     uint32_t vfe0_wm0_addr;
     uint32_t vfe0_wm0_img0;
     uint32_t vfe0_wm4_cfg;
+    uint32_t vfe0_top_st1;
+    uint32_t vfe0_ipp_viol;
+    uint32_t vfe0_diag_fc;
+    uint32_t vfe0_wm0_dbg0;
+    uint32_t vfe0_wm0_dbg1;
 } QcomCamHwFaultDiag;
 
 /* Per-stream internal WB-IS hardware DMA workspace attached before start_hw_zero_copy */

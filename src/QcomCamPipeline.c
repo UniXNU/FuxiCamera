@@ -523,9 +523,9 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
          * RT-CDM section as a sequential spec-standard BL and wait for inline GEN_IRQ
          * completion (~50 us each) so every hardware block is individually verified. */
         uint32_t grp_masks[IFE780_COMP_GROUP_COUNT] = { 0U, 0U, 0U, 0U, 0U };
-        /* Exact Titan 780 VFE BUS_IRQ_MASK_0 (camera.ko .data+0x308d4): IPP RUP_DONE + ERR_MASK (0xD0000001).
+        /* Exact Titan 780 VFE BUS_IRQ_MASK_0 (cam_vfe780.h): ERR_MASK (0xD0000000).
          * COMP_GRP 0..11 BUF_DONE IRQs are routed via CSID780_BUF_DONE_IRQ_MASK (0x0090)! */
-        uint32_t irq_mask0 = IFE780_BUS_IRQ0_RUP_DONE | IFE780_BUS_IRQ0_ERR_MASK;
+        uint32_t irq_mask0 = IFE780_BUS_IRQ0_ERR_MASK;
         int rc = 0;
 
         if (staged_init) {
@@ -3193,6 +3193,11 @@ void qcom_cam_pipeline_snapshot_hw_fault(QcomCamPipeline *p, int include_vfe_cdm
             hf->vfe0_wm0_addr    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_IMAGE_ADDR);
             hf->vfe0_wm0_img0    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_IMAGE_CFG_0);
             hf->vfe0_wm4_cfg     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(4U) + IFE780_WM_CFG);
+            hf->vfe0_top_st1     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_TOP_IRQ_STATUS_1);
+            hf->vfe0_ipp_viol    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_IPP_VIOLATION_STATUS);
+            hf->vfe0_diag_fc     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_DIAG_FRM_CNT_STATUS_0);
+            hf->vfe0_wm0_dbg0    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_DEBUG_STATUS_0);
+            hf->vfe0_wm0_dbg1    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_DEBUG_STATUS_1);
             hf->vfe_snap_valid = 1U;
             break;
         }

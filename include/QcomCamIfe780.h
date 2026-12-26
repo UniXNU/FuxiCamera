@@ -63,9 +63,19 @@ extern "C" {
 #define IFE780_TOP_IRQ_STATUS_1            0x0048U
 #define IFE780_TOP_IRQ_SET_0               0x004CU
 #define IFE780_TOP_IRQ0_BUS_WR             (1U << 0) /* top_irq_shift = 0 (vfe780_bus_hw_info+0x1ab0) */
-#define IFE780_TOP_BUS_OVERFLOW_STATUS     0x0050U
-#define IFE780_TOP_VIOLATION_STATUS        0x0054U
-#define IFE780_WAIT_TRIGGER                0x0090U /* Dual-IFE CDM master sync trigger */
+#define IFE780_TOP_IRQ0_ERR_MASK           0x0007F1D0U /* vfe780_pp_common_reg_data.error_irq_mask */
+#define IFE780_TOP_IRQ1_PP_SOF             (1U << 0) /* vfe780_pp_common_reg_data.sof_irq_mask (STATUS_1) */
+#define IFE780_TOP_IRQ1_PP_EOF             (1U << 1) /* vfe780_pp_common_reg_data.eof_irq_mask (STATUS_1) */
+#define IFE780_DIAG_CONFIG                 0x0050U /* vfe780_top_common_reg.diag_config (1 = enable) */
+#define IFE780_DIAG_FRM_CNT_STATUS_0       0x005CU /* vfe780_top_common_reg.diag_frm_cnt_status_0 */
+#define IFE780_IPP_VIOLATION_STATUS        0x0064U /* vfe780_top_common_reg.ipp_violation_status */
+#define IFE780_PERIOD_CFG                  0x008CU /* vfe780_top_common_reg.period_cfg (0 = every frame) */
+#define IFE780_IRQ_SUB_PATTERN_CFG         0x0090U /* vfe780_top_common_reg.irq_sub_pattern_cfg (1 = every frame) */
+#define IFE780_EPOCH_HEIGHT_CFG            0x009CU /* vfe780_top_common_reg.epoch_height_cfg */
+#define IFE780_TOP_DEBUG_CFG               0x00FCU /* vfe780_top_common_reg.top_debug_cfg (3 = enable) */
+#define IFE780_TOP_BUS_OVERFLOW_STATUS     IFE780_DIAG_CONFIG
+#define IFE780_TOP_VIOLATION_STATUS        IFE780_IPP_VIOLATION_STATUS
+#define IFE780_WAIT_TRIGGER                IFE780_IRQ_SUB_PATTERN_CFG
 #define IFE780_SFE_HDR_MUX_CFG             0x6560U /* 0x0 = direct CSID IPP (no SFE) */
 
 /* IFE_CORE_CFG_0 bitfields (IFEPipelineTitan780::SetCommonConfig 0xd09780) */
@@ -134,8 +144,9 @@ extern "C" {
 #define IFE780_WM_IMAGE_CFG_1              0x10U /* h_init (stripe X offset in bytes) */
 #define IFE780_WM_IMAGE_CFG_2              0x14U /* stride (16B-aligned linear, 128/256B UBWC) */
 #define IFE780_WM_PACKER_CFG               0x18U
-#define IFE780_WM_UBWC_FRAME_HDR           0x1CU /* UBWC clients 0,1,4,5 (vfe780_ubwc_regs_client_*[8]) */
-#define IFE780_WM_BW_LIMITER               0x28U /* vfe780_bus_hw_info WM[n].w[9] = +0x28 (0 on WM2,3,6,7,9) */
+#define IFE780_WM_BW_LIMITER               0x1CU /* vfe780_bus_hw_info.bw_limiter_addr / ubwc_regs.bw_limit */
+#define IFE780_WM_UBWC_FRAME_HDR           IFE780_WM_BW_LIMITER
+#define IFE780_WM_FRAME_HDR_CFG            0x28U /* vfe780_bus_hw_info.frame_header_cfg */
 #define IFE780_WM_IRQ_SUB_PER              0x30U
 #define IFE780_WM_IRQ_SUB_PAT              0x34U
 #define IFE780_WM_FRAMEDROP_PER            0x38U
@@ -150,21 +161,28 @@ extern "C" {
 #define IFE780_WM_UBWC_LOSSY_VAR           0x5CU
 #define IFE780_WM_MMU_PREF_CFG             0x60U /* 1 = enable SMMU prefetch */
 #define IFE780_WM_MMU_PREF_MAX             0x64U /* 0xFFFFFFFF */
-#define IFE780_WM_BURST_LIMIT              0x68U /* 0xF (16-beat AXI bursts) */
+#define IFE780_WM_SYSTEM_CACHE_CFG         0x68U /* vfe780_bus_hw_info.system_cache_cfg (LLCC SCID; leave 0!) */
+#define IFE780_WM_BURST_LIMIT              IFE780_WM_SYSTEM_CACHE_CFG
 #define IFE780_WM_ADDR_CFG                 0x70U /* low-byte (iova & 0xFF); NOTE WM[1] aliases 0x0E70! */
 #define IFE780_WM_DEBUG_STATUS_CFG         0x84U /* vfe780_bus_hw_info WM[n].w[26] = +0x84 (0x0B00) */
+#define IFE780_WM_DEBUG_STATUS_0           0x88U /* vfe780_bus_hw_info.debug_status_0 */
+#define IFE780_WM_DEBUG_STATUS_1           0x8CU /* vfe780_bus_hw_info.debug_status_1 */
 
 #define IFE780_WM_CFG_EN                   (1U << 0)
 #define IFE780_WM_CFG_MODE_2D              (0U << 16)
 #define IFE780_WM_CFG_MODE_1D              (1U << 16)
 
-/* Packer & UBWC 4.0 encodings (camera.qcom.so GetUBWCPackerConfig / GetUBWCModeConfig) */
-#define IFE780_PACKER_LINEAR_PLAIN8        0x00U
-#define IFE780_PACKER_PLAIN16_10           0x01U
-#define IFE780_PACKER_PLAIN16_12           0x02U
-#define IFE780_PACKER_UBWC_NV12            0x03U
-#define IFE780_PACKER_PLAIN32_TP10         0x05U
-#define IFE780_PACKER_UBWC_TP10            0x0BU
+/* Exact cam_vfe_bus_ver3_packer_format (cam_vfe_bus_ver3.c lines 53..72 & 588..641) */
+#define IFE780_PACKER_PLAIN_128            0x00U /* PACKER_FMT_VER3_PLAIN_128 */
+#define IFE780_PACKER_PLAIN_8              0x01U /* PACKER_FMT_VER3_PLAIN_8 */
+#define IFE780_PACKER_LINEAR_PLAIN8        0x03U /* PACKER_FMT_VER3_PLAIN_8_LSB_MSB_10 (NV12 / Y_ONLY / FD) */
+#define IFE780_PACKER_UBWC_NV12            0x03U /* PACKER_FMT_VER3_PLAIN_8_LSB_MSB_10 */
+#define IFE780_PACKER_PLAIN16_10           0x05U /* PACKER_FMT_VER3_PLAIN_16_10BPP */
+#define IFE780_PACKER_PLAIN16_12           0x06U /* PACKER_FMT_VER3_PLAIN_16_12BPP */
+#define IFE780_PACKER_PLAIN_32             0x09U /* PACKER_FMT_VER3_PLAIN_32 (LTM_STATS WM26) */
+#define IFE780_PACKER_PLAIN_64             0x0AU /* PACKER_FMT_VER3_PLAIN_64 (3A/CAF/RS/BHIST/IHIST stats) */
+#define IFE780_PACKER_PLAIN32_TP10         0x0BU /* PACKER_FMT_VER3_TP_10 */
+#define IFE780_PACKER_UBWC_TP10            0x0BU /* PACKER_FMT_VER3_TP_10 */
 
 /* Exact UBWC 4.0 mode_cfg (+0x48) from libcamximageformatutils.so GetUBWCModeConfig (0x17d60):
  *   bits[1:0]  = 0x3 (EN | lossless)
@@ -371,7 +389,9 @@ typedef enum QcomCamIfe780SurfaceFmt {
     IFE780_FMT_LINEAR_Y8       = 1,
     IFE780_FMT_UBWC_NV12       = 2,
     IFE780_FMT_UBWC_NV12_4R    = 3,
-    IFE780_FMT_UBWC_TP10       = 4
+    IFE780_FMT_UBWC_TP10       = 4,
+    IFE780_FMT_STATS_PLAIN32   = 5,
+    IFE780_FMT_STATS_PLAIN64   = 6
 } QcomCamIfe780SurfaceFmt;
 
 typedef struct QcomCamIfe780UbwcLayout {

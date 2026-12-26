@@ -2188,7 +2188,7 @@ public:
         (void)appendU32(f13, sizeof(f13), p13, hf.csid_nonsof_cnt);
         setProperty("H16CamHw13", f13);
 
-        char f14[240];
+        char f14[300];
         f14[0] = '\0';
         size_t p14 = 0U;
         p14 = appendStr(f14, sizeof(f14), p14, "cs0=");
@@ -2201,26 +2201,20 @@ public:
         p14 = appendHex32(f14, sizeof(f14), p14, hf.csid0_dbg0);
         p14 = appendStr(f14, sizeof(f14), p14, "/");
         p14 = appendHex32(f14, sizeof(f14), p14, hf.csid0_dbg1);
-        p14 = appendStr(f14, sizeof(f14), p14, "/");
-        p14 = appendHex32(f14, sizeof(f14), p14, hf.csid0_halt);
-        p14 = appendStr(f14, sizeof(f14), p14, " fd=");
-        p14 = appendHex32(f14, sizeof(f14), p14, hf.csid0_fdrop);
         p14 = appendStr(f14, sizeof(f14), p14, " rxp=");
         p14 = appendHex32(f14, sizeof(f14), p14, hf.csid0_rx_pkts);
-        p14 = appendStr(f14, sizeof(f14), p14, " wr=");
-        p14 = appendHex32(f14, sizeof(f14), p14, hf.csid_wrap0);
         p14 = appendStr(f14, sizeof(f14), p14, " vfe=");
-        p14 = appendHex32(f14, sizeof(f14), p14, hf.vfe0_top_mask0);
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.vfe0_top_st1);
         p14 = appendStr(f14, sizeof(f14), p14, "/");
-        p14 = appendHex32(f14, sizeof(f14), p14, hf.vfe0_bus_mask0);
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.vfe0_ipp_viol);
+        p14 = appendStr(f14, sizeof(f14), p14, "/");
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.vfe0_diag_fc);
         p14 = appendStr(f14, sizeof(f14), p14, " wm0=");
         p14 = appendHex32(f14, sizeof(f14), p14, hf.vfe0_wm0_cfg);
         p14 = appendStr(f14, sizeof(f14), p14, "/");
-        p14 = appendHex32(f14, sizeof(f14), p14, hf.vfe0_wm0_addr);
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.vfe0_wm0_dbg0);
         p14 = appendStr(f14, sizeof(f14), p14, "/");
-        p14 = appendHex32(f14, sizeof(f14), p14, hf.vfe0_wm0_img0);
-        p14 = appendStr(f14, sizeof(f14), p14, " w4=");
-        (void)appendHex32(f14, sizeof(f14), p14, hf.vfe0_wm4_cfg);
+        (void)appendHex32(f14, sizeof(f14), p14, hf.vfe0_wm0_dbg1);
         setProperty("H16CamHw14", f14);
     }
 
