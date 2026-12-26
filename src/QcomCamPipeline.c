@@ -516,12 +516,59 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         }
         pcfg.stripe_geom = sgeom;
 
-        /* Keep CHANGE_BASE on IFEk until all BUS_WR WMs & stats are emitted! */
-        int rc = qcom_cam_ife780_emit_pipeline_cdm(&cbuf, &hw->route, &pcfg, is_sec, 0, 0, 0U);
-        if (rc != 0) return rc;
+        const uint32_t cdm_idx = pipeline_cdm_idx_for_region(core->cdm_region);
+        const int staged_init = (is_initial && !is_sec && p->trace_step != NULL) ? 1 : 0;
 
+        /* Helper: for initial primary IFE bringup with tracing enabled, submit each logical
+         * RT-CDM section as a sequential spec-standard BL and wait for inline GEN_IRQ
+         * completion (~50 us each) so every hardware block is individually verified. */
         uint32_t grp_masks[IFE780_COMP_GROUP_COUNT] = { 0U, 0U, 0U, 0U, 0U };
         uint32_t irq_mask0 = IFE780_BUS_IRQ0_RUP_DONE | IFE780_BUS_IRQ0_OVERFLOW | IFE780_BUS_IRQ0_VIOLATION;
+        int rc = 0;
+
+        if (staged_init) {
+            for (uint32_t stg = 0U; stg < 3U; stg++) {
+                const uint32_t stage_bit = (1U << stg);
+                const uint8_t cookie = (uint8_t)(0xB1U + stg);
+                qcom_cam_cdm_buf_init(&cbuf, words, hw->bufs.cdm_cap_words);
+                rc = qcom_cam_ife780_emit_pipeline_cdm_stages(&cbuf, &hw->route, &pcfg,
+                                                              stage_bit, is_sec, 0, 1, cookie);
+                if (rc != 0) return rc;
+                if (qcom_cam_cdm_buf_bytes(&cbuf) <= 12U) continue;
+                QcomCamCdmBlEntry sbl;
+                sbl.iova     = iova;
+                sbl.byte_len = qcom_cam_cdm_buf_bytes(&cbuf);
+                sbl.arb_en   = 1U;
+                sbl.pad[0] = sbl.pad[1] = sbl.pad[2] = 0U;
+                pipe_trace(p, 3310U + stg * 10U, sbl.iova, sbl.byte_len);
+                rc = qcom_cam_cdm_submit_bl(&p->cdm[cdm_idx], 0U, &sbl, 1U);
+                uint32_t cst = 0U, cusr = 0U;
+                for (uint32_t t = 0U; t < 100U; t++) {
+                    if (p->ops.rd32) {
+                        cst  = p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_IRQ_STATUS(0U));
+                        cusr = p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_USR_DATA);
+                    }
+                    if ((cusr & 0xFFU) == cookie || (cst & 0x00070000U) != 0U) break;
+                    if (p->ops.udelay) p->ops.udelay(p->ops.ctx, 50U);
+                }
+                pipe_trace(p, 3311U + stg * 10U, (uint32_t)rc | ((cst & 0xFFFFU) << 16),
+                           p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_LAST_AHB_ADDR) : 0U);
+                pipe_trace(p, 3312U + stg * 10U,
+                           p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_LAST_BAD_AHB_ADDR) : 0U,
+                           cusr);
+                if (rc != 0) return rc;
+                hw->cdm_submits++;
+            }
+
+            /* BL4: BUS_WR WMs (VIDEO_FULL UBWC TP10 / DISPLAY_FULL + FD_Y8) */
+            qcom_cam_cdm_buf_init(&cbuf, words, hw->bufs.cdm_cap_words);
+            rc = qcom_cam_cdm_emit_change_base(&cbuf, core->ife_cam_base);
+            if (rc != 0) return rc;
+        } else {
+            /* Keep CHANGE_BASE on IFEk until all BUS_WR WMs & stats are emitted! */
+            rc = qcom_cam_ife780_emit_pipeline_cdm(&cbuf, &hw->route, &pcfg, is_sec, 0, 0, 0U);
+            if (rc != 0) return rc;
+        }
 
         if (is_path_a) {
             const uint32_t slot = (hw->bufs.tp10_slots > 0U) ? (tp10_slot % hw->bufs.tp10_slots) : 0U;
@@ -550,6 +597,39 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
                 grp_masks[IFE780_COMP_GRP_FD] = (1U << IFE780_WM_FD_Y);
                 irq_mask0 |= IFE780_BUS_IRQ0_COMP_GRP(IFE780_COMP_GRP_FD);
             }
+        }
+
+        if (staged_init) {
+            rc = qcom_cam_cdm_emit_gen_irq(&cbuf, 0U, 0xB4U, 1);
+            if (rc != 0) return rc;
+            QcomCamCdmBlEntry wbl;
+            wbl.iova     = iova;
+            wbl.byte_len = qcom_cam_cdm_buf_bytes(&cbuf);
+            wbl.arb_en   = 1U;
+            wbl.pad[0] = wbl.pad[1] = wbl.pad[2] = 0U;
+            pipe_trace(p, 3340U, wbl.iova, wbl.byte_len);
+            rc = qcom_cam_cdm_submit_bl(&p->cdm[cdm_idx], 0U, &wbl, 1U);
+            uint32_t cst = 0U, cusr = 0U;
+            for (uint32_t t = 0U; t < 100U; t++) {
+                if (p->ops.rd32) {
+                    cst  = p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_IRQ_STATUS(0U));
+                    cusr = p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_USR_DATA);
+                }
+                if ((cusr & 0xFFU) == 0xB4U || (cst & 0x00070000U) != 0U) break;
+                if (p->ops.udelay) p->ops.udelay(p->ops.ctx, 50U);
+            }
+            pipe_trace(p, 3341U, (uint32_t)rc | ((cst & 0xFFFFU) << 16),
+                       p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_LAST_AHB_ADDR) : 0U);
+            pipe_trace(p, 3342U,
+                       p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_LAST_BAD_AHB_ADDR) : 0U,
+                       cusr);
+            if (rc != 0) return rc;
+            hw->cdm_submits++;
+
+            /* BL5: Hardware 3A/AFD/CAF10/LTM stats + BUS_WR comp_groups */
+            qcom_cam_cdm_buf_init(&cbuf, words, hw->bufs.cdm_cap_words);
+            rc = qcom_cam_cdm_emit_change_base(&cbuf, core->ife_cam_base);
+            if (rc != 0) return rc;
         }
 
         /* Emit hardware 3A/AFD/CAF10/LTM stats on primary IFE core */
@@ -637,68 +717,67 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         rc = qcom_cam_ife780_emit_comp_groups(&cbuf, grp_masks, irq_mask0, 0U);
         if (rc != 0) return rc;
 
+        if (staged_init) {
+            rc = qcom_cam_cdm_emit_gen_irq(&cbuf, 0U, 0xB5U, 1);
+            if (rc != 0) return rc;
+            QcomCamCdmBlEntry sbl;
+            sbl.iova     = iova;
+            sbl.byte_len = qcom_cam_cdm_buf_bytes(&cbuf);
+            sbl.arb_en   = 1U;
+            sbl.pad[0] = sbl.pad[1] = sbl.pad[2] = 0U;
+            pipe_trace(p, 3350U, sbl.iova, sbl.byte_len);
+            rc = qcom_cam_cdm_submit_bl(&p->cdm[cdm_idx], 0U, &sbl, 1U);
+            uint32_t cst = 0U, cusr = 0U;
+            for (uint32_t t = 0U; t < 100U; t++) {
+                if (p->ops.rd32) {
+                    cst  = p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_IRQ_STATUS(0U));
+                    cusr = p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_USR_DATA);
+                }
+                if ((cusr & 0xFFU) == 0xB5U || (cst & 0x00070000U) != 0U) break;
+                if (p->ops.udelay) p->ops.udelay(p->ops.ctx, 50U);
+            }
+            pipe_trace(p, 3351U, (uint32_t)rc | ((cst & 0xFFFFU) << 16),
+                       p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_LAST_AHB_ADDR) : 0U);
+            pipe_trace(p, 3352U,
+                       p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_LAST_BAD_AHB_ADDR) : 0U,
+                       cusr);
+            if (rc != 0) return rc;
+            hw->cdm_submits++;
+
+            /* BL6: Atomic CSID_RUP_AUP_CMD = 0x00010001 + inline GEN_IRQ */
+            qcom_cam_cdm_buf_init(&cbuf, words, hw->bufs.cdm_cap_words);
+        }
+
         /* Atomic CSID_RUP_AUP_CMD = 0x00010001 + inline GEN_IRQ */
         rc = qcom_cam_cdm_emit_csid_rup(&cbuf, core->csid_cam_base, CSID780_RUP_AUP_IPP);
         if (rc != 0) return rc;
         rc = qcom_cam_cdm_emit_gen_irq(&cbuf, 0U, (uint8_t)idx, 1);
         if (rc != 0) return rc;
 
-        const uint32_t cdm_idx = pipeline_cdm_idx_for_region(core->cdm_region);
         QcomCamCdmBlEntry bl;
         bl.iova     = iova;
         bl.byte_len = qcom_cam_cdm_buf_bytes(&cbuf);
         bl.arb_en   = 1U;
         bl.pad[0] = bl.pad[1] = bl.pad[2] = 0U;
-        if (is_initial && !is_sec && p->trace_step) {
-            QcomCamSmmuFaultInfo fi;
-            pipe_zero(&fi, sizeof(fi));
-            if (p->smmu_ready) (void)qcom_cam_smmu_read_fault(&p->smmu, QCOM_CAM_SMMU_CB_CDM, 0, &fi);
-            const uint32_t ccfg = p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_CORE_CFG) : 0U;
-            const uint32_t cen  = p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_CORE_EN) : 0U;
-            pipe_trace(p, 3300U, fi.fsr, (ccfg & 0xFFFFU) | ((cen & 0xFFFFU) << 16));
-            /* First verify minimal 12-byte CHANGE_BASE + GEN_IRQ on alternate CDM bank */
-            const uint32_t probe_bank = bank ^ 1U;
-            if (hw->bufs.cdm_va[probe_bank] && hw->bufs.cdm_iova[probe_bank] != 0U) {
-                QcomCamCdmBuf pbuf;
-                qcom_cam_cdm_buf_init(&pbuf, hw->bufs.cdm_va[probe_bank], 16U);
-                (void)qcom_cam_cdm_emit_change_base(&pbuf, core->ife_cam_base);
-                (void)qcom_cam_cdm_emit_gen_irq(&pbuf, 0U, 0xA5U, 1);
-                QcomCamCdmBlEntry pbl;
-                pbl.iova = hw->bufs.cdm_iova[probe_bank];
-                pbl.byte_len = qcom_cam_cdm_buf_bytes(&pbuf);
-                pbl.arb_en = 1U;
-                pbl.pad[0] = pbl.pad[1] = pbl.pad[2] = 0U;
-                pipe_trace(p, 3301U, pbl.iova, pbl.byte_len);
-                const int prc = qcom_cam_cdm_submit_bl(&p->cdm[cdm_idx], 0U, &pbl, 1U);
-                uint32_t pst = 0U, pusr = 0U;
-                for (uint32_t t = 0U; t < 40U; t++) {
-                    if (p->ops.rd32) {
-                        pst  = p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_IRQ_STATUS(0U));
-                        pusr = p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_USR_DATA);
-                    }
-                    if ((pst & 0x00070006U) != 0U || (pusr & 0xFFU) == 0xA5U) break;
-                    if (p->ops.udelay) p->ops.udelay(p->ops.ctx, 50U);
-                }
-                if (p->smmu_ready) (void)qcom_cam_smmu_read_fault(&p->smmu, QCOM_CAM_SMMU_CB_CDM, 0, &fi);
-                pipe_trace(p, 3302U, (uint32_t)prc | ((pst & 0xFFFFU) << 16), pusr);
-                pipe_trace(p, 3303U, fi.fsr,
-                           p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_CURRENT_USED_AHB_BASE) : 0U);
-            }
-            pipe_trace(p, 331U, bl.iova, bl.byte_len);
+        if (staged_init) {
+            pipe_trace(p, 3360U, bl.iova, bl.byte_len);
         }
         rc = qcom_cam_cdm_submit_bl(&p->cdm[cdm_idx], 0U, &bl, 1U);
-        if (is_initial && !is_sec && p->trace_step) {
-            uint32_t cdm_st = 0U;
-            for (uint32_t t = 0U; t < 20U; t++) {
-                if (p->ops.rd32) cdm_st = p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_IRQ_STATUS(0U));
-                if ((cdm_st & 0x00070006U) != 0U) break;
+        if (staged_init) {
+            uint32_t cdm_st = 0U, cusr = 0U;
+            for (uint32_t t = 0U; t < 100U; t++) {
+                if (p->ops.rd32) {
+                    cdm_st = p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_IRQ_STATUS(0U));
+                    cusr   = p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_USR_DATA);
+                }
+                if ((cusr & 0xFFU) == (uint8_t)idx || (cdm_st & 0x00070000U) != 0U) break;
                 if (p->ops.udelay) p->ops.udelay(p->ops.ctx, 50U);
             }
-            pipe_trace(p, 332U, (uint32_t)rc | ((cdm_st & 0xFFFFU) << 16),
+            pipe_trace(p, 3361U, (uint32_t)rc | ((cdm_st & 0xFFFFU) << 16),
                        p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_LAST_AHB_ADDR) : 0U);
-            pipe_trace(p, 333U,
+            pipe_trace(p, 3362U,
                        p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_LAST_BAD_AHB_ADDR) : 0U,
-                       p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_DEBUG_STATUS) : 0U);
+                       cusr);
         }
         if (rc != 0) return rc;
         hw->cdm_submits++;

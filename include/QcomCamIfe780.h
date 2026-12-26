@@ -683,6 +683,11 @@ void     qcom_cam_ife780_pack_gamma151_lut(QcomCamSensorId sensor_id,
 int      qcom_cam_ife780_cst12_regs(QcomCamIfe780ColorSpace cs, uint32_t out_regs[18]);
 
 /* RT-CDM 2.1 Full IFE 780 IPP & BUS_WR Command Buffer Emitters */
+#define IFE780_CDM_STAGE_TOP      (1U << 0) /* safe-bypass + CORE_CFG_0..2 + SFE_HDR_MUX */
+#define IFE780_CDM_STAGE_IQ_REGS  (1U << 1) /* DEMUX10..CST12 + output paths + WAIT_TRIGGER */
+#define IFE780_CDM_STAGE_DMI_LUTS (1U << 2) /* LSC421 + GAMMA151 DMI LUT uploads */
+#define IFE780_CDM_STAGE_ALL      (IFE780_CDM_STAGE_TOP | IFE780_CDM_STAGE_IQ_REGS | IFE780_CDM_STAGE_DMI_LUTS)
+
 uint32_t qcom_cam_ife780_wm_addr_cfg_off(uint8_t wm_id);
 int      qcom_cam_ife780_emit_safe_bypass(QcomCamCdmBuf *buf);
 int      qcom_cam_ife780_emit_mnds23(QcomCamCdmBuf *buf, uint32_t mnds_base,
@@ -690,6 +695,11 @@ int      qcom_cam_ife780_emit_mnds23(QcomCamCdmBuf *buf, uint32_t mnds_base,
                                      uint32_t out_w, uint32_t out_h,
                                      uint32_t h_pixel_offset, uint32_t h_phase_init_override,
                                      int use_phase_override, int is_chroma);
+int      qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIfe780Route *route,
+                                                  const QcomCamIfe780PipeCfg *cfg,
+                                                  uint32_t stage_mask,
+                                                  int is_secondary_stripe, int emit_csid_rup,
+                                                  int emit_gen_irq, uint8_t irq_cookie);
 int      qcom_cam_ife780_emit_pipeline_cdm(QcomCamCdmBuf *buf, const QcomCamIfe780Route *route,
                                            const QcomCamIfe780PipeCfg *cfg,
                                            int is_secondary_stripe, int emit_csid_rup,
