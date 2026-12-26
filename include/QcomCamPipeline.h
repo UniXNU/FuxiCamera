@@ -53,18 +53,19 @@ extern "C" {
 #define QCOM_CAM_LUT_OFF_GAMMA_G      0x1000U
 #define QCOM_CAM_LUT_OFF_GAMMA_B      0x1400U
 #define QCOM_CAM_LUT_OFF_LTM_LA       0x1800U
+#define QCOM_CAM_LUT_OFF_IHIST_ZERO   0x2000U /* 1 KiB zeroed DMI init buffer for IFEIHist (0xC008) */
 #define QCOM_CAM_LUT_SLAB_BYTES       0x4000U /* 16 KiB */
 
 /* Hardware 3A / AFD / CAF10 / LTM / FD Stats slab (CB_IFE WB-IS) */
 #define QCOM_CAM_STATS_OFF_AEC_BE     0x00000U /* 16x16 x 24B = 6,144 B */
 #define QCOM_CAM_STATS_OFF_AWB_BG     0x02000U /* 64x48 x 24B = 73,728 B */
 #define QCOM_CAM_STATS_OFF_CAF10      0x16000U /* 16x12 x 32B = 6,144 B */
-#define QCOM_CAM_STATS_OFF_RS16       0x18000U /* 8x256 x  4B = 8,192 B */
-#define QCOM_CAM_STATS_OFF_LTM_DC     0x1C000U /* 15x13 x  4B =   780 B */
-#define QCOM_CAM_STATS_OFF_BHIST      0x1D000U /* 4,096 B */
-#define QCOM_CAM_STATS_OFF_IHIST      0x1E000U /* 2,048 B */
-#define QCOM_CAM_STATS_OFF_FD_Y8      0x20000U /* 640x480 = 307,200 B (0x4B000) */
-#define QCOM_CAM_STATS_SLAB_BYTES     0x70000U /* 448 KiB (16 KiB aligned) */
+#define QCOM_CAM_STATS_OFF_RS16       0x18000U /* 8x256 up to 16B/cell = 32,768 B (0x18000..0x20000) */
+#define QCOM_CAM_STATS_OFF_LTM_DC     0x20000U /* 15x13 x  4B =   780 B */
+#define QCOM_CAM_STATS_OFF_BHIST      0x21000U /* 4,096 B */
+#define QCOM_CAM_STATS_OFF_IHIST      0x22000U /* 2,048 B */
+#define QCOM_CAM_STATS_OFF_FD_Y8      0x24000U /* 640x480 = 307,200 B (0x4B000 -> 0x6F000) */
+#define QCOM_CAM_STATS_SLAB_BYTES     0x74000U /* 464 KiB (16 KiB aligned) */
 
 /* ICP IPE/BPS Indirect Command / Striping / ICA / IQ / Scratch slab (CB_ICP SHARED_ICP 32-bit WB-IS) */
 #define QCOM_CAM_IPE_INFLIGHT_SLOTS     4U
@@ -388,6 +389,14 @@ typedef struct QcomCamHwFaultDiag {
     uint32_t vfe0_pre_mod[5];    /* 0x3960, 0x3B60, 0x4360, 0x4560, 0x4B60 */
     uint32_t vfe0_td_extra[4];   /* TOP_DEBUG[1, 2, 11, 12] */
     uint32_t vfe0_wm0_more[6];   /* WM0: frame_incr, h_init, fdrop_per, fdrop_pat, meta_addr, meta_cfg */
+    /* H16CamHw19: CSID0 format-measure/RUP/CAMIF + VFE0 LSC/MNDS/stats WM14/WM18 readbacks */
+    uint32_t csid0_rup_aup;      /* CSID0 0x0018 RUP_AUP_CMD */
+    uint32_t csid0_fdrop_per;    /* CSID0 0x0378 FRM_DROP_PER */
+    uint32_t csid0_fmt_meas[3];  /* CSID0 0x038C, 0x0390, 0x0394 FMT_MEAS0..2 */
+    uint32_t vfe0_diag_fc1;      /* VFE0 0x0060 DIAG_FRM_CNT_STATUS_1 */
+    uint32_t vfe0_wm14_18[2];    /* WM14 (AWB_BG) & WM18 (RS16) ADDR_STATUS_0 */
+    uint32_t vfe0_lsc_rb[4];     /* VFE0 0x4358, 0x4368, 0x436C, 0x4370 */
+    uint32_t vfe0_mnds_rb[4];    /* VFE0 0x9864, 0x9868, 0x9A64, 0x9A68 */
 } QcomCamHwFaultDiag;
 
 /* Per-stream internal WB-IS hardware DMA workspace attached before start_hw_zero_copy */
@@ -491,6 +500,7 @@ typedef struct QcomCamStreamHwState {
     uint8_t                  ife_rearm_needed;  /* 1 when VFE_ISR advanced without prior SOF pre-arm */
     uint32_t                 next_req_id;
     uint32_t                 afd_hz;
+    uint32_t                 cdm_seq;
     uint32_t                 cdm_submits;
     uint32_t                 ife_frames;
     uint32_t                 ipe_frames;

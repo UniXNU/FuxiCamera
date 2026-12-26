@@ -2332,6 +2332,36 @@ public:
             p18 = appendHex32(f18, sizeof(f18), p18, hf.vfe0_wm0_more[k]);
         }
         setProperty("H16CamHw18", f18);
+
+        char f19[360];
+        f19[0] = '\0';
+        size_t p19 = 0U;
+        p19 = appendStr(f19, sizeof(f19), p19, "rup=");
+        p19 = appendHex32(f19, sizeof(f19), p19, hf.csid0_rup_aup);
+        p19 = appendStr(f19, sizeof(f19), p19, "/");
+        p19 = appendHex32(f19, sizeof(f19), p19, hf.csid0_fdrop_per);
+        p19 = appendStr(f19, sizeof(f19), p19, " fm=");
+        for (uint32_t k = 0U; k < 3U; ++k) {
+            if (k > 0U) p19 = appendStr(f19, sizeof(f19), p19, "/");
+            p19 = appendHex32(f19, sizeof(f19), p19, hf.csid0_fmt_meas[k]);
+        }
+        p19 = appendStr(f19, sizeof(f19), p19, " fc1=");
+        p19 = appendHex32(f19, sizeof(f19), p19, hf.vfe0_diag_fc1);
+        p19 = appendStr(f19, sizeof(f19), p19, " w148=");
+        p19 = appendHex32(f19, sizeof(f19), p19, hf.vfe0_wm14_18[0]);
+        p19 = appendStr(f19, sizeof(f19), p19, "/");
+        p19 = appendHex32(f19, sizeof(f19), p19, hf.vfe0_wm14_18[1]);
+        p19 = appendStr(f19, sizeof(f19), p19, " lsc=");
+        for (uint32_t k = 0U; k < 4U; ++k) {
+            if (k > 0U) p19 = appendStr(f19, sizeof(f19), p19, "/");
+            p19 = appendHex32(f19, sizeof(f19), p19, hf.vfe0_lsc_rb[k]);
+        }
+        p19 = appendStr(f19, sizeof(f19), p19, " mn=");
+        for (uint32_t k = 0U; k < 4U; ++k) {
+            if (k > 0U) p19 = appendStr(f19, sizeof(f19), p19, "/");
+            p19 = appendHex32(f19, sizeof(f19), p19, hf.vfe0_mnds_rb[k]);
+        }
+        setProperty("H16CamHw19", f19);
     }
 
     void noteCmdFail(uint16_t opcode, uint32_t size, int32_t rc) {

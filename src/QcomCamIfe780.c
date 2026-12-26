@@ -93,9 +93,10 @@ static const uint32_t kIfe780SafeBypassRegs[] QCOM_CAM_RO_DATA = {
     0x5A58U, 0x5A5CU, 0x5A60U,
     /* UVGamma101 */
     0x6358U, 0x635CU, 0x6360U,
-    /* SFE HDR Mux (0 = CSID direct), ChromaUp22, SparsePD, LCR10, OutComp0/1 */
-    0x6560U, 0x6760U, 0x6960U, 0x6B60U, 0x6D60U, 0x6F60U,
-    /* Output paths (GTM_FD_OUT, FD, DISP, DS4/16, VID, DSX, DS3) */
+    /* SFE HDR Mux (0 = CSID direct), ChromaUp22, SparsePD, LCR10 */
+    0x6560U, 0x6760U, 0x6960U, 0x6B60U,
+    /* GTM_FD_OUT (camxifegtmfd131titan680.cpp: 0x7158..0x7160) & output paths (RAW, FD, DISP, DS4/16, VID, DSX, DS3) */
+    0x7158U, 0x715CU, 0x7160U,
     0x7660U,
     0x7860U, 0x7A60U,
     0x8060U, 0x8260U, 0x8860U, 0x8A60U,
@@ -1153,7 +1154,9 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
     if (core->is_lite) return -3; /* Full IPP pipeline applies to Full IFE0/1/2 only */
 
     const uint32_t bayer_hw = qcom_cam_ife780_bayer_hw_phase(cfg->bayer_fmt);
-    const uint32_t bank     = qcom_cam_cdm_next_lut_bank(cfg->frame_seq);
+    /* When skip_dmi_luts is set (per-frame update with unchanged static LSC/Gamma LUTs),
+     * stay on bank 0 (the bank loaded on stream init) and never clobber live DMI SRAM mid-frame. */
+    const uint32_t bank     = cfg->skip_dmi_luts ? 0U : qcom_cam_cdm_next_lut_bank(cfg->frame_seq);
     int rc = 0;
 
     /* 1. CHANGE_BASE(IFEk) whenever emitting any IFE stage */
@@ -1427,7 +1430,7 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
         }
     }
 
-    if ((stage_mask & IFE780_CDM_STAGE_DMI_LUTS) != 0U) {
+    if ((stage_mask & IFE780_CDM_STAGE_DMI_LUTS) != 0U && !cfg->skip_dmi_luts) {
         /* DMI LUT uploads AFTER 0x4358..0x4360 & 0x5F58..0x5F60 headers (exact camera.qcom.so order) */
         if (cfg->enable_lsc) {
             if (cfg->lsc_grr_iova != 0U) {
@@ -2115,24 +2118,34 @@ int qcom_cam_ife780_emit_bhist_stats(QcomCamCdmBuf *buf, int is_bhist0, uint32_t
     return rc;
 }
 
-int qcom_cam_ife780_emit_ihist_stats(QcomCamCdmBuf *buf, uint32_t in_w, uint32_t in_h,
-                                     uint32_t lut_bank, uint64_t dma_iova)
+int qcom_cam_ife780_emit_ihist_stats_ex(QcomCamCdmBuf *buf, uint32_t in_w, uint32_t in_h,
+                                        uint32_t lut_bank, uint32_t dmi_zero_iova,
+                                        uint64_t dma_iova)
 {
     if (!buf || in_w == 0U || in_h == 0U) return -1;
     const uint32_t bank = lut_bank & 1U;
-    /* Exact Xiaomi 13 camera.qcom.so IFEIHist (0xeff364..0xeff49c): 0xC060, 0xC068..0xC06C, 0xC058..0xC05C */
+    /* Exact Xiaomi 13 camera.qcom.so IFEIHist (0xeff364..0xeff49c):
+     *   0xC060 (EN=1) -> 0xC058..0xC05C (bank) -> 4x 1024B DMI zero @ 0xC008 (dmi_sel=1..4) -> 0xC068..0xC06C */
     uint32_t cfg0 = 1U;
     int rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_STATS_IHIST_BASE + IFE780_DMI_OFF_MODULE_CFG, &cfg0, 1U);
     if (rc != 0) return rc;
+
+    uint32_t banks[2] = { bank, bank };
+    rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_STATS_IHIST_BASE + IFE780_DMI_OFF_LUT_BANK_SEL, banks, 2U);
+    if (rc != 0) return rc;
+
+    if (dmi_zero_iova != 0U) {
+        for (uint8_t sel = 1U; sel <= 4U; sel++) {
+            rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, dmi_zero_iova,
+                                       1024U, sel, IFE780_STATS_IHIST_BASE + IFE780_DMI_OFF_CFG);
+            if (rc != 0) return rc;
+        }
+    }
 
     uint32_t win[2];
     win[0] = ((in_w - 1U) & 0x3FFFU) << 16; /* 0xC068 H_CFG */
     win[1] = ((in_h - 1U) & 0x1FFFU) << 16; /* 0xC06C V_CFG */
     rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_STATS_IHIST_BASE + 0x68U, win, 2U);
-    if (rc != 0) return rc;
-
-    uint32_t banks[2] = { bank, bank };
-    rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_STATS_IHIST_BASE + IFE780_DMI_OFF_LUT_BANK_SEL, banks, 2U);
     if (rc != 0) return rc;
 
     if (dma_iova != 0ULL) {
@@ -2149,6 +2162,12 @@ int qcom_cam_ife780_emit_ihist_stats(QcomCamCdmBuf *buf, uint32_t in_w, uint32_t
         rc = qcom_cam_ife780_emit_wm_config(buf, &wm);
     }
     return rc;
+}
+
+int qcom_cam_ife780_emit_ihist_stats(QcomCamCdmBuf *buf, uint32_t in_w, uint32_t in_h,
+                                     uint32_t lut_bank, uint64_t dma_iova)
+{
+    return qcom_cam_ife780_emit_ihist_stats_ex(buf, in_w, in_h, lut_bank, 0U, dma_iova);
 }
 
 int qcom_cam_ife780_emit_ltm_stats(QcomCamCdmBuf *buf, uint32_t in_w, uint32_t in_h,
