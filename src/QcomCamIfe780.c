@@ -1093,6 +1093,20 @@ void qcom_cam_ife780_pack_gamma151_lut(QcomCamSensorId sensor_id,
     }
 }
 
+void qcom_cam_ife780_pack_uvgamma101_lut(uint32_t out_lut[IFE780_UVGAMMA101_ENTRIES])
+{
+    if (!out_lut) return;
+    /* Exact Xiaomi 13 camera.qcom.so UVGamma10CalculateHWSetting (0x10930e4..0x10931d8):
+     *   128 piecewise-linear entries spanning 14-bit [0..16384],
+     *   word[i] = (base14 & 0x3FFF) | (((uint32_t)delta14 & 0x3FFF) << 14).
+     *   Unity 1:1 identity curve: base = i * 128, delta = +128 (0x80) for every entry. */
+    for (uint32_t i = 0U; i < IFE780_UVGAMMA101_ENTRIES; i++) {
+        const uint32_t y0 = (i * 128U) & 0x3FFFU;
+        const uint32_t delta = 128U & 0x3FFFU;
+        out_lut[i] = y0 | (delta << 14);
+    }
+}
+
 void qcom_cam_ife780_pack_dsx_luts(uint32_t out_y[IFE780_DSX_Y_WORDS],
                                    uint32_t out_c[IFE780_DSX_C_WORDS])
 {
@@ -1262,6 +1276,27 @@ int qcom_cam_ife780_emit_mnds23(QcomCamCdmBuf *buf, uint32_t mnds_base,
                                  (h_pixel_offset != 0U) ? 1 : 0);
 }
 
+/* Compute uniform MNDS vertical output height + vertical center-crop start when
+ * output aspect ratio is wider than sensor (e.g. 4:3 -> 16:9).
+ * Matches golden ov32c (3264x2448 -> 1920x1080: scale_h=1440, v_first_y=180) and
+ * keeps chroma MNDS23 vertical downscale <= 8.0x (eliminates 0x0064=0x20 violation). */
+static void ife780_calc_mnds_scale_h(uint32_t in_w, uint32_t in_h,
+                                     uint32_t out_w, uint32_t out_h,
+                                     uint32_t *out_scale_h, uint32_t *out_v_first_y)
+{
+    uint32_t scale_h = out_h;
+    if (in_w > 0U && (uint64_t)in_h * (uint64_t)out_w > (uint64_t)in_w * (uint64_t)out_h) {
+        uint32_t sh = (uint32_t)(((uint64_t)out_w * (uint64_t)in_h) / (uint64_t)in_w);
+        sh &= ~1U;
+        if (sh < out_h) sh = out_h;
+        if (sh > in_h)  sh = in_h;
+        scale_h = sh;
+    }
+    uint32_t v_first_y = (scale_h > out_h) ? (((scale_h - out_h) / 2U) & ~1U) : 0U;
+    if (out_scale_h)   *out_scale_h   = scale_h;
+    if (out_v_first_y) *out_v_first_y = v_first_y;
+}
+
 static int ife780_emit_output_path(QcomCamCdmBuf *buf,
                                    uint32_t mnds_y_base, uint32_t mnds_c_base,
                                    uint32_t rnd_base, uint32_t crop_base,
@@ -1276,18 +1311,26 @@ static int ife780_emit_output_path(QcomCamCdmBuf *buf,
     const uint32_t h_off_c     = stripe ? (uint32_t)stripe->mnds_c_pixel_offset : 0U;
     const int      is_dual     = (stripe != NULL) ? 1 : 0;
 
-    int rc = ife780_emit_mnds23_ex(buf, mnds_y_base, stripe_in_w, in_h, in_w, out_w, out_h,
+    uint32_t scale_h = out_h, v_first_y = 0U;
+    ife780_calc_mnds_scale_h(in_w, in_h, out_w, out_h, &scale_h, &v_first_y);
+    const uint32_t v_last_y  = v_first_y + out_h - 1U;
+    const uint32_t v_first_c = v_first_y / 2U;
+
+    /* Exact Xiaomi 13 golden Dual-IFE MNDS23: PRE_CROP_EN (0x101) is set on BOTH left & right stripes! */
+    int rc = ife780_emit_mnds23_ex(buf, mnds_y_base, stripe_in_w, in_h, in_w, out_w, scale_h,
                                    h_off_y, stripe ? stripe->mnds_y_phase_init : 0U, is_dual,
-                                   (h_off_y != 0U) ? 1 : 0);
+                                   is_dual);
     if (rc != 0) return rc;
 
-    const uint32_t full_cw = (out_w >= 2U) ? (out_w / 2U) : 1U;
-    const uint32_t out_cw  = (eff_out_w >= 2U) ? (eff_out_w / 2U) : 1U;
-    const uint32_t out_ch  = (out_h >= 2U) ? (out_h / 2U) : 1U;
+    const uint32_t full_cw  = (out_w >= 2U) ? (out_w / 2U) : 1U;
+    const uint32_t out_cw   = (eff_out_w >= 2U) ? (eff_out_w / 2U) : 1U;
+    const uint32_t scale_ch = (scale_h >= 2U) ? (scale_h / 2U) : 1U;
+    const uint32_t out_ch   = (out_h >= 2U) ? (out_h / 2U) : 1U;
+    const uint32_t v_last_c = v_first_c + out_ch - 1U;
     if (enable_chroma) {
-        rc = ife780_emit_mnds23_ex(buf, mnds_c_base, stripe_in_w, in_h, in_w, full_cw, out_ch,
+        rc = ife780_emit_mnds23_ex(buf, mnds_c_base, stripe_in_w, in_h, in_w, full_cw, scale_ch,
                                    h_off_c, stripe ? stripe->mnds_c_phase_init : 0U, is_dual,
-                                   (h_off_c != 0U) ? 1 : 0);
+                                   is_dual);
         if (rc != 0) return rc;
     } else {
         uint32_t zero = 0U;
@@ -1304,8 +1347,8 @@ static int ife780_emit_output_path(QcomCamCdmBuf *buf,
                                   ? (uint32_t)stripe->out_crop_last_y
                                   : (eff_out_w - 1U);
     uint32_t crop_y[2];
-    crop_y[0] = (out_h - 1U) & 0x3FFFU; /* +0x08 CROP_V */
-    crop_y[1] = ((cy_first & 0x3FFFU) << 16) | (cy_last & 0x3FFFU); /* +0x0C CROP_H */
+    crop_y[0] = ((v_first_y & 0x3FFFU) << 16) | (v_last_y & 0x3FFFU); /* +0x08 CROP_V */
+    crop_y[1] = ((cy_first & 0x3FFFU) << 16) | (cy_last & 0x3FFFU);   /* +0x0C CROP_H */
     rc = qcom_cam_cdm_emit_reg_cont(buf, crop_base, crop_y, 2U);
     if (rc != 0) return rc;
 
@@ -1328,8 +1371,8 @@ static int ife780_emit_output_path(QcomCamCdmBuf *buf,
                                       ? (uint32_t)stripe->out_crop_last_c
                                       : (out_cw - 1U);
         uint32_t crop_c[2];
-        crop_c[0] = (out_ch - 1U) & 0x3FFFU; /* +0x08 CROP_V */
-        crop_c[1] = ((cc_first & 0x3FFFU) << 16) | (cc_last & 0x3FFFU); /* +0x0C CROP_H */
+        crop_c[0] = ((v_first_c & 0x3FFFU) << 16) | (v_last_c & 0x3FFFU); /* +0x08 CROP_V */
+        crop_c[1] = ((cc_first & 0x3FFFU) << 16) | (cc_last & 0x3FFFU);   /* +0x0C CROP_H */
         rc = qcom_cam_cdm_emit_reg_cont(buf, crop_c_base, crop_c, 2U);
         if (rc != 0) return rc;
 
@@ -1499,10 +1542,11 @@ static int ife780_emit_vid_ds_modules(QcomCamCdmBuf *buf, uint32_t full_w, uint3
 {
     Ife780DsGeom g;
     ife780_calc_ds_geom(full_w, full_h, stripe, &g);
-    uint32_t zeros[9];
-    ife780_zero_mem(zeros, sizeof(zeros));
+    uint32_t zeros24[24];
+    ife780_zero_mem(zeros24, sizeof(zeros24));
 
-    /* VID DSX_Y (0xA058..0xA07C, 0xA080..0xA098, 0xA0C0..0xA0E0) + DSX_C (0xA258..0xA2E0) */
+    /* VID DSX_Y (0xA058..0xA07C, 0xA080..0xA0DC x24, 0xA100..0xA15C x24) + DSX_C (0xA258..0xA2E0)
+     * Exact golden Xiaomi 13 register ranges (verified verbatim in ov32c & imx800 CDM dumps). */
     uint32_t dsx_y[10];
     dsx_y[0] = bank & 1U; dsx_y[1] = bank & 1U; dsx_y[2] = 1U; dsx_y[3] = 0U;
     dsx_y[4] = 0x00030000U; dsx_y[5] = 0x00030000U;
@@ -1511,9 +1555,9 @@ static int ife780_emit_vid_ds_modules(QcomCamCdmBuf *buf, uint32_t full_w, uint3
     dsx_y[9] = ((g.full_h & 0xFFFFU) << 16) | (g.mnds_w & 0xFFFFU);
     int rc = qcom_cam_cdm_emit_reg_cont(buf, 0xA058U, dsx_y, 10U);
     if (rc != 0) return rc;
-    rc = qcom_cam_cdm_emit_reg_cont(buf, 0xA080U, zeros, 7U);
+    rc = qcom_cam_cdm_emit_reg_cont(buf, 0xA080U, zeros24, 24U);
     if (rc != 0) return rc;
-    rc = qcom_cam_cdm_emit_reg_cont(buf, 0xA0C0U, zeros, 9U);
+    rc = qcom_cam_cdm_emit_reg_cont(buf, 0xA100U, zeros24, 24U);
     if (rc != 0) return rc;
 
     uint32_t dsx_c[10];
@@ -1524,9 +1568,9 @@ static int ife780_emit_vid_ds_modules(QcomCamCdmBuf *buf, uint32_t full_w, uint3
     dsx_c[9] = (((g.full_h / 2U) & 0xFFFFU) << 16) | ((g.mnds_w / 2U) & 0xFFFFU);
     rc = qcom_cam_cdm_emit_reg_cont(buf, 0xA258U, dsx_c, 10U);
     if (rc != 0) return rc;
-    rc = qcom_cam_cdm_emit_reg_cont(buf, 0xA280U, zeros, 7U);
+    rc = qcom_cam_cdm_emit_reg_cont(buf, 0xA280U, zeros24, 7U);
     if (rc != 0) return rc;
-    rc = qcom_cam_cdm_emit_reg_cont(buf, 0xA2C0U, zeros, 9U);
+    rc = qcom_cam_cdm_emit_reg_cont(buf, 0xA2C0U, zeros24, 9U);
     if (rc != 0) return rc;
 
     /* RNDCLAMP_DSX Y/C (0xA460 / 0xA660) */
@@ -1554,24 +1598,31 @@ static int ife780_emit_vid_ds_modules(QcomCamCdmBuf *buf, uint32_t full_w, uint3
 }
 
 static int ife780_emit_disp_ds_modules(QcomCamCdmBuf *buf, uint32_t full_w, uint32_t full_h,
+                                       uint32_t v_first_y,
                                        const QcomCamIfe780StripeGeom *stripe)
 {
     Ife780DsGeom g;
     ife780_calc_ds_geom(full_w, full_h, stripe, &g);
+    const uint32_t v_last_y  = v_first_y + g.full_h - 1U;
+    const uint32_t v_first_c = v_first_y / 2U;
+    const uint32_t v_last_c  = v_first_c + (g.full_h / 2U) - 1U;
 
-    /* DISP DS4 Y/C (0x8860/0x8868/0x8904/0x8908 & 0x8A60/0x8B04/0x8B08) */
+    /* DISP DS4 Y/C (0x8860/0x8868/0x8904/0x8908 & 0x8A60/0x8B04/0x8B08)
+     * Exact golden ov32c: 0x8904/0x8B04 apply identical vertical pre-crop as DISP_RNDCLAMP! */
     uint32_t ds4_cfg = 0x00000307U;
     uint32_t ds_flt  = 0x09016C7DU;
     int rc = qcom_cam_cdm_emit_reg_cont(buf, 0x8860U, &ds4_cfg, 1U);
     if (rc != 0) return rc;
     rc = qcom_cam_cdm_emit_reg_cont(buf, 0x8868U, &ds_flt, 1U);
     if (rc != 0) return rc;
-    uint32_t pc4_y[2] = { (g.full_h - 1U) & 0x3FFFU, (g.mnds_w - 1U) & 0x3FFFU };
+    uint32_t pc4_y[2] = { ((v_first_y & 0x3FFFU) << 16) | (v_last_y & 0x3FFFU),
+                          (g.mnds_w - 1U) & 0x3FFFU };
     rc = qcom_cam_cdm_emit_reg_cont(buf, 0x8904U, pc4_y, 2U);
     if (rc != 0) return rc;
     rc = qcom_cam_cdm_emit_reg_cont(buf, 0x8A60U, &ds4_cfg, 1U);
     if (rc != 0) return rc;
-    uint32_t pc4_c[2] = { ((g.full_h / 2U) - 1U) & 0x3FFFU, (g.mnds_w - 1U) & 0x3FFFU };
+    uint32_t pc4_c[2] = { ((v_first_c & 0x3FFFU) << 16) | (v_last_c & 0x3FFFU),
+                          (g.mnds_w - 1U) & 0x3FFFU };
     rc = qcom_cam_cdm_emit_reg_cont(buf, 0x8B04U, pc4_c, 2U);
     if (rc != 0) return rc;
 
@@ -1664,6 +1715,18 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
 
         uint32_t dbg_en = 3U;
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_TOP_DEBUG_CFG, &dbg_en, 1U);
+        if (rc != 0) return rc;
+
+        /* Pre-program BUS_CGC_OVERRIDE, BUS_UBWC_STATIC_CFG (0x1036 HBB=16), and BUS_DEBUG_STATUS
+         * BEFORE any Write Master starts (exact cam_vfe_bus_ver3_start_vfe_out ordering). */
+        uint32_t bus_cgc = IFE780_BUS_CGC_OVERRIDE_ALL;
+        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_BUS_CGC_OVERRIDE, &bus_cgc, 1U);
+        if (rc != 0) return rc;
+        uint32_t ubwc_static = IFE780_UBWC_STATIC_CFG_HBB16;
+        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_BUS_UBWC_STATIC_CFG, &ubwc_static, 1U);
+        if (rc != 0) return rc;
+        uint32_t bus_dbg_en = 1U;
+        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_BUS_DEBUG_STATUS_TOP_CFG, &bus_dbg_en, 1U);
         if (rc != 0) return rc;
     }
 
@@ -1884,30 +1947,44 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_CST12_CFG + 0x08U, cst_regs, 18U);
         if (rc != 0) return rc;
 
+        /* 11b. IFEUVGamma101 (0x6358..0x6360) — ALWAYS enabled in 14/14 golden Xiaomi 13 modes
+         *      right between CST12 and the VID/DISP/FD output branches! */
+        if (cfg->uvgamma_iova != 0U) {
+            uint32_t uvg_hdr[3] = { bank, bank, 1U };
+            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_UVGAMMA101_BASE + IFE780_DMI_OFF_LUT_BANK_SEL,
+                                            uvg_hdr, 3U);
+            if (rc != 0) return rc;
+        }
+
         /* 12. Active Output Scaler/Crop/RoundClamp + DS4/DS16 Paths (exact Xiaomi 13 official topology) */
         if (cfg->enable_disp_out) {
             const uint32_t dw = cfg->disp_out_w ? cfg->disp_out_w : cfg->in_w;
             const uint32_t dh = cfg->disp_out_h ? cfg->disp_out_h : cfg->in_h;
             const QcomCamIfe780StripeGeom *dsg = cfg->disp_stripe_geom ? cfg->disp_stripe_geom : cfg->stripe_geom;
+            uint32_t disp_scale_h = dh, disp_v_first_y = 0U;
+            ife780_calc_mnds_scale_h(cfg->in_w, cfg->in_h, dw, dh, &disp_scale_h, &disp_v_first_y);
             rc = ife780_emit_output_path(buf, IFE780_PATH_DISP_MNDS_Y, IFE780_PATH_DISP_MNDS_C,
                                          IFE780_PATH_DISP_RNDCLAMP, IFE780_PATH_DISP_CROP,
                                          cfg->in_w, cfg->in_h, dw, dh, 1, 0, dsg);
             if (rc != 0) return rc;
             if (cfg->enable_disp_ds) {
-                rc = ife780_emit_disp_ds_modules(buf, dw, dh, dsg);
+                rc = ife780_emit_disp_ds_modules(buf, dw, dh, disp_v_first_y, dsg);
                 if (rc != 0) return rc;
             }
         }
         if (cfg->enable_vid_out) {
             const uint32_t vw = cfg->vid_out_w ? cfg->vid_out_w : cfg->in_w;
             const uint32_t vh = cfg->vid_out_h ? cfg->vid_out_h : cfg->in_h;
+            uint32_t vid_scale_h = vh, vid_v_first_y = 0U;
+            ife780_calc_mnds_scale_h(cfg->in_w, cfg->in_h, vw, vh, &vid_scale_h, &vid_v_first_y);
+            (void)vid_v_first_y;
             rc = ife780_emit_output_path(buf, IFE780_PATH_VID_MNDS_Y, IFE780_PATH_VID_MNDS_C,
                                          IFE780_PATH_VID_RNDCLAMP, IFE780_PATH_VID_CROP,
                                          cfg->in_w, cfg->in_h, vw, vh, 1, cfg->vid_is_10bit ? 1 : 0,
                                          cfg->stripe_geom);
             if (rc != 0) return rc;
             if (cfg->enable_vid_ds) {
-                rc = ife780_emit_vid_ds_modules(buf, vw, vh, bank, cfg->stripe_geom);
+                rc = ife780_emit_vid_ds_modules(buf, vw, vid_scale_h, bank, cfg->stripe_geom);
                 if (rc != 0) return rc;
             }
         }
@@ -1977,6 +2054,13 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
                                            IFE780_MOD_GAMMA151_BASE + IFE780_DMI_OFF_CFG);
                 if (rc != 0) return rc;
             }
+        }
+        /* Mandatory UVGamma101 512B DMI LUT upload (0x01006308, exact golden 14/14 modes!) */
+        if (cfg->uvgamma_iova != 0U) {
+            rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, cfg->uvgamma_iova,
+                                       IFE780_UVGAMMA101_DMI_BYTES, 1U,
+                                       IFE780_MOD_UVGAMMA101_BASE + IFE780_DMI_OFF_CFG);
+            if (rc != 0) return rc;
         }
         /* Mandatory DSX101 polyphase DMI LUT uploads (0xA008 Y H/V 768B, 0xA208 C H/V 384B)
          * present in 14/14 official Xiaomi 13 golden dumps whenever VID DSX is enabled! */
@@ -2088,46 +2172,19 @@ int qcom_cam_ife780_emit_wm_config(QcomCamCdmBuf *buf, const QcomCamIfe780WmCfg 
      *   - 2D line-based WMs: IMAGE_CFG_0 = (height << 16) | width, stride = aligned stride. */
     const uint32_t img_cfg0   = cfg->is_1d_mode ? 0U : (((cfg->height & 0xFFFFU) << 16) | (cfg->width & 0xFFFFU));
     const uint32_t img_stride = cfg->is_1d_mode ? 1U : (cfg->stride & 0xFFFFU);
-    const uint32_t fd_pat = (cfg->framedrop_period > 0U)
-                                ? (cfg->framedrop_pattern ? cfg->framedrop_pattern : 1U)
-                                : 0xFFFFFFFFU;
+    /* Exact Xiaomi 13 camera.ko cam_vfe_bus_ver3_update_hfr:
+     *   irq_subsample_period=0, irq_subsample_pattern=1, framedrop_pattern=1 (NEVER 0xFFFFFFFF!). */
+    const uint32_t fd_pat = cfg->framedrop_pattern ? cfg->framedrop_pattern : 1U;
 
-    /* Core WM registers (+0x04..+0x18: 6 regs) written before enabling +0x00.
-     * Verified verbatim from Xiaomi 13 camera.ko vfe780_bus_hw_info (cam_vfe780.h:966-991):
-     *   - +0x04..+0x18 exist on all 27 WMs (IMAGE_ADDR..PACKER_CFG)
-     *   - +0x1C is bw_limiter_addr (leave 0 = unthrottled)
-     *   - +0x28 is frame_header_cfg (leave 0 = disabled)
-     *   - +0x68 is system_cache_cfg (LLCC SCID — MUST stay 0, NEVER write 0xF!) */
-    uint32_t core_regs[6];
-    core_regs[0] = (uint32_t)(cfg->image_iova >> 8);
-    core_regs[1] = frame_bytes >> 8;
-    core_regs[2] = img_cfg0;
-    core_regs[3] = cfg->h_init & 0xFFFFU;
-    core_regs[4] = img_stride;
-    core_regs[5] = packer;
-    int rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_IMAGE_ADDR, core_regs, 6U);
+    /* 1. Static WM configuration BEFORE pushing frame address FIFO (exact cam_vfe_bus_ver3_start_wm):
+     *    IMAGE_CFG_0 (+0x0C), PACKER_CFG (+0x18), UBWC static (+0x44..+0x5C & +0x1C),
+     *    MMU_PREF (+0x60..+0x64), WM_CFG (+0x00), DEBUG_STATUS_CFG (+0x84).
+     *    CRITICAL: NEVER write UBWC_META_ADDR (+0x40) in linear mode (it pushes a bogus FIFO entry)! */
+    int rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_IMAGE_CFG_0, &img_cfg0, 1U);
+    if (rc != 0) return rc;
+    rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_PACKER_CFG, &packer, 1U);
     if (rc != 0) return rc;
 
-    /* Subsample / framedrop (+0x30..+0x3C) */
-    uint32_t drop_regs[4];
-    drop_regs[0] = 0U;
-    drop_regs[1] = 0xFFFFFFFFU;
-    drop_regs[2] = cfg->framedrop_period;
-    drop_regs[3] = fd_pat;
-    rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_IRQ_SUB_PER, drop_regs, 4U);
-    if (rc != 0) return rc;
-
-    /* UBWC 4.0 registers (+0x40..+0x5C & +0x1C BW_LIMITER) for UBWC-capable clients (WM0,1,4,5).
-     * Verified verbatim against live Xiaomi 13 camera.ko cam_vfe_bus_ver3_config_ubwc_regs:
-     *   +0x40 UBWC_META_ADDR  = meta_iova >> 8
-     *   +0x44 UBWC_META_CFG   = meta_stride ONLY (= sb_cols * 1024)
-     *   +0x48 UBWC_MODE_CFG   = 0x23 (TP10 Y) / 0x33 (TP10 UV)
-     *   +0x4C UBWC_STATS_CTRL = 0
-     *   +0x50 UBWC_CTRL_2     = partial_tile | 0x12 (wide) / 0x02 (<=640)
-     *   +0x54 LOSSY_TH0       = 0x08440000
-     *   +0x58 LOSSY_TH1       = 0x00060608
-     *   +0x5C LOSSY_VAR       = 0
-     *   +0x1C BW_LIMITER      = 0x13 (Y) / 0x27 (UV) */
     if (is_ubwc_capable) {
         const uint32_t ubwc_base_ctrl2 = (cfg->stride >= 2048U || cfg->width >= 1024U) ? 0x12U : 0x02U;
         const uint32_t ctrl2 = is_ubwc
@@ -2135,30 +2192,62 @@ int qcom_cam_ife780_emit_wm_config(QcomCamCdmBuf *buf, const QcomCamIfe780WmCfg 
                                           ? cfg->ubwc_ctrl_2
                                           : (ife780_calc_ubwc_ctrl2(cfg->fmt, cfg->h_init, cfg->width) | ubwc_base_ctrl2))
                                    : 0U;
-        uint32_t ubwc_regs[8];
-        ubwc_regs[0] = is_ubwc ? (uint32_t)(cfg->meta_iova >> 8) : 0U;
-        ubwc_regs[1] = is_ubwc ? cfg->meta_stride : 0U;
-        ubwc_regs[2] = ubwc_mode;
-        ubwc_regs[3] = 0U; /* UBWC_STATS_CTRL */
-        ubwc_regs[4] = ctrl2;
-        ubwc_regs[5] = is_ubwc ? 0x08440000U : 0U; /* LOSSY_TH0 */
-        ubwc_regs[6] = is_ubwc ? 0x00060608U : 0U; /* LOSSY_TH1 */
-        ubwc_regs[7] = 0U; /* LOSSY_VAR */
-        rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_UBWC_META_ADDR, ubwc_regs, 8U);
+        /* Static UBWC regs ONLY (+0x44..+0x5C: 7 regs); +0x40 UBWC_META_ADDR is written below ONLY if is_ubwc! */
+        uint32_t ubwc_static_regs[7];
+        ubwc_static_regs[0] = is_ubwc ? cfg->meta_stride : 0U; /* +0x44 UBWC_META_CFG */
+        ubwc_static_regs[1] = ubwc_mode;                       /* +0x48 UBWC_MODE_CFG */
+        ubwc_static_regs[2] = 0U;                              /* +0x4C UBWC_STATS_CTRL */
+        ubwc_static_regs[3] = ctrl2;                           /* +0x50 UBWC_CTRL_2 */
+        ubwc_static_regs[4] = is_ubwc ? 0x08440000U : 0U;      /* +0x54 LOSSY_TH0 */
+        ubwc_static_regs[5] = is_ubwc ? 0x00060608U : 0U;      /* +0x58 LOSSY_TH1 */
+        ubwc_static_regs[6] = 0U;                              /* +0x5C LOSSY_VAR */
+        rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_UBWC_META_CFG, ubwc_static_regs, 7U);
         if (rc != 0) return rc;
-        if (is_ubwc) {
-            uint32_t bw_lim = cfg->is_chroma_plane ? 0x27U : 0x13U;
-            rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_BW_LIMITER, &bw_lim, 1U);
-            if (rc != 0) return rc;
-        }
+        uint32_t bw_lim = is_ubwc ? (cfg->is_chroma_plane ? 0x27U : 0x13U) : 0U;
+        rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_BW_LIMITER, &bw_lim, 1U);
+        if (rc != 0) return rc;
     }
 
-    /* SMMU prefetch (+0x60..+0x64 ONLY per cam_vfe_bus_ver3_start_wm 1468..1471;
-     * NEVER write +0x68 system_cache_cfg / LLCC SCID!) */
+    /* SMMU prefetch (+0x60..+0x64 ONLY; NEVER write +0x68 system_cache_cfg / LLCC SCID!) */
     uint32_t pref_regs[2];
     pref_regs[0] = 1U;          /* MMU_PREF_CFG */
     pref_regs[1] = 0xFFFFFFFFU; /* MMU_PREF_MAX */
     rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_MMU_PREF_CFG, pref_regs, 2U);
+    if (rc != 0) return rc;
+
+    /* Enable WM_CFG (+0x00) and constraint-error detection (+0x84 = 0x0B00) BEFORE pushing address! */
+    rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_CFG, &wm_cfg, 1U);
+    if (rc != 0) return rc;
+    uint32_t dbg = 0x0B00U;
+    rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_DEBUG_STATUS_CFG, &dbg, 1U);
+    if (rc != 0) return rc;
+
+    /* 2. Subsample / framedrop (+0x30..+0x3C) matching cam_vfe_bus_ver3_update_hfr */
+    uint32_t drop_regs[4];
+    drop_regs[0] = 0U;
+    drop_regs[1] = 1U;
+    drop_regs[2] = cfg->framedrop_period;
+    drop_regs[3] = fd_pat;
+    rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_IRQ_SUB_PER, drop_regs, 4U);
+    if (rc != 0) return rc;
+
+    /* 3. Per-frame WM update in exact cam_vfe_bus_ver3_update_wm order:
+     *    IMAGE_CFG_1 (+0x10 h_init), IMAGE_CFG_2 (+0x14 stride), optional UBWC_META_ADDR (+0x40),
+     *    IMAGE_ADDR (+0x04), ADDR_CFG (+0x70, skip WM1 alias), and FRAME_INCR (+0x08) LAST! */
+    uint32_t geom_regs[2];
+    geom_regs[0] = cfg->h_init & 0xFFFFU;
+    geom_regs[1] = img_stride;
+    rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_IMAGE_CFG_1, geom_regs, 2U);
+    if (rc != 0) return rc;
+
+    if (is_ubwc) {
+        uint32_t meta_addr = (uint32_t)(cfg->meta_iova >> 8);
+        rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_UBWC_META_ADDR, &meta_addr, 1U);
+        if (rc != 0) return rc;
+    }
+
+    uint32_t img_addr = (uint32_t)(cfg->image_iova >> 8);
+    rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_IMAGE_ADDR, &img_addr, 1U);
     if (rc != 0) return rc;
 
     /* Independent addr_cfg (+0x70); for WM[1] (which aliases 0x0E70), skip +0x70 so WM[0]'s 0x0E70 isn't touched! */
@@ -2168,12 +2257,8 @@ int qcom_cam_ife780_emit_wm_config(QcomCamCdmBuf *buf, const QcomCamIfe780WmCfg 
         if (rc != 0) return rc;
     }
 
-    /* Enable WM_CFG (+0x00) then enable constraint-error detection (+0x84 = 0x0B00),
-     * matching cam_vfe_bus_ver3_start_wm (lines 1478..1484). */
-    rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_CFG, &wm_cfg, 1U);
-    if (rc != 0) return rc;
-    uint32_t dbg = 0x0B00U;
-    return qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_DEBUG_STATUS_CFG, &dbg, 1U);
+    uint32_t frm_incr = frame_bytes >> 8;
+    return qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_FRAME_INCR, &frm_incr, 1U);
 }
 
 int qcom_cam_ife780_emit_display_full_iosurface(QcomCamCdmBuf *buf,
@@ -2389,7 +2474,7 @@ int qcom_cam_ife780_emit_fd_nv12_ex(QcomCamCdmBuf *buf, uint64_t y_iova, uint64_
     const uint32_t stride = ife780_align_up(w, 64U);
 
     uint32_t drop_per = 0U;
-    uint32_t drop_pat = 0xFFFFFFFFU;
+    uint32_t drop_pat = 1U;
     if (src_fps >= 2U * IFE780_FD_CADENCE_HZ) {
         const uint32_t div = src_fps / IFE780_FD_CADENCE_HZ;
         drop_per = (div > 1U) ? (div - 1U) : 0U;
@@ -2687,7 +2772,7 @@ int qcom_cam_ife780_emit_rs16_stats(QcomCamCdmBuf *buf, const QcomCamIfe780Rs16C
         wm.stride            = ife780_align_up(tot_bytes, 16U);
         wm.frame_bytes       = tot_bytes;
         wm.framedrop_period  = (cfg->frame_skip > 1U) ? (uint32_t)(cfg->frame_skip - 1U) : 0U;
-        wm.framedrop_pattern = (cfg->frame_skip > 1U) ? 1U : 0xFFFFFFFFU;
+        wm.framedrop_pattern = 1U;
         rc = qcom_cam_ife780_emit_wm_config(buf, &wm);
     }
     return rc;
@@ -2809,8 +2894,9 @@ int qcom_cam_ife780_emit_ihist_stats_win(QcomCamCdmBuf *buf, uint32_t full_w, ui
         }
     }
 
-    uint32_t h_half = (h_width >= 2U) ? (h_width / 2U) : 1U;
+    uint32_t h_half = (((h_width >= 2U) ? (h_width / 2U) : 1U) * 9U) / 10U;
     uint32_t v_half = (((in_h >= 2U) ? (in_h / 2U) : 1U) * 9U) / 10U;
+    if (h_half == 0U) h_half = 1U;
     if (v_half == 0U) v_half = 1U;
     uint32_t win[2];
     win[0] = h_offset & 0x3FFFU; /* 0xC068: [29:16]=v_off(0), [13:0]=h_off */

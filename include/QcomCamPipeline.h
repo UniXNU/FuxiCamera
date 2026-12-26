@@ -56,6 +56,7 @@ extern "C" {
 #define QCOM_CAM_LUT_OFF_IHIST_ZERO   0x2000U /* 1 KiB zeroed DMI init buffer for IFEIHist (0xC008) */
 #define QCOM_CAM_LUT_OFF_DSX_Y        0x2400U /* 768 B (192 words) DSX101 Y polyphase DMI LUT (0xA008) */
 #define QCOM_CAM_LUT_OFF_DSX_C        0x2800U /* 384 B (96 words)  DSX101 C polyphase DMI LUT (0xA208) */
+#define QCOM_CAM_LUT_OFF_UVGAMMA      0x2C00U /* 512 B (128 words) UVGamma101 DMI LUT (0x6308) */
 #define QCOM_CAM_LUT_SLAB_BYTES       0x4000U /* 16 KiB */
 
 /* Hardware 3A / AFD / CAF10 / LTM / FD Stats slab (CB_IFE WB-IS) — non-overlapping 4 KiB-aligned regions */

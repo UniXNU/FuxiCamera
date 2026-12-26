@@ -336,6 +336,8 @@ typedef enum QcomCamIfe780WmId {
 #define IFE780_LSC_DMI_BYTES               884U  /* 0x374 = 221 * 4 B */
 #define IFE780_GAMMA151_ENTRIES            256U
 #define IFE780_GAMMA151_DMI_BYTES          1024U /* 0x400 = 256 * 4 B */
+#define IFE780_UVGAMMA101_ENTRIES          128U
+#define IFE780_UVGAMMA101_DMI_BYTES        512U  /* 0x200 = 128 * 4 B */
 #define IFE780_RS16_MAX_H_NUM              8U
 #define IFE780_RS16_MAX_V_NUM              1024U
 #define IFE780_BG_MAX_H_NUM                64U
@@ -567,6 +569,7 @@ typedef struct QcomCamIfe780PipeCfg {
     uint32_t                gamma_r_iova;
     uint32_t                gamma_g_iova;
     uint32_t                gamma_b_iova;
+    uint32_t                uvgamma_iova;
     uint32_t                dsx_y_iova;
     uint32_t                dsx_c_iova;
     /* Optional custom CCM override (if custom_ccm_valid == 1) */
@@ -760,6 +763,7 @@ void     qcom_cam_ife780_pack_lsc421_luts(const QcomCamLscTable *lsc,
                                           uint32_t out_grid[IFE780_LSC_NODES]);
 void     qcom_cam_ife780_pack_gamma151_lut(QcomCamSensorId sensor_id,
                                            uint32_t out_lut[IFE780_GAMMA151_ENTRIES]);
+void     qcom_cam_ife780_pack_uvgamma101_lut(uint32_t out_lut[IFE780_UVGAMMA101_ENTRIES]);
 #define IFE780_DSX_Y_WORDS            192U
 #define IFE780_DSX_Y_DMI_BYTES        (IFE780_DSX_Y_WORDS * 4U)
 #define IFE780_DSX_C_WORDS            96U

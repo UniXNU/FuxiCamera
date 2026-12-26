@@ -394,6 +394,8 @@ static void pipeline_pack_stream_luts(const QcomCamPipeline *p, uint32_t idx)
     uint32_t *dsx_y = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_DSX_Y / 4U);
     uint32_t *dsx_c = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_DSX_C / 4U);
     qcom_cam_ife780_pack_dsx_luts(dsx_y, dsx_c);
+    uint32_t *uvg = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_UVGAMMA / 4U);
+    qcom_cam_ife780_pack_uvgamma101_lut(uvg);
 }
 
 static int pipeline_peek_zc_target(const QcomCamStreamHwState *hw, QcomCamZeroCopyTarget *out)
@@ -581,6 +583,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             pcfg.gamma_r_iova  = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_R;
             pcfg.gamma_g_iova  = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_G;
             pcfg.gamma_b_iova  = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_B;
+            pcfg.uvgamma_iova  = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_UVGAMMA;
             pcfg.dsx_y_iova    = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_DSX_Y;
             pcfg.dsx_c_iova    = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_DSX_C;
         }
@@ -654,10 +657,15 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             if (rc != 0) return rc;
             grp_masks[IFE780_COMP_GRP_VIDEO_FULL] = (1U << IFE780_WM_VIDEO_FULL_Y) | (1U << IFE780_WM_VIDEO_FULL_C);
             if (pcfg.enable_vid_ds) {
+                uint32_t vid_ds_h = pcfg.vid_out_h;
+                if (in_w > 0U && (uint64_t)in_h * (uint64_t)pcfg.vid_out_w > (uint64_t)in_w * (uint64_t)pcfg.vid_out_h) {
+                    uint32_t sh = (uint32_t)(((uint64_t)pcfg.vid_out_w * (uint64_t)in_h) / (uint64_t)in_w) & ~1U;
+                    if (sh > vid_ds_h && sh <= in_h) vid_ds_h = sh;
+                }
                 rc = qcom_cam_ife780_emit_vid_ds_wms(&cbuf,
                                                      hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_VID_DS4,
                                                      hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_VID_DS16,
-                                                     pcfg.vid_out_w, pcfg.vid_out_h, vid_sgeom);
+                                                     pcfg.vid_out_w, vid_ds_h, vid_sgeom);
                 if (rc != 0) return rc;
                 grp_masks[IFE780_COMP_GRP_VIDEO_FULL] |= (1U << IFE780_WM_VIDEO_DS4) | (1U << IFE780_WM_VIDEO_DS16);
             }
@@ -3154,20 +3162,24 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
 
     /* 5b. Path B SOF Pre-Arm: on Frame N CSID_SOF, immediately arm Frame N+1's queued IOSurface
      *     (or safe scratch_sink) + CSID_RUP_AUP_CMD so Frame N+1 NEVER overwrites Frame N's returned IOSurface! */
-    if ((ev & QCOM_CAM_HWEVT_CSID_SOF) != 0U && hw->exec_path == QCOM_CAM_HW_PATH_B_IFE_DIR &&
-        !hw->ife_next_armed) {
-        QcomCamZeroCopyTarget next_tgt;
-        if (pipeline_pop_zc_target(hw, &next_tgt)) {
-            hw->armed_ife_target     = next_tgt;
-            hw->armed_ife_is_scratch = 0U;
+    if ((ev & QCOM_CAM_HWEVT_CSID_SOF) != 0U && hw->exec_path == QCOM_CAM_HW_PATH_B_IFE_DIR) {
+        if (!hw->ife_next_armed) {
+            QcomCamZeroCopyTarget next_tgt;
+            if (pipeline_pop_zc_target(hw, &next_tgt)) {
+                hw->armed_ife_target     = next_tgt;
+                hw->armed_ife_is_scratch = 0U;
+            } else {
+                pipeline_make_scratch_target(hw, m, &next_tgt);
+                hw->armed_ife_target     = next_tgt;
+                hw->armed_ife_is_scratch = 1U;
+                hw->scratch_drops++;
+            }
+            hw->ife_next_armed = 1U;
+            (void)pipeline_emit_and_submit_ife_cdm(p, idx, 0, &hw->armed_ife_target, 0U);
         } else {
-            pipeline_make_scratch_target(hw, m, &next_tgt);
-            hw->armed_ife_target     = next_tgt;
-            hw->armed_ife_is_scratch = 1U;
-            hw->scratch_drops++;
+            /* Keep CSID_IPP RUP alive on Master CSID so CSID never stalls in FRAME_DROP! */
+            qcom_cam_csid_rup_aup_ex(&p->ops, hw->route.primary.csid_region, 1, 0, 0U);
         }
-        hw->ife_next_armed = 1U;
-        (void)pipeline_emit_and_submit_ife_cdm(p, idx, 0, &hw->armed_ife_target, 0U);
         work_done = 1;
     }
 
