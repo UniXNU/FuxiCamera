@@ -558,7 +558,10 @@ static void test_all_4_sensors_cdm_pipeline(void)
         assert((mock_ife_rd(st_dual, 1U, IFE780_CORE_CFG_0) & (IFE780_CORE_CFG0_OFFLINE_EN | IFE780_CORE_CFG0_NON_R2PD_MASK)) == IFE780_CORE_CFG0_NON_R2PD_MASK);
         assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_DISP_MNDS_Y + 0x10U) == sp.right.mnds_y_phase_init);
         assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_DISP_MNDS_Y + 0x1CU) == sp.right.mnds_y_pixel_offset);
-        assert(mock_ife_rd(st_dual, 1U, IFE780_MOD_LSC421_BASE + 0x78U) == sp.right.lsc_h_start_subgrid);
+        assert(mock_ife_rd(st_dual, 0U, IFE780_MOD_LSC421_BASE + 0x68U) == 0xBFU);
+        assert(mock_ife_rd(st_dual, 1U, IFE780_MOD_LSC421_BASE + 0x68U) == 0xBFU);
+        assert((mock_ife_rd(st_dual, 1U, IFE780_MOD_LSC421_BASE + 0x60U) & (1U << 2)) == 0U);
+        assert(((mock_ife_rd(st_dual, 1U, IFE780_MOD_LSC421_BASE + 0x60U) >> 16) & 0xFU) == sp.right.lsc_grid_idx);
         assert(st_dual->csid_reg[0][CSID780_RUP_AUP_CMD >> 2] == CSID780_RUP_AUP_IPP);
         assert(st_dual->csid_reg[1][CSID780_RUP_AUP_CMD >> 2] == CSID780_RUP_AUP_IPP);
         assert(st_dual->irq_cnt == 1U && st_dual->last_irq_cookie == 0x55U);
