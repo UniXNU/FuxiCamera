@@ -1090,16 +1090,18 @@ static int ife780_emit_output_path(QcomCamCdmBuf *buf,
     }
 
     /* Exact Xiaomi 13 camera.qcom.so IFERoundClamp12Titan680 (0xf0a038/0xf0b078/0xf0b8a8)
-     * & IFECrop12Titan680 (0xeefd18/0xef0070):
+     * & IFECrop12Titan680 (0xeefd18/0xef0070 + 0x9c4964..0x9c4990):
      *   Luma Y  (rnd_base):         +0x00 CFG=0x00000C01 (1 reg), +0x08 CROP (2 regs), +0x10 RNDCLAMP (10 regs)
-     *   Chroma C (rnd_base+0x200):  +0x00 CFG=0x00003C01 (1 reg), +0x08 CROP (2 regs), +0x10 RNDCLAMP (10 regs) */
+     *   Chroma C (rnd_base+0x200):  +0x00 CFG=0x00003C01 (1 reg), +0x08 CROP (2 regs), +0x10 RNDCLAMP (10 regs)
+     *   CROP_H (+0x08): bits[29:16] = firstPixel (0), bits[13:0] = lastPixel (width - 1)
+     *   CROP_V (+0x0C): bits[29:16] = firstLine  (0), bits[13:0] = lastLine  (height - 1) */
     uint32_t rc_y_cfg = 0x00000C01U;
     rc = qcom_cam_cdm_emit_reg_cont(buf, rnd_base, &rc_y_cfg, 1U);
     if (rc != 0) return rc;
 
     uint32_t crop_y[2];
-    crop_y[0] = (((eff_out_w - 1U) & 0x3FFFU) << 16);
-    crop_y[1] = (((out_h - 1U) & 0x3FFFU) << 16);
+    crop_y[0] = (eff_out_w - 1U) & 0x3FFFU; /* firstPixel=0 in [29:16], lastPixel in [13:0] */
+    crop_y[1] = (out_h - 1U) & 0x3FFFU;     /* firstLine=0  in [29:16], lastLine  in [13:0] */
     rc = qcom_cam_cdm_emit_reg_cont(buf, crop_base, crop_y, 2U);
     if (rc != 0) return rc;
 
@@ -1118,8 +1120,8 @@ static int ife780_emit_output_path(QcomCamCdmBuf *buf,
         if (rc != 0) return rc;
 
         uint32_t crop_c[2];
-        crop_c[0] = (((out_cw - 1U) & 0x3FFFU) << 16);
-        crop_c[1] = (((out_ch - 1U) & 0x3FFFU) << 16);
+        crop_c[0] = (out_cw - 1U) & 0x3FFFU; /* firstPixel=0 in [29:16], lastPixel in [13:0] */
+        crop_c[1] = (out_ch - 1U) & 0x3FFFU; /* firstLine=0  in [29:16], lastLine  in [13:0] */
         rc = qcom_cam_cdm_emit_reg_cont(buf, crop_c_base, crop_c, 2U);
         if (rc != 0) return rc;
 
@@ -1942,7 +1944,7 @@ int qcom_cam_ife780_emit_bg_stats(QcomCamCdmBuf *buf, const QcomCamIfe780BgCfg *
         ife780_zero_mem(&wm, sizeof(wm));
         wm.wm_id       = cfg->wm_id;
         wm.is_1d_mode  = 1U;
-        wm.fmt         = IFE780_FMT_STATS_PLAIN8;
+        wm.fmt         = IFE780_FMT_STATS_PLAIN64;
         wm.image_iova  = cfg->dma_iova;
         wm.width       = (tot_bytes <= 0xFFFFU) ? tot_bytes : 0xFFFFU;
         wm.height      = 1U;
@@ -2027,7 +2029,7 @@ int qcom_cam_ife780_emit_rs16_stats(QcomCamCdmBuf *buf, const QcomCamIfe780Rs16C
         ife780_zero_mem(&wm, sizeof(wm));
         wm.wm_id             = (uint8_t)IFE780_WM_STATS_RS;
         wm.is_1d_mode        = 1U;
-        wm.fmt               = IFE780_FMT_STATS_PLAIN8;
+        wm.fmt               = IFE780_FMT_STATS_PLAIN32;
         wm.image_iova        = cfg->dma_iova;
         wm.width             = tot_bytes;
         wm.height            = 1U;
@@ -2079,7 +2081,7 @@ int qcom_cam_ife780_emit_caf10_stats(QcomCamCdmBuf *buf, const QcomCamIfe780Caf1
         ife780_zero_mem(&wm, sizeof(wm));
         wm.wm_id       = (uint8_t)IFE780_WM_STATS_CAF;
         wm.is_1d_mode  = 1U;
-        wm.fmt         = IFE780_FMT_STATS_PLAIN8;
+        wm.fmt         = IFE780_FMT_STATS_PLAIN32;
         wm.image_iova  = cfg->dma_iova;
         wm.width       = (tot_bytes <= 0xFFFFU) ? tot_bytes : 0xFFFFU;
         wm.height      = 1U;
@@ -2117,7 +2119,7 @@ int qcom_cam_ife780_emit_bhist_stats(QcomCamCdmBuf *buf, int is_bhist0, uint32_t
         ife780_zero_mem(&wm, sizeof(wm));
         wm.wm_id       = wm_id;
         wm.is_1d_mode  = 1U;
-        wm.fmt         = IFE780_FMT_STATS_PLAIN8;
+        wm.fmt         = IFE780_FMT_STATS_PLAIN32;
         wm.image_iova  = dma_iova;
         wm.width       = IFE780_BHIST_BYTES;
         wm.height      = 1U;
@@ -2151,7 +2153,7 @@ int qcom_cam_ife780_emit_ihist_stats(QcomCamCdmBuf *buf, uint32_t in_w, uint32_t
         ife780_zero_mem(&wm, sizeof(wm));
         wm.wm_id       = (uint8_t)IFE780_WM_STATS_IHIST;
         wm.is_1d_mode  = 1U;
-        wm.fmt         = IFE780_FMT_STATS_PLAIN8;
+        wm.fmt         = IFE780_FMT_STATS_PLAIN32;
         wm.image_iova  = dma_iova;
         wm.width       = IFE780_IHIST_BYTES;
         wm.height      = 1U;
