@@ -655,13 +655,13 @@ static void test_bus_wr_ubwc_iosurface_and_irq(void)
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(4U) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_LINEAR_PLAIN8);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(4U) + IFE780_WM_UBWC_MODE_CFG) == IFE780_UBWC_MODE_LINEAR);
 
-    /* Verify VIDEO_FULL WM[0..1] UBWC 4.0 TP10 + 0x1036 (HBB=16) */
+    /* Verify VIDEO_FULL WM[0..1] UBWC 4.0 TP10 + BUS_UBWC_STATIC_CFG (0x0C58) = 0x1036 (HBB=16) */
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_UBWC_TP10);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_UBWC_TP10);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_MODE_CFG) == IFE780_UBWC_MODE_TP10_Y);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_UBWC_MODE_CFG) == IFE780_UBWC_MODE_TP10_UV);
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_CTRL_2) == IFE780_UBWC_STATIC_CFG_HBB16);
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_UBWC_CTRL_2) == IFE780_UBWC_STATIC_CFG_HBB16);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_CTRL_2) == 0U);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_UBWC_CTRL_2) == 0U);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_ADDR_CFG) == 0U);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_DEBUG_STATUS_CFG) == 0x0B00U);
 
@@ -670,10 +670,10 @@ static void test_bus_wr_ubwc_iosurface_and_irq(void)
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(8U) + IFE780_WM_FRAMEDROP_PAT) == 1U);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(9U) + IFE780_WM_CFG) == 0U);
 
-    /* Verify Composite Groups */
-    assert(mock_ife_rd(st, 0U, IFE780_BUS_COMP_GRP_CFG(0U)) == grps[0]);
-    assert(mock_ife_rd(st, 0U, IFE780_BUS_COMP_GRP_CFG(1U)) == grps[1]);
-    assert(mock_ife_rd(st, 0U, IFE780_BUS_COMP_GRP_CFG(3U)) == grps[3]);
+    /* Verify BUS_UBWC_STATIC_CFG (0x0C58 = 0x1036), BUS_IRQ_MASK_0, and TOP_IRQ_MASK_0 (0x0034 = 1) */
+    assert(mock_ife_rd(st, 0U, IFE780_BUS_UBWC_STATIC_CFG) == IFE780_UBWC_STATIC_CFG_HBB16);
+    assert(mock_ife_rd(st, 0U, IFE780_BUS_IRQ_MASK_0) == 0x0003003FU);
+    assert(mock_ife_rd(st, 0U, IFE780_TOP_IRQ_MASK_0) == IFE780_TOP_IRQ0_BUS_WR);
     free(st);
 
     /* Verify VFE780 top init/reset (camera.ko cam_vfe_top_ver4_reset is a no-op; checks HW_VERSION) */
@@ -780,7 +780,11 @@ static void test_hw_stats_emit_and_parse(void)
     assert(mock_ife_rd(st, 0U, IFE780_STATS_AWB_BG_CFG) == 1U);
     assert(mock_ife_rd(st, 0U, IFE780_STATS_RS16_CFG + 0x0CU) == ((307U << 16) | 7U));
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_RS) + IFE780_WM_FRAMEDROP_PER) == 2U);
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_LTM_STATS) + IFE780_WM_IMAGE_CFG_0) == ((1U << 16) | 780U));
+    /* Verified camera.ko cam_vfe_bus_ver3_acquire_vfe_out (0xaf3c4..0xaf3d4): 1D frame-based stats WM uses
+     * IMAGE_CFG_0 = 0, IMAGE_CFG_2 = 1, WM_CFG = 0x10001 (FRAME_INCR = 780 >> 8). */
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_LTM_STATS) + IFE780_WM_IMAGE_CFG_0) == 0U);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_LTM_STATS) + IFE780_WM_IMAGE_CFG_2) == 1U);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_LTM_STATS) + IFE780_WM_CFG) == (IFE780_WM_CFG_EN | IFE780_WM_CFG_MODE_1D));
     free(st);
 
     /* Parse synthetic AEC_BE (40B extended, dark scene -> AE boosts exposure via qcom_cam_ae_step_from_hw_be!) */

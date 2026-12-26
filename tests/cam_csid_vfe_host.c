@@ -204,7 +204,7 @@ int main(void)
     assert(qcom_cam_csid_reset_multi(&ops, QCOM_CAM_REG_CSID0, 0, 0x03U, NULL, &ver) == 0);
     assert(f.csid_bd_mask[1] == (CSID780_FULL_BUF_DONE_RDI(0U) | CSID780_FULL_BUF_DONE_RDI(1U)));
     assert(f.csid_bd_mask[1] == 0x0000C000U);
-    assert(f.csid_top_mask[1] == (CSID780_TOP_IRQ_RESET_DONE | CSID780_TOP_IRQ_RDI(0U) | CSID780_TOP_IRQ_RDI(1U)));
+    assert(f.csid_top_mask[1] == (CSID780_TOP_IRQ_RESET_DONE | CSID780_TOP_IRQ_RDI(0U) | CSID780_TOP_IRQ_RDI(1U) | CSID780_TOP_IRQ_BUF_DONE));
 
     const QcomCamCsidConfig imx_cfgs[2] = {
         { 2U, 3U, 0x0210U, 0U, 0U, CSID780_DT_RAW10, 1U },

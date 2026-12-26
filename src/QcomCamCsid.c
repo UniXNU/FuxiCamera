@@ -24,6 +24,9 @@ int qcom_cam_csid_reset_ex(const QcomCamOps *ops, uint32_t region, int is_lite,
             top_mask |= CSID780_TOP_IRQ_RDI(r);
         }
     }
+    if (bd_mask != 0U) {
+        top_mask |= CSID780_TOP_IRQ_BUF_DONE;
+    }
 
     const uint32_t pxl_irq_mask = CSID780_PATH_IRQ_SOF |
                                   CSID780_PATH_IRQ_EOF |

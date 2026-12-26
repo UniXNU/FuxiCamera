@@ -54,14 +54,15 @@ extern "C" {
 #define IFE780_CORE_CFG_0                  0x0024U
 #define IFE780_CORE_CFG_1                  0x0028U
 #define IFE780_THROTTLE_CFG                0x002CU
-#define IFE780_REG_UPDATE_CMD              0x0030U /* Note: Titan 780 uses CSID_RUP_AUP_CMD! */
+#define IFE780_TOP_IRQ_CMD                 0x0030U /* global_clear_offset = 0x30 (vfe780_top_irq_reg_info) */
 #define IFE780_TOP_IRQ_MASK_0              0x0034U
 #define IFE780_TOP_IRQ_MASK_1              0x0038U
 #define IFE780_TOP_IRQ_CLEAR_0             0x003CU
 #define IFE780_TOP_IRQ_CLEAR_1             0x0040U
 #define IFE780_TOP_IRQ_STATUS_0            0x0044U
 #define IFE780_TOP_IRQ_STATUS_1            0x0048U
-#define IFE780_TOP_IRQ_CMD                 0x004CU
+#define IFE780_TOP_IRQ_SET_0               0x004CU
+#define IFE780_TOP_IRQ0_BUS_WR             (1U << 0) /* top_irq_shift = 0 (vfe780_bus_hw_info+0x1ab0) */
 #define IFE780_TOP_BUS_OVERFLOW_STATUS     0x0050U
 #define IFE780_TOP_VIOLATION_STATUS        0x0054U
 #define IFE780_WAIT_TRIGGER                0x0090U /* Dual-IFE CDM master sync trigger */
@@ -91,22 +92,38 @@ extern "C" {
 #define IFE780_BUS_IRQ_STATUS_0            0x0C28U
 #define IFE780_BUS_IRQ_STATUS_1            0x0C2CU
 #define IFE780_BUS_IRQ_CMD                 0x0C30U
-#define IFE780_BUS_COMP_GRP_CFG(g)         (0x0C34U + 4U * (g)) /* g = 0..4 */
+#define IFE780_BUS_COMP_GRP_CFG(g)         (0x0C34U + 4U * (g)) /* g = 0..4 (RO status/owrt on Titan 780) */
+#define IFE780_BUS_UBWC_STATIC_CFG         0x0C58U /* vfe780_bus_hw_info+0x28: 0x1036 for fuxi LPDDR5X */
 #define IFE780_BUS_VIOLATION_STATUS        0x0C60U
-#define IFE780_BUS_OVERFLOW_STATUS         0x0C64U
+#define IFE780_BUS_IMAGE_SIZE_VIOLATION    0x0C64U /* vfe780_bus_hw_info+0x34 (cam_vfe_bus_ver3_err_irq_top_half 0xb5ed8) */
+#define IFE780_BUS_OVERFLOW_STATUS         0x0C68U /* vfe780_bus_hw_info+0x38 */
+#define IFE780_BUS_CONS_VIOLATION_STATUS   0x0C70U /* vfe780_bus_hw_info+0x3c (cam_vfe_bus_ver3_err_irq_top_half 0xb5ef0) */
 #define IFE780_BUS_TEST_BUS_CTRL           0x0CDCU
 
+/* Exact VFE780 BUS_IRQ_STATUS_0 bits (camera.ko .data+0x308d4 & cam_vfe_bus_ver3_err_irq_bottom_half 0xb5fb8):
+ *   bit 0: IPP RUP_DONE (bit 1=PDAF, bits 2..4=RDI0..2)
+ *   bit 28: CCIF_VIOLATION, bit 30: IMAGE_SIZE_VIOLATION, bit 31: CONS_VIOLATION
+ *   NOTE: COMP_GRP 0..11 BUF_DONE IRQs on Titan 780 route through CSID780_BUF_DONE_IRQ_STATUS (0x008C)! */
 #define IFE780_BUS_IRQ0_RUP_DONE           (1U << 0)
-#define IFE780_BUS_IRQ0_COMP_GRP(g)        (1U << (1U + (g))) /* g = 0..4 */
-#define IFE780_BUS_IRQ0_OVERFLOW           (1U << 16)
-#define IFE780_BUS_IRQ0_VIOLATION          (1U << 17)
+#define IFE780_BUS_IRQ0_COMP_GRP(g)        (1U << (1U + (g))) /* legacy mock-only bit layout */
+#define IFE780_BUS_IRQ0_OVERFLOW           (1U << 28) /* CCIF_VIOLATION */
+#define IFE780_BUS_IRQ0_CCIF_VIOLATION     (1U << 28)
+#define IFE780_BUS_IRQ0_IMG_SIZE_VIOLATION (1U << 30)
+#define IFE780_BUS_IRQ0_CONS_VIOLATION     (1U << 31)
+#define IFE780_BUS_IRQ0_ERR_MASK           0xD0000000U
+#define IFE780_BUS_IRQ0_VIOLATION          IFE780_BUS_IRQ0_ERR_MASK
 
-/* Standard composite-group assignments */
-#define IFE780_COMP_GRP_VIDEO_FULL         0U /* WM0 + WM1 (+ optional WM2/WM3 DS4/16) */
-#define IFE780_COMP_GRP_DISPLAY_FULL       1U /* WM4 + WM5 (direct Linear NV12 IOSurface) */
-#define IFE780_COMP_GRP_FD                 2U /* WM8 (+ optional WM9) */
-#define IFE780_COMP_GRP_STATS_3A           3U /* WM11..19 + WM26 */
-#define IFE780_COMP_GRP_PDAF               4U /* WM20..22 */
+/* Hardwired Titan 780 BUS_WR composite-group IDs (verbatim from camera.ko vfe780_bus_hw_info WM[0..26].comp_grp) */
+#define IFE780_COMP_GRP_VIDEO_FULL         0U /* WM0..3  -> CSID BUF_DONE bit 0 */
+#define IFE780_COMP_GRP_DISPLAY_FULL       1U /* WM4..7  -> CSID BUF_DONE bit 1 */
+#define IFE780_COMP_GRP_FD                 2U /* WM8..9  -> CSID BUF_DONE bit 2 */
+#define IFE780_COMP_GRP_LTM_RAW            3U /* WM10,26 -> CSID BUF_DONE bit 3 */
+#define IFE780_COMP_GRP_STATS_BE0          4U /* WM11..12-> CSID BUF_DONE bit 4 */
+#define IFE780_COMP_GRP_STATS_3A           3U /* Legacy alias for tests */
+#define IFE780_COMP_GRP_STATS_BG           6U /* WM14..15-> CSID BUF_DONE bit 6 */
+#define IFE780_COMP_GRP_STATS_CAF          7U /* WM16    -> CSID BUF_DONE bit 7 */
+#define IFE780_COMP_GRP_STATS_RS           9U /* WM18    -> CSID BUF_DONE bit 9 */
+#define IFE780_COMP_GRP_PDAF               11U /* WM20..22-> CSID BUF_DONE bit 11 */
 
 /* Per-WM base & verified camera.ko offsets */
 #define IFE780_WM_BASE(n)                  (0x0E00U + 0x100U * (n))
@@ -117,8 +134,8 @@ extern "C" {
 #define IFE780_WM_IMAGE_CFG_1              0x10U /* h_init (stripe X offset in bytes) */
 #define IFE780_WM_IMAGE_CFG_2              0x14U /* stride (16B-aligned linear, 128/256B UBWC) */
 #define IFE780_WM_PACKER_CFG               0x18U
-#define IFE780_WM_UBWC_FRAME_HDR           0x1CU /* UBWC clients 0,1,4,5 */
-#define IFE780_WM_BW_LIMITER               0x20U
+#define IFE780_WM_UBWC_FRAME_HDR           0x1CU /* UBWC clients 0,1,4,5 (vfe780_ubwc_regs_client_*[8]) */
+#define IFE780_WM_BW_LIMITER               0x28U /* vfe780_bus_hw_info WM[n].w[9] = +0x28 (0 on WM2,3,6,7,9) */
 #define IFE780_WM_IRQ_SUB_PER              0x30U
 #define IFE780_WM_IRQ_SUB_PAT              0x34U
 #define IFE780_WM_FRAMEDROP_PER            0x38U
@@ -127,7 +144,7 @@ extern "C" {
 #define IFE780_WM_UBWC_META_CFG            0x44U /* (meta_scanlines << 16) | meta_stride */
 #define IFE780_WM_UBWC_MODE_CFG            0x48U
 #define IFE780_WM_UBWC_STATS_CTRL          0x4CU
-#define IFE780_WM_UBWC_CTRL_2              0x50U /* UBWC static cfg (0x1036 for fuxi HBB=16) */
+#define IFE780_WM_UBWC_CTRL_2              0x50U /* GetUBWCModeConfig1 (0 for lossless; 0x1036 goes in 0x0C58!) */
 #define IFE780_WM_UBWC_LOSSY_TH0           0x54U
 #define IFE780_WM_UBWC_LOSSY_TH1           0x58U
 #define IFE780_WM_UBWC_LOSSY_VAR           0x5CU
@@ -135,7 +152,7 @@ extern "C" {
 #define IFE780_WM_MMU_PREF_MAX             0x64U /* 0xFFFFFFFF */
 #define IFE780_WM_BURST_LIMIT              0x68U /* 0xF (16-beat AXI bursts) */
 #define IFE780_WM_ADDR_CFG                 0x70U /* low-byte (iova & 0xFF); NOTE WM[1] aliases 0x0E70! */
-#define IFE780_WM_DEBUG_STATUS_CFG         0x74U /* 0x0B00 */
+#define IFE780_WM_DEBUG_STATUS_CFG         0x84U /* vfe780_bus_hw_info WM[n].w[26] = +0x84 (0x0B00) */
 
 #define IFE780_WM_CFG_EN                   (1U << 0)
 #define IFE780_WM_CFG_MODE_2D              (0U << 16)
@@ -149,13 +166,21 @@ extern "C" {
 #define IFE780_PACKER_PLAIN32_TP10         0x05U
 #define IFE780_PACKER_UBWC_TP10            0x0BU
 
-#define IFE780_UBWC_MODE_LINEAR            0x00U
-#define IFE780_UBWC_MODE_NV12_Y            0x03U
-#define IFE780_UBWC_MODE_NV12_UV           0x13U
-#define IFE780_UBWC_MODE_TP10_Y            0x23U
-#define IFE780_UBWC_MODE_TP10_UV           0x33U
-#define IFE780_UBWC_MODE_NV12_4R_Y         0x43U
-#define IFE780_UBWC_MODE_NV12_4R_UV        0x53U
+/* Exact UBWC 4.0 mode_cfg (+0x48) from libcamximageformatutils.so GetUBWCModeConfig (0x17d60):
+ *   bits[1:0]  = 0x3 (EN | lossless)
+ *   bit[2]     = bankSpreadEnable (1)
+ *   bit[3]     = highestBankEnable (1)
+ *   bits[9:5]  = highestValueBit (16 -> 0x200 for fuxi LPDDR5X, 15 -> 0x1E0 for LPDDR5)
+ *   bits[12:10]= format/plane: NV12 Y=0x000, NV12 UV=0x400, TP10 Y=0x800, TP10 UV=0xC00, 4R Y=0x1000, 4R UV=0x1400 */
+#define IFE780_UBWC_MODE_LINEAR            0x0000U
+#define IFE780_UBWC_MODE_HBB15_BASE        0x01EFU
+#define IFE780_UBWC_MODE_HBB16_BASE        0x020FU
+#define IFE780_UBWC_MODE_NV12_Y            (0x0000U | IFE780_UBWC_MODE_HBB16_BASE)
+#define IFE780_UBWC_MODE_NV12_UV           (0x0400U | IFE780_UBWC_MODE_HBB16_BASE)
+#define IFE780_UBWC_MODE_TP10_Y            (0x0800U | IFE780_UBWC_MODE_HBB16_BASE)
+#define IFE780_UBWC_MODE_TP10_UV           (0x0C00U | IFE780_UBWC_MODE_HBB16_BASE)
+#define IFE780_UBWC_MODE_NV12_4R_Y         (0x1000U | IFE780_UBWC_MODE_HBB16_BASE)
+#define IFE780_UBWC_MODE_NV12_4R_UV        (0x1400U | IFE780_UBWC_MODE_HBB16_BASE)
 
 /* fuxi LPDDR5X (ddr_device_type == 9 -> HBB = 16) mandatory UBWC 4.0 static cfg */
 #define IFE780_UBWC_STATIC_CFG_HBB15       0x1026U

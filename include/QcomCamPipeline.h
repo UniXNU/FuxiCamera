@@ -245,6 +245,9 @@ typedef struct QcomCamHwFaultDiag {
     uint32_t cdm_cgc_cfg;
     uint32_t vfe_bus_st0;
     uint32_t vfe_bus_st1;
+    uint32_t vfe_img_sz_viol;
+    uint32_t vfe_bus_ovf;
+    uint32_t vfe_cons_viol;
     uint32_t vfe_core_cfg0;
     uint32_t vfe_top_st0;
     uint32_t vfe_hw_ver;

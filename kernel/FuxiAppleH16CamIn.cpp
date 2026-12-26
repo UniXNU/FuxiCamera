@@ -1924,6 +1924,12 @@ public:
         p5 = appendI32(f5, sizeof(f5), p5, hf.vfe_rst_rc);
         p5 = appendStr(f5, sizeof(f5), p5, " vc0=");
         p5 = appendHex32(f5, sizeof(f5), p5, hf.vfe_core_cfg0);
+        p5 = appendStr(f5, sizeof(f5), p5, " vv=");
+        p5 = appendHex32(f5, sizeof(f5), p5, hf.vfe_img_sz_viol);
+        p5 = appendStr(f5, sizeof(f5), p5, "/");
+        p5 = appendHex32(f5, sizeof(f5), p5, hf.vfe_bus_ovf);
+        p5 = appendStr(f5, sizeof(f5), p5, "/");
+        p5 = appendHex32(f5, sizeof(f5), p5, hf.vfe_cons_viol);
         p5 = appendStr(f5, sizeof(f5), p5, " q2=");
         p5 = appendStr(f5, sizeof(f5), p5, hf.icp_q2_text);
         setProperty("H16CamHw5", f5);

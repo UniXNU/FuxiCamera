@@ -34,6 +34,9 @@ extern "C" {
 #define CSID780_TOP_IRQ_PPP           (1U << 6)
 #define CSID780_TOP_IRQ_RDI_SHIFT     8U
 #define CSID780_TOP_IRQ_RDI(i)        (1U << (CSID780_TOP_IRQ_RDI_SHIFT + (i)))
+/* Verified verbatim in Xiaomi 13 camera.ko cam_ife_csid_780_cmn_reg_info+0x264 = 0x2000
+ * and cam_ife_csid_ver2_start (0x83b48): TOP_IRQ bit 13 routes BUF_DONE (0x008C) to CSID IRQ! */
+#define CSID780_TOP_IRQ_BUF_DONE      (1U << 13)
 #define CSID780_TOP_IRQ_MASK          0x0080U
 #define CSID780_TOP_IRQ_CLEAR         0x0084U
 
@@ -44,6 +47,11 @@ extern "C" {
 #define CSID780_FULL_BUF_DONE_SHIFT   14U
 #define CSID780_LITE_BUF_DONE_RDI(i)  (1U << (CSID780_LITE_BUF_DONE_SHIFT + (i)))
 #define CSID780_FULL_BUF_DONE_RDI(i)  (1U << (CSID780_FULL_BUF_DONE_SHIFT + (i)))
+/* Full IFE780 BUS_WR hardwired comp_grp 0..11 BUF_DONE bits (vfe780_bus_hw_info WM[0..26].comp_grp):
+ *   0=VIDEO_FULL (WM0..3), 1=DISPLAY_FULL (WM4..7), 2=FD (WM8..9), 3=PIXEL_RAW/LTM (WM10,26),
+ *   4=BE0/BHIST0 (WM11..12), 5=TINTLESS_BG (WM13), 6=AWB_BG/BFW (WM14..15), 7=CAF (WM16),
+ *   8=BHIST (WM17), 9=BAYER_RS (WM18), 10=IHIST (WM19), 11=PDAF (WM20..22). */
+#define CSID780_FULL_BUF_DONE_COMP(g) (1U << (g))
 
 #define CSID780_RX_IRQ_STATUS         0x009CU
 #define CSID780_RX_IRQ_MASK           0x00A0U
