@@ -1296,20 +1296,6 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
             const uint32_t init_px_y  = ife780_clamp_u32(v_start % eff_sh, 0U, 1005U);
             const uint32_t init_y_acc = ife780_clamp_u32(init_px_y * by_inv, 0U, 0xE38E0U);
 
-            const int32_t  cx      = (int32_t)(cfg->in_w >> 1);
-            const int32_t  cy      = (int32_t)(cfg->in_h >> 1);
-            const int32_t  dx      = ife780_clamp_i32((cfg->stripe_geom ? (int32_t)cfg->stripe_geom->csid_first_px : 0) - cx, -8192, 8191);
-            const int32_t  dy      = ife780_clamp_i32(-cy, -8192, 8191);
-            const uint32_t r2_max  = (uint32_t)(cx * cx + cy * cy);
-            uint32_t r2_init       = (uint32_t)(dx * dx + dy * dy);
-            if (r2_init > 0x08000000U) r2_init = 0x08000000U;
-            uint32_t r2_shift = 0U;
-            while (r2_shift < 15U && r2_max >= (0x2000U << r2_shift)) {
-                r2_shift++;
-            }
-            const uint32_t r2_den  = (r2_init >> r2_shift) ? (r2_init >> r2_shift) : 1U;
-            const uint32_t r2_step = ife780_clamp_u32(0x3FFC0U / r2_den, 0U, 0x7FU);
-
             uint32_t lsc_hdr[3];
             lsc_hdr[0] = bank;
             lsc_hdr[1] = bank;
@@ -1322,19 +1308,16 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
             rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_LSC421_BASE + IFE780_DMI_OFF_LUT_BANK_SEL, lsc_hdr, 3U);
             if (rc != 0) return rc;
 
-            uint32_t lsc_geom[21];
+            /* Exact Xiaomi 13 camera.qcom.so (0xf02a88): 13 contiguous regs 0x4368..0x4398. */
+            uint32_t lsc_geom[13];
             ife780_zero_mem(lsc_geom, sizeof(lsc_geom));
-            lsc_geom[0]  = (((mesh_v - 1U) & 0xFU) << 4) | ((mesh_h - 1U) & 0xFU);   /* 0x4368 MESH_SIZE (0xBF) */
-            lsc_geom[1]  = ((blk_h_m1 & 0x3FFU) << 16) | (blk_w_m1 & 0x7FFU);        /* 0x436C BLOCK_SIZE */
-            lsc_geom[2]  = ((bx_inv & 0x1FFFFU) << 12) | (sub_w_m1 & 0x7FFU);        /* 0x4370 SUBGRID_H_CFG */
-            lsc_geom[3]  = ((by_inv & 0x1FFFFU) << 12) | (sub_h_m1 & 0x3FFU);        /* 0x4374 SUBGRID_V_CFG */
-            lsc_geom[4]  = ((init_px_y & 0x3FFU) << 16) | (init_px_x & 0x7FFU);      /* 0x4378 INIT_POS */
-            lsc_geom[6]  = init_y_acc & 0xFFFFFU;                                    /* 0x4380 INIT_Y_ACC */
-            lsc_geom[17] = r2_init & 0x0FFFFFFFU;                                    /* 0x43AC R2_INIT */
-            lsc_geom[18] = r2_max & 0x0FFFFFFFU;                                     /* 0x43B0 R2_MAX */
-            lsc_geom[19] = (((uint32_t)dx & 0x3FFFU) << 16) | ((uint32_t)dy & 0x3FFFU); /* 0x43B4 RADIAL_CENTER */
-            lsc_geom[20] = ((r2_shift & 0xFU) << 16) | (r2_step & 0x7FU);            /* 0x43B8 R2_SHIFT_CFG */
-            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_LSC421_BASE + 0x68U, lsc_geom, 21U);
+            lsc_geom[0] = (((mesh_v - 1U) & 0xFU) << 4) | ((mesh_h - 1U) & 0xFU); /* 0x4368 MESH_SIZE (0xBF) */
+            lsc_geom[1] = ((blk_h_m1 & 0x3FFU) << 16) | (blk_w_m1 & 0x7FFU);      /* 0x436C BLOCK_SIZE */
+            lsc_geom[2] = ((bx_inv & 0x1FFFFU) << 12) | (sub_w_m1 & 0x7FFU);      /* 0x4370 SUBGRID_H_CFG */
+            lsc_geom[3] = ((by_inv & 0x1FFFFU) << 12) | (sub_h_m1 & 0x3FFU);      /* 0x4374 SUBGRID_V_CFG */
+            lsc_geom[4] = ((init_px_y & 0x3FFU) << 16) | (init_px_x & 0x7FFU);    /* 0x4378 INIT_POS */
+            lsc_geom[6] = init_y_acc & 0xFFFFFU;                                  /* 0x4380 INIT_Y_ACC */
+            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_LSC421_BASE + 0x68U, lsc_geom, 13U);
             if (rc != 0) return rc;
         } else {
             uint32_t lsc_off[3];
@@ -2137,17 +2120,19 @@ int qcom_cam_ife780_emit_ihist_stats(QcomCamCdmBuf *buf, uint32_t in_w, uint32_t
 {
     if (!buf || in_w == 0U || in_h == 0U) return -1;
     const uint32_t bank = lut_bank & 1U;
-    uint32_t hdr[3];
-    hdr[0] = bank;
-    hdr[1] = bank;
-    hdr[2] = 1U;
-    int rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_STATS_IHIST_BASE + IFE780_DMI_OFF_LUT_BANK_SEL, hdr, 3U);
+    /* Exact Xiaomi 13 camera.qcom.so IFEIHist (0xeff364..0xeff49c): 0xC060, 0xC068..0xC06C, 0xC058..0xC05C */
+    uint32_t cfg0 = 1U;
+    int rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_STATS_IHIST_BASE + IFE780_DMI_OFF_MODULE_CFG, &cfg0, 1U);
     if (rc != 0) return rc;
 
     uint32_t win[2];
     win[0] = ((in_w - 1U) & 0x3FFFU) << 16; /* 0xC068 H_CFG */
     win[1] = ((in_h - 1U) & 0x1FFFU) << 16; /* 0xC06C V_CFG */
     rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_STATS_IHIST_BASE + 0x68U, win, 2U);
+    if (rc != 0) return rc;
+
+    uint32_t banks[2] = { bank, bank };
+    rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_STATS_IHIST_BASE + IFE780_DMI_OFF_LUT_BANK_SEL, banks, 2U);
     if (rc != 0) return rc;
 
     if (dma_iova != 0ULL) {

@@ -695,6 +695,10 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
                 (void)qcom_cam_ife780_emit_rs16_stats(&cbuf, &rs_cfg);
                 grp_masks[IFE780_COMP_GRP_STATS_3A] |= (1U << IFE780_WM_STATS_RS);
             }
+
+            /* Post-Gamma/CST IHIST (WM19, comp_grp 10): verifies post-Demosaic/CC/Gamma/CST trunk! */
+            (void)qcom_cam_ife780_emit_ihist_stats(&cbuf, in_w, in_h, pcfg.frame_seq & 1U,
+                                                   hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_IHIST);
         }
 
         rc = qcom_cam_ife780_emit_comp_groups(&cbuf, grp_masks, irq_mask0, 0U);
@@ -2056,7 +2060,8 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
             CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_STATS_BE0) |
             CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_STATS_BG) |
             CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_STATS_CAF) |
-            CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_STATS_RS);
+            CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_STATS_RS) |
+            CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_STATS_IHIST);
         pipe_trace(p, 32U, core_cnt, hw->route.primary.vfe_region);
         for (uint32_t c = 0U; c < core_cnt; c++) {
             const QcomCamIfe780CoreDesc *core = (c == 0U) ? &hw->route.primary : &hw->route.secondary;
@@ -3278,11 +3283,43 @@ void qcom_cam_pipeline_snapshot_hw_fault(QcomCamPipeline *p, int include_vfe_cdm
                 const uint32_t *aec = (const uint32_t *)(const void *)(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AEC_BE);
                 const uint32_t *awb = (const uint32_t *)(const void *)(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AWB_BG);
                 const uint32_t *rs  = (const uint32_t *)(const void *)(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_RS16);
+                const uint32_t *ih  = (const uint32_t *)(const void *)(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_IHIST);
                 hf->vfe0_stats_w[0] = aec[0];
                 hf->vfe0_stats_w[1] = aec[1];
                 hf->vfe0_stats_w[2] = awb[0];
                 hf->vfe0_stats_w[3] = rs[0];
+                hf->vfe0_ihist_w[0] = ih[0];
+                uint32_t ih_sum = 0U;
+                for (uint32_t k = 0U; k < 64U; k++) ih_sum += ih[k];
+                hf->vfe0_ihist_w[1] = ih_sum;
             }
+            /* H16CamHw18: Post-CST IHIST (WM19) tap + top/bus/pre-Demosaic/WM0 readbacks */
+            hf->vfe0_wm19[0] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(19U) + IFE780_WM_CFG);
+            hf->vfe0_wm19[1] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(19U) + IFE780_WM_IMAGE_ADDR);
+            hf->vfe0_wm19[2] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(19U) + IFE780_WM_ADDR_STATUS_0);
+            hf->vfe0_wm19[3] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(19U) + 0x80U);
+            hf->vfe0_top_misc[0] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, 0x0018U);
+            hf->vfe0_top_misc[1] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, 0x001CU);
+            hf->vfe0_top_misc[2] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, 0x0020U);
+            hf->vfe0_top_misc[3] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, 0x0080U);
+            hf->vfe0_top_misc[4] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, 0x0084U);
+            hf->vfe0_top_misc[5] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, 0x0088U);
+            hf->vfe0_top_misc[6] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, 0x0C5CU);
+            hf->vfe0_pre_mod[0] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_MOD_DEMUX10_CFG);
+            hf->vfe0_pre_mod[1] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_MOD_DEMUXBLS14_CFG);
+            hf->vfe0_pre_mod[2] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_MOD_LSC421_BASE + 0x60U);
+            hf->vfe0_pre_mod[3] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_MOD_WB211_CFG);
+            hf->vfe0_pre_mod[4] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_MOD_BLS121_CFG);
+            hf->vfe0_td_extra[0] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_TOP_DEBUG(1U));
+            hf->vfe0_td_extra[1] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_TOP_DEBUG(2U));
+            hf->vfe0_td_extra[2] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_TOP_DEBUG(11U));
+            hf->vfe0_td_extra[3] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_TOP_DEBUG(12U));
+            hf->vfe0_wm0_more[0] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_FRAME_INCR);
+            hf->vfe0_wm0_more[1] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_IMAGE_CFG_1);
+            hf->vfe0_wm0_more[2] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_FRAMEDROP_PER);
+            hf->vfe0_wm0_more[3] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_FRAMEDROP_PAT);
+            hf->vfe0_wm0_more[4] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_META_ADDR);
+            hf->vfe0_wm0_more[5] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_META_CFG);
             hf->vfe_snap_valid = 1U;
             break;
         }

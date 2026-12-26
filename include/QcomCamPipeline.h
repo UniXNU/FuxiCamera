@@ -381,6 +381,13 @@ typedef struct QcomCamHwFaultDiag {
     uint32_t vfe0_fd_rb[4];      /* mnds_y, rc_y, crop_v, crop_h */
     uint32_t vfe0_diag_s[2];     /* diag_sensor_status_0 (0x54), _1 (0x58) */
     uint32_t vfe0_stats_w[4];    /* stats_va: aec[0], aec[1], awb[0], rs[0] */
+    /* H16CamHw18: Post-CST IHIST (WM19) tap + pre-Demosaic & top/bus misc readbacks */
+    uint32_t vfe0_wm19[4];       /* cfg, addr, as0, as3 */
+    uint32_t vfe0_ihist_w[2];    /* ihist[0], ihist_sum */
+    uint32_t vfe0_top_misc[7];   /* 0x18, 0x1C, 0x20, 0x80, 0x84, 0x88, 0xC5C */
+    uint32_t vfe0_pre_mod[5];    /* 0x3960, 0x3B60, 0x4360, 0x4560, 0x4B60 */
+    uint32_t vfe0_td_extra[4];   /* TOP_DEBUG[1, 2, 11, 12] */
+    uint32_t vfe0_wm0_more[6];   /* WM0: frame_incr, h_init, fdrop_per, fdrop_pat, meta_addr, meta_cfg */
 } QcomCamHwFaultDiag;
 
 /* Per-stream internal WB-IS hardware DMA workspace attached before start_hw_zero_copy */
