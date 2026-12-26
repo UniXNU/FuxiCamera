@@ -493,10 +493,16 @@ static void test_all_4_sensors_cdm_pipeline(void)
             assert((mock_ife_rd(st, idx, IFE780_PATH_VID_MNDS_Y) & 1U) == 0U);
             assert((mock_ife_rd(st, idx, IFE780_PATH_VID_MNDS_C) & 1U) == 1U);
             assert(mock_ife_rd(st, idx, IFE780_PATH_VID_RNDCLAMP) == 0x00000C01U);
+            assert(mock_ife_rd(st, idx, IFE780_PATH_VID_CROP) == (cfg.vid_out_w - 1U));
+            assert(mock_ife_rd(st, idx, IFE780_PATH_VID_CROP + 0x04U) == (cfg.vid_out_h - 1U));
+            assert(mock_ife_rd(st, idx, IFE780_PATH_VID_CROP + 0x200U) == ((cfg.vid_out_w / 2U) - 1U));
+            assert(mock_ife_rd(st, idx, IFE780_PATH_VID_CROP + 0x204U) == ((cfg.vid_out_h / 2U) - 1U));
             assert(mock_ife_rd(st, idx, IFE780_PATH_VID_RNDCLAMP + 0x28U) == 0x3FFU);
             assert(mock_ife_rd(st, idx, IFE780_PATH_VID_RNDCLAMP + 0x200U) == 0x00003C01U);
             assert(mock_ife_rd(st, idx, IFE780_PATH_VID_RNDCLAMP + 0x228U) == 0x3FFU);
             assert((mock_ife_rd(st, idx, IFE780_PATH_FD_MNDS_Y) & 1U) == 1U);
+            assert(mock_ife_rd(st, idx, IFE780_PATH_FD_CROP) == (IFE780_FD_DEFAULT_W - 1U));
+            assert(mock_ife_rd(st, idx, IFE780_PATH_FD_CROP + 0x04U) == (IFE780_FD_DEFAULT_H - 1U));
             assert(mock_ife_rd(st, idx, IFE780_PATH_FD_MNDS_C) == 0U);
             assert(mock_ife_rd(st, idx, IFE780_PATH_FD_RNDCLAMP + 0x200U) == 0U);
 
@@ -816,15 +822,16 @@ static void test_hw_stats_emit_and_parse(void)
     assert(mock_ife_rd(st, 0U, IFE780_STATS_AWB_BG_CFG + 0x04U) == 0U);
     assert(mock_ife_rd(st, 0U, IFE780_STATS_RS16_CFG + 0x0CU) == ((307U << 16) | 7U));
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_RS) + IFE780_WM_FRAMEDROP_PER) == 2U);
-    /* Verified camera.ko cam_vfe_bus_ver3_acquire_vfe_out & camera.qcom.so TranslateToCSLFormat (0x795548):
-     *   - 1D frame-based 3A/RS/CAF/Hist stats WM: IMAGE_CFG_0 = 0, IMAGE_CFG_2 = 1, WM_CFG = 0x10001, PACKER = PLAIN_8 (0x01)
+    /* Verified verbatim from live SM8550 silicon & camera.ko (cam_vfe_bus_ver3.c):
+     *   - 1D BG/BE stats WM11/14: IMAGE_CFG_0 = 0, IMAGE_CFG_2 = 1, WM_CFG = 0x10001, PACKER = PLAIN_64 (0x0A)
+     *   - 1D RS16/CAF/Hist stats WM16/18/12/17/19: IMAGE_CFG_0 = 0, IMAGE_CFG_2 = 1, WM_CFG = 0x10001, PACKER = PLAIN_32 (0x09)
      *   - 2D LTM_STATS WM26 (cam_vfe_bus_ver3.c:1271-1276): 15x13, stride = 64, WM_CFG = 0x1, PACKER = PLAIN_32 (0x09) */
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AEC_BE) + IFE780_WM_IMAGE_CFG_0) == 0U);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AEC_BE) + IFE780_WM_IMAGE_CFG_2) == 1U);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AEC_BE) + IFE780_WM_CFG) == (IFE780_WM_CFG_EN | IFE780_WM_CFG_MODE_1D));
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AEC_BE) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_PLAIN_8);
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AWB_BG) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_PLAIN_8);
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_RS) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_PLAIN_8);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AEC_BE) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_PLAIN_64);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AWB_BG) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_PLAIN_64);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_RS) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_PLAIN_32);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_LTM_STATS) + IFE780_WM_IMAGE_CFG_0) == ((IFE780_LTM_DC_H << 16) | IFE780_LTM_DC_W));
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_LTM_STATS) + IFE780_WM_IMAGE_CFG_2) == 64U);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_LTM_STATS) + IFE780_WM_CFG) == IFE780_WM_CFG_EN);
