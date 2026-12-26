@@ -196,8 +196,8 @@ static void testPipelineP0UnitGuards()
         shw->route.primary.vfe_region  = QCOM_CAM_REG_VFE0;
         shw->route.primary.csid_region = QCOM_CAM_REG_CSID0;
         shw->route.primary.cdm_region  = QCOM_CAM_REG_RT_CDM0;
-        shw->route.primary.ife_cam_base  = QCOM_CAM_CDM_BASE_IFE0;
-        shw->route.primary.csid_cam_base = QCOM_CAM_CDM_BASE_CSID0;
+        shw->route.primary.ife_cam_base  = QCOM_CAM_RT_CDM_BASE_IFE0;
+        shw->route.primary.csid_cam_base = QCOM_CAM_RT_CDM_BASE_CSID0;
         sp->cdm_ready              = 1U;
         sp->cdm[0].initialized     = 1U;
         sp->cdm[0].ops             = &sops;

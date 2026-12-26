@@ -1534,7 +1534,7 @@ int qcom_cam_sfe_emit_shdr_cdm(QcomCamCdmBuf *buf, const QcomCamSfeShdrCfg *cfg)
     }
 
     /* SFE0 (0x09E000) / SFE1 (0x0A6000) share paired IFE RT-CDM 2.1 via CHANGE_BASE (0x08)! */
-    const uint32_t sfe_base = (cfg->sfe_idx == 0U) ? QCOM_CAM_CDM_BASE_SFE0 : QCOM_CAM_CDM_BASE_SFE1;
+    const uint32_t sfe_base = (cfg->sfe_idx == 0U) ? QCOM_CAM_RT_CDM_BASE_SFE0 : QCOM_CAM_RT_CDM_BASE_SFE1;
     if (qcom_cam_cdm_emit_change_base(buf, sfe_base) != 0) return -2;
 
     const uint32_t bank = (uint32_t)(cfg->lut_bank & 1U);

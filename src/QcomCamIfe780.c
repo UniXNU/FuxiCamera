@@ -23,8 +23,8 @@ static const QcomCamIfe780CoreDesc kIfe780FullCores[IFE780_FULL_COUNT] QCOM_CAM_
         (uint8_t)QCOM_CAM_REG_CSID0,
         (uint8_t)QCOM_CAM_REG_RT_CDM0,
         { 0U, 0U, 0U },
-        QCOM_CAM_CDM_BASE_IFE0,
-        QCOM_CAM_CDM_BASE_CSID0
+        QCOM_CAM_RT_CDM_BASE_IFE0,
+        QCOM_CAM_RT_CDM_BASE_CSID0
     },
     {
         1U, 0U,
@@ -32,8 +32,8 @@ static const QcomCamIfe780CoreDesc kIfe780FullCores[IFE780_FULL_COUNT] QCOM_CAM_
         (uint8_t)QCOM_CAM_REG_CSID1,
         (uint8_t)QCOM_CAM_REG_RT_CDM1,
         { 0U, 0U, 0U },
-        QCOM_CAM_CDM_BASE_IFE1,
-        QCOM_CAM_CDM_BASE_CSID1
+        QCOM_CAM_RT_CDM_BASE_IFE1,
+        QCOM_CAM_RT_CDM_BASE_CSID1
     },
     {
         2U, 0U,
@@ -41,8 +41,8 @@ static const QcomCamIfe780CoreDesc kIfe780FullCores[IFE780_FULL_COUNT] QCOM_CAM_
         (uint8_t)QCOM_CAM_REG_CSID2,
         (uint8_t)QCOM_CAM_REG_RT_CDM2,
         { 0U, 0U, 0U },
-        QCOM_CAM_CDM_BASE_IFE2,
-        QCOM_CAM_CDM_BASE_CSID2
+        QCOM_CAM_RT_CDM_BASE_IFE2,
+        QCOM_CAM_RT_CDM_BASE_CSID2
     },
 };
 
@@ -53,8 +53,8 @@ static const QcomCamIfe780CoreDesc kIfe780LiteCores[IFE780_LITE_COUNT] QCOM_CAM_
         (uint8_t)QCOM_CAM_REG_CSID_LITE0,
         (uint8_t)QCOM_CAM_REG_RT_CDM3,
         { 0U, 0U, 0U },
-        QCOM_CAM_CDM_BASE_IFE_LITE0,
-        QCOM_CAM_CDM_BASE_CSID_LITE0
+        QCOM_CAM_RT_CDM_BASE_IFE_LITE0,
+        QCOM_CAM_RT_CDM_BASE_CSID_LITE0
     },
     {
         1U, 1U,
@@ -62,8 +62,8 @@ static const QcomCamIfe780CoreDesc kIfe780LiteCores[IFE780_LITE_COUNT] QCOM_CAM_
         (uint8_t)QCOM_CAM_REG_CSID_LITE1,
         (uint8_t)QCOM_CAM_REG_RT_CDM4,
         { 0U, 0U, 0U },
-        QCOM_CAM_CDM_BASE_IFE_LITE1,
-        QCOM_CAM_CDM_BASE_CSID_LITE1
+        QCOM_CAM_RT_CDM_BASE_IFE_LITE1,
+        QCOM_CAM_RT_CDM_BASE_CSID_LITE1
     },
 };
 

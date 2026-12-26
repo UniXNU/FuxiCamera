@@ -44,27 +44,27 @@ static void mock_cdm_write_reg(MockCdmState *st, uint32_t off, uint32_t val)
 {
     assert((off & 3U) == 0U);
     const uint32_t widx = off >> 2;
-    if (st->cur_base == QCOM_CAM_CDM_BASE_IFE0) {
+    if (st->cur_base == QCOM_CAM_RT_CDM_BASE_IFE0) {
         assert(widx < MOCK_IFE_WORDS);
         st->ife_reg[0][widx]     = val;
         st->ife_written[0][widx] = 1U;
-    } else if (st->cur_base == QCOM_CAM_CDM_BASE_IFE1) {
+    } else if (st->cur_base == QCOM_CAM_RT_CDM_BASE_IFE1) {
         assert(widx < MOCK_IFE_WORDS);
         st->ife_reg[1][widx]     = val;
         st->ife_written[1][widx] = 1U;
-    } else if (st->cur_base == QCOM_CAM_CDM_BASE_IFE2) {
+    } else if (st->cur_base == QCOM_CAM_RT_CDM_BASE_IFE2) {
         assert(widx < MOCK_IFE_WORDS);
         st->ife_reg[2][widx]     = val;
         st->ife_written[2][widx] = 1U;
-    } else if (st->cur_base == QCOM_CAM_CDM_BASE_CSID0) {
+    } else if (st->cur_base == QCOM_CAM_RT_CDM_BASE_CSID0) {
         assert(widx < MOCK_CSID_WORDS);
         st->csid_reg[0][widx]     = val;
         st->csid_written[0][widx] = 1U;
-    } else if (st->cur_base == QCOM_CAM_CDM_BASE_CSID1) {
+    } else if (st->cur_base == QCOM_CAM_RT_CDM_BASE_CSID1) {
         assert(widx < MOCK_CSID_WORDS);
         st->csid_reg[1][widx]     = val;
         st->csid_written[1][widx] = 1U;
-    } else if (st->cur_base == QCOM_CAM_CDM_BASE_CSID2) {
+    } else if (st->cur_base == QCOM_CAM_RT_CDM_BASE_CSID2) {
         assert(widx < MOCK_CSID_WORDS);
         st->csid_reg[2][widx]     = val;
         st->csid_written[2][widx] = 1U;
@@ -213,8 +213,8 @@ static void test_dynamic_4sensor_router(void)
     assert(qcom_cam_ife780_router_alloc(&r, QCOM_CAM_FRONT,      m_front, 1, &rf) == 0);
 
     assert(rw.is_dual_ife == 0U && rw.is_lite == 0U && rw.primary.ife_idx == 0U);
-    assert(rw.primary.ife_cam_base == QCOM_CAM_CDM_BASE_IFE0);
-    assert(rw.primary.csid_cam_base == QCOM_CAM_CDM_BASE_CSID0);
+    assert(rw.primary.ife_cam_base == QCOM_CAM_RT_CDM_BASE_IFE0);
+    assert(rw.primary.csid_cam_base == QCOM_CAM_RT_CDM_BASE_CSID0);
     assert(rw.phy_sel == 3U); /* IMX800 CSIPHY2 -> phy_sel 3 */
     assert((rw.csid_rx_cfg0 & CSID780_RX_CFG0_PHY_MODE_CPHY) != 0U);
     assert(rw.bayer_hw_phase == IFE780_BAYER_HW_BGGR);
@@ -248,8 +248,8 @@ static void test_dynamic_4sensor_router(void)
     assert(qcom_cam_ife780_router_alloc(&r, QCOM_CAM_REAR_MAIN, m_50m, 1, &r50) == 0);
     assert(r50.is_dual_ife == 1U && r50.is_lite == 0U);
     assert(r50.primary.ife_idx == 0U && r50.secondary.ife_idx == 1U);
-    assert(r50.primary.ife_cam_base == QCOM_CAM_CDM_BASE_IFE0);
-    assert(r50.secondary.ife_cam_base == QCOM_CAM_CDM_BASE_IFE1);
+    assert(r50.primary.ife_cam_base == QCOM_CAM_RT_CDM_BASE_IFE0);
+    assert(r50.secondary.ife_cam_base == QCOM_CAM_RT_CDM_BASE_IFE1);
     assert(r50.recommended_corner == QCOM_CAM_CLK_NOMINAL);
     /* While Dual-IFE owns IFE0+IFE1, another single Full IFE (IFE2) is still free! */
     assert(qcom_cam_ife780_router_alloc(&r, QCOM_CAM_REAR_ULTRA, m_ultra, 1, &ru) == 0);
@@ -593,7 +593,7 @@ static void test_bus_wr_ubwc_iosurface_and_irq(void)
     uint32_t words[512];
     QcomCamCdmBuf buf;
     qcom_cam_cdm_buf_init(&buf, words, 512U);
-    assert(qcom_cam_cdm_emit_change_base(&buf, QCOM_CAM_CDM_BASE_IFE0) == 0);
+    assert(qcom_cam_cdm_emit_change_base(&buf, QCOM_CAM_RT_CDM_BASE_IFE0) == 0);
 
     /* Reject linear WM[1] when low byte mismatches paired WM[0] low byte */
     QcomCamIfe780WmCfg bad_wm1;
@@ -727,7 +727,7 @@ static void test_hw_stats_emit_and_parse(void)
     uint32_t words[1024];
     QcomCamCdmBuf buf;
     qcom_cam_cdm_buf_init(&buf, words, 1024U);
-    assert(qcom_cam_cdm_emit_change_base(&buf, QCOM_CAM_CDM_BASE_IFE0) == 0);
+    assert(qcom_cam_cdm_emit_change_base(&buf, QCOM_CAM_RT_CDM_BASE_IFE0) == 0);
 
     QcomCamIfe780BgCfg be_cfg;
     memset(&be_cfg, 0, sizeof(be_cfg));

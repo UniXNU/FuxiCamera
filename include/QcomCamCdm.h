@@ -120,7 +120,7 @@ extern "C" {
 #define QCOM_CAM_CDM_OP_SWD_DMI_32            0x73U
 #define QCOM_CAM_CDM_OP_SWD_DMI_64            0x74U
 
-/* ---- Complete 17-Client CHANGE_BASE 24-Bit Titan AHB Base IDs (relative to 0x0AC00000) ---- */
+/* ---- Complete 17-Client Titan reg-cam-base IDs (relative to 0x0AC00000, kalama-camera.dtsi) ---- */
 #define QCOM_CAM_CDM_BASE_IFE0             0x062000U
 #define QCOM_CAM_CDM_BASE_IFE1             0x071000U
 #define QCOM_CAM_CDM_BASE_IFE2             0x080000U
@@ -138,6 +138,28 @@ extern "C" {
 #define QCOM_CAM_CDM_BASE_IPE0             0x042000U
 #define QCOM_CAM_CDM_BASE_JPEG_ENC0        0x02A000U
 #define QCOM_CAM_CDM_BASE_JPEG_DMA0        0x02B000U
+
+/* ---- RT-CDM 2.1 CHANGE_BASE IDs (reg-cam-base - rt-wrapper-base) ----
+ * Verified verbatim from Xiaomi 13 camera.ko cam_vfe_top_ver4_mux_get_base (0xbb970..0xbb984),
+ * cam_ife_csid_get_base (0x78350..0x78364), and kalama-camera.dtsi rt-wrapper-base:
+ *   - RT-CDM0..2 (Full IFE0..2, SFE0..1, CSID0..2) live inside RT wrapper @ 0x062000
+ *   - RT-CDM3..4 (IFE_LITE0..1, CSID_LITE0..1) live inside Lite RT wrapper @ 0x0CA000
+ * Passing raw 0x062000 to RT-CDM0 adds 0x062000 twice (0x0ACC4xxx unmapped -> NOC hard reset!). */
+#define QCOM_CAM_CDM_RT_WRAPPER_FULL_BASE  0x062000U
+#define QCOM_CAM_CDM_RT_WRAPPER_LITE_BASE  0x0CA000U
+#define QCOM_CAM_RT_CDM_BASE_IFE0          (QCOM_CAM_CDM_BASE_IFE0       - QCOM_CAM_CDM_RT_WRAPPER_FULL_BASE) /* 0x000000 */
+#define QCOM_CAM_RT_CDM_BASE_IFE1          (QCOM_CAM_CDM_BASE_IFE1       - QCOM_CAM_CDM_RT_WRAPPER_FULL_BASE) /* 0x00F000 */
+#define QCOM_CAM_RT_CDM_BASE_IFE2          (QCOM_CAM_CDM_BASE_IFE2       - QCOM_CAM_CDM_RT_WRAPPER_FULL_BASE) /* 0x01E000 */
+#define QCOM_CAM_RT_CDM_BASE_SFE0          (QCOM_CAM_CDM_BASE_SFE0       - QCOM_CAM_CDM_RT_WRAPPER_FULL_BASE) /* 0x03C000 */
+#define QCOM_CAM_RT_CDM_BASE_SFE1          (QCOM_CAM_CDM_BASE_SFE1       - QCOM_CAM_CDM_RT_WRAPPER_FULL_BASE) /* 0x044000 */
+#define QCOM_CAM_RT_CDM_BASE_CSID_TOP      (QCOM_CAM_CDM_BASE_CSID_TOP   - QCOM_CAM_CDM_RT_WRAPPER_FULL_BASE) /* 0x054000 */
+#define QCOM_CAM_RT_CDM_BASE_CSID0         (QCOM_CAM_CDM_BASE_CSID0      - QCOM_CAM_CDM_RT_WRAPPER_FULL_BASE) /* 0x055000 */
+#define QCOM_CAM_RT_CDM_BASE_CSID1         (QCOM_CAM_CDM_BASE_CSID1      - QCOM_CAM_CDM_RT_WRAPPER_FULL_BASE) /* 0x057000 */
+#define QCOM_CAM_RT_CDM_BASE_CSID2         (QCOM_CAM_CDM_BASE_CSID2      - QCOM_CAM_CDM_RT_WRAPPER_FULL_BASE) /* 0x059000 */
+#define QCOM_CAM_RT_CDM_BASE_IFE_LITE0     (QCOM_CAM_CDM_BASE_IFE_LITE0  - QCOM_CAM_CDM_RT_WRAPPER_LITE_BASE) /* 0x000000 */
+#define QCOM_CAM_RT_CDM_BASE_IFE_LITE1     (QCOM_CAM_CDM_BASE_IFE_LITE1  - QCOM_CAM_CDM_RT_WRAPPER_LITE_BASE) /* 0x004000 */
+#define QCOM_CAM_RT_CDM_BASE_CSID_LITE0    (QCOM_CAM_CDM_BASE_CSID_LITE0 - QCOM_CAM_CDM_RT_WRAPPER_LITE_BASE) /* 0x000000 */
+#define QCOM_CAM_RT_CDM_BASE_CSID_LITE1    (QCOM_CAM_CDM_BASE_CSID_LITE1 - QCOM_CAM_CDM_RT_WRAPPER_LITE_BASE) /* 0x004000 */
 
 /* Titan 780 CSID RUP_AUP_CMD offset (used by qcom_cam_cdm_emit_csid_rup) */
 #define QCOM_CAM_CDM_CSID_RUP_AUP_OFF      0x0018U
