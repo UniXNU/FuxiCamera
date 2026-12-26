@@ -114,16 +114,16 @@ extern "C" {
 #define IFE780_BUS_DEBUG_STATUS_TOP        0x0CD8U /* vfe780_bus_hw_info.common_reg.debug_status_top */
 #define IFE780_BUS_TEST_BUS_CTRL           0x0CDCU
 
-/* Exact VFE780 BUS_IRQ_STATUS_0 bits (camera.ko .data+0x308d4 & cam_vfe_bus_ver3_err_irq_bottom_half 0xb5fb8):
+/* Exact VFE780 BUS_IRQ_STATUS_0 bits (cam_vfe_bus_ver3.c:49 & cam_vfe_bus_ver3_err_irq_bottom_half):
  *   bit 0: IPP RUP_DONE (bit 1=PDAF, bits 2..4=RDI0..2)
- *   bit 28: CCIF_VIOLATION, bit 30: IMAGE_SIZE_VIOLATION, bit 31: CONS_VIOLATION
+ *   bit 28: CONS_VIOLATION, bit 30: CCIF_VIOLATION, bit 31: IMAGE_SIZE_VIOLATION
  *   NOTE: COMP_GRP 0..11 BUF_DONE IRQs on Titan 780 route through CSID780_BUF_DONE_IRQ_STATUS (0x008C)! */
 #define IFE780_BUS_IRQ0_RUP_DONE           (1U << 0)
 #define IFE780_BUS_IRQ0_COMP_GRP(g)        (1U << (1U + (g))) /* legacy mock-only bit layout */
-#define IFE780_BUS_IRQ0_OVERFLOW           (1U << 28) /* CCIF_VIOLATION */
-#define IFE780_BUS_IRQ0_CCIF_VIOLATION     (1U << 28)
-#define IFE780_BUS_IRQ0_IMG_SIZE_VIOLATION (1U << 30)
-#define IFE780_BUS_IRQ0_CONS_VIOLATION     (1U << 31)
+#define IFE780_BUS_IRQ0_CONS_VIOLATION     (1U << 28)
+#define IFE780_BUS_IRQ0_CCIF_VIOLATION     (1U << 30)
+#define IFE780_BUS_IRQ0_OVERFLOW           IFE780_BUS_IRQ0_CCIF_VIOLATION
+#define IFE780_BUS_IRQ0_IMG_SIZE_VIOLATION (1U << 31)
 #define IFE780_BUS_IRQ0_ERR_MASK           0xD0000000U
 #define IFE780_BUS_IRQ0_VIOLATION          IFE780_BUS_IRQ0_ERR_MASK
 
@@ -168,6 +168,7 @@ extern "C" {
 #define IFE780_WM_SYSTEM_CACHE_CFG         0x68U /* vfe780_bus_hw_info.system_cache_cfg (LLCC SCID; leave 0!) */
 #define IFE780_WM_BURST_LIMIT              IFE780_WM_SYSTEM_CACHE_CFG
 #define IFE780_WM_ADDR_CFG                 0x70U /* low-byte (iova & 0xFF); NOTE WM[1] aliases 0x0E70! */
+#define IFE780_WM_ADDR_STATUS_0            0x74U /* vfe780_bus_hw_info.addr_status_0 (consumed IOVA>>8) */
 #define IFE780_WM_DEBUG_STATUS_CFG         0x84U /* vfe780_bus_hw_info WM[n].w[26] = +0x84 (0x0B00) */
 #define IFE780_WM_DEBUG_STATUS_0           0x88U /* vfe780_bus_hw_info.debug_status_0 */
 #define IFE780_WM_DEBUG_STATUS_1           0x8CU /* vfe780_bus_hw_info.debug_status_1 */
@@ -177,14 +178,14 @@ extern "C" {
 #define IFE780_WM_CFG_MODE_1D              (1U << 16)
 
 /* Exact cam_vfe_bus_ver3_packer_format (cam_vfe_bus_ver3.c lines 53..72 & 588..641) */
-#define IFE780_PACKER_PLAIN_128            0x00U /* PACKER_FMT_VER3_PLAIN_128 */
+#define IFE780_PACKER_PLAIN_128            0x00U /* PACKER_FMT_VER3_PLAIN_128 (1D stats BE/BG/CAF/RS/BHIST/IHIST) */
 #define IFE780_PACKER_PLAIN_8              0x01U /* PACKER_FMT_VER3_PLAIN_8 */
 #define IFE780_PACKER_LINEAR_PLAIN8        0x03U /* PACKER_FMT_VER3_PLAIN_8_LSB_MSB_10 (NV12 / Y_ONLY / FD) */
 #define IFE780_PACKER_UBWC_NV12            0x03U /* PACKER_FMT_VER3_PLAIN_8_LSB_MSB_10 */
 #define IFE780_PACKER_PLAIN16_10           0x05U /* PACKER_FMT_VER3_PLAIN_16_10BPP */
 #define IFE780_PACKER_PLAIN16_12           0x06U /* PACKER_FMT_VER3_PLAIN_16_12BPP */
 #define IFE780_PACKER_PLAIN_32             0x09U /* PACKER_FMT_VER3_PLAIN_32 (LTM_STATS WM26) */
-#define IFE780_PACKER_PLAIN_64             0x0AU /* PACKER_FMT_VER3_PLAIN_64 (3A/CAF/RS/BHIST/IHIST stats) */
+#define IFE780_PACKER_PLAIN_64             0x0AU /* PACKER_FMT_VER3_PLAIN_64 (AWB_BFW/ALSC/PD10) */
 #define IFE780_PACKER_PLAIN32_TP10         0x0BU /* PACKER_FMT_VER3_TP_10 */
 #define IFE780_PACKER_UBWC_TP10            0x0BU /* PACKER_FMT_VER3_TP_10 */
 
@@ -395,7 +396,8 @@ typedef enum QcomCamIfe780SurfaceFmt {
     IFE780_FMT_UBWC_NV12_4R    = 3,
     IFE780_FMT_UBWC_TP10       = 4,
     IFE780_FMT_STATS_PLAIN32   = 5,
-    IFE780_FMT_STATS_PLAIN64   = 6
+    IFE780_FMT_STATS_PLAIN64   = 6,
+    IFE780_FMT_STATS_PLAIN128  = 7
 } QcomCamIfe780SurfaceFmt;
 
 typedef struct QcomCamIfe780UbwcLayout {

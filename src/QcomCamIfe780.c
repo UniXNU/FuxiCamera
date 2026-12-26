@@ -1552,6 +1552,8 @@ int qcom_cam_ife780_emit_wm_config(QcomCamCdmBuf *buf, const QcomCamIfe780WmCfg 
         packer    = IFE780_PACKER_PLAIN_32;
     } else if (cfg->fmt == IFE780_FMT_STATS_PLAIN64) {
         packer    = IFE780_PACKER_PLAIN_64;
+    } else if (cfg->fmt == IFE780_FMT_STATS_PLAIN128) {
+        packer    = IFE780_PACKER_PLAIN_128;
     }
 
     const uint32_t frame_bytes = cfg->frame_bytes
@@ -1890,12 +1892,19 @@ int qcom_cam_ife780_emit_bg_stats(QcomCamCdmBuf *buf, const QcomCamIfe780BgCfg *
     const uint32_t sat18 = ((uint32_t)(cfg->sat_thresh_14b ? cfg->sat_thresh_14b : 15424U) << 4) & 0x3FFFFU;
 
     /* Exact camera.qcom.so camxifeaecbestats17titan680 / camxifeawbbgstats17titan680 order:
-     *   +0x0C x5 -> +0x20 x10 -> +0x08 x1 -> +0x04 x1 -> +0x00 (MODULE_EN) x1 LAST! */
+     *   +0x0C x5 -> +0x20 x10 -> +0x08 x1 -> +0x04 x1 -> +0x00 (MODULE_CFG) x1 LAST!
+     *   - rgn_width / rgn_height rounded down to even (camera.qcom.so 0x979538..0x97953c)
+     *   - +0x04 = sat_min / pedestal (0U, matching sat_regs[5..9] = 0U per 0xeda380..0xeda538)
+     *   - +0x00 = bits[31:16] = 0xFFFF (0x979e14 / 0x97709c) | extended_40b<<9 | MODULE_EN */
+    uint32_t rw = (uint32_t)cfg->rgn_width & ~1U;
+    uint32_t rh = (uint32_t)cfg->rgn_height & ~1U;
+    if (rw < 2U) rw = 2U;
+    if (rh < 2U) rh = 2U;
     uint32_t grid_regs[5];
     grid_regs[0] = (((uint32_t)(cfg->h_num - 1U) & 0x3FU) << 16) | h_off;
-    grid_regs[1] = (uint32_t)(cfg->rgn_width - 1U) & 0x1FFU;
+    grid_regs[1] = (rw - 1U) & 0x1FFU;
     grid_regs[2] = (((uint32_t)(cfg->v_num - 1U) & 0x3FU) << 16) | ((uint32_t)cfg->v_offset & 0x3FFFU);
-    grid_regs[3] = (uint32_t)(cfg->rgn_height - 1U) & 0x1FFU;
+    grid_regs[3] = (rh - 1U) & 0x1FFU;
     grid_regs[4] = 0U;
     int rc = qcom_cam_cdm_emit_reg_cont(buf, cfg->mod_base + 0x0CU, grid_regs, 5U);
     if (rc != 0) return rc;
@@ -1906,18 +1915,19 @@ int qcom_cam_ife780_emit_bg_stats(QcomCamCdmBuf *buf, const QcomCamIfe780BgCfg *
     rc = qcom_cam_cdm_emit_reg_cont(buf, cfg->mod_base + 0x20U, sat_regs, 10U);
     if (rc != 0) return rc;
 
-    /* Exact camera.qcom.so 0xed9f20..0xed9f60 & 0xeda4c0..0xeda50c:
+    /* Exact camera.qcom.so 0xed9f20..0xed9f60 & 0xeda380..0xeda538:
      *   +0x08 = RGB->Y luma weights (R=5<<9, G=9<<17, B=2<<25)
-     *   +0x04 = saturation threshold (sat18 << 14) */
+     *   +0x04 = sat_min / pedestal (0U)
+     *   +0x00 = 0xFFFF0001U | (extended_40b ? (1U << 9) : 0U) */
     uint32_t r08 = (5U << 9) | (9U << 17) | (2U << 25);
     rc = qcom_cam_cdm_emit_reg_cont(buf, cfg->mod_base + 0x08U, &r08, 1U);
     if (rc != 0) return rc;
 
-    uint32_t r04 = sat18 << 14;
+    uint32_t r04 = 0U;
     rc = qcom_cam_cdm_emit_reg_cont(buf, cfg->mod_base + 0x04U, &r04, 1U);
     if (rc != 0) return rc;
 
-    uint32_t r00 = 1U | (cfg->extended_40b ? (1U << 9) : 0U);
+    uint32_t r00 = 0xFFFF0001U | (cfg->extended_40b ? (1U << 9) : 0U);
     rc = qcom_cam_cdm_emit_reg_cont(buf, cfg->mod_base, &r00, 1U);
     if (rc != 0) return rc;
 
@@ -1929,7 +1939,7 @@ int qcom_cam_ife780_emit_bg_stats(QcomCamCdmBuf *buf, const QcomCamIfe780BgCfg *
         ife780_zero_mem(&wm, sizeof(wm));
         wm.wm_id       = cfg->wm_id;
         wm.is_1d_mode  = 1U;
-        wm.fmt         = IFE780_FMT_STATS_PLAIN64;
+        wm.fmt         = IFE780_FMT_STATS_PLAIN128;
         wm.image_iova  = cfg->dma_iova;
         wm.width       = (tot_bytes <= 0xFFFFU) ? tot_bytes : 0xFFFFU;
         wm.height      = 1U;
@@ -2014,7 +2024,7 @@ int qcom_cam_ife780_emit_rs16_stats(QcomCamCdmBuf *buf, const QcomCamIfe780Rs16C
         ife780_zero_mem(&wm, sizeof(wm));
         wm.wm_id             = (uint8_t)IFE780_WM_STATS_RS;
         wm.is_1d_mode        = 1U;
-        wm.fmt               = IFE780_FMT_STATS_PLAIN64;
+        wm.fmt               = IFE780_FMT_STATS_PLAIN128;
         wm.image_iova        = cfg->dma_iova;
         wm.width             = tot_bytes;
         wm.height            = 1U;
@@ -2066,7 +2076,7 @@ int qcom_cam_ife780_emit_caf10_stats(QcomCamCdmBuf *buf, const QcomCamIfe780Caf1
         ife780_zero_mem(&wm, sizeof(wm));
         wm.wm_id       = (uint8_t)IFE780_WM_STATS_CAF;
         wm.is_1d_mode  = 1U;
-        wm.fmt         = IFE780_FMT_STATS_PLAIN64;
+        wm.fmt         = IFE780_FMT_STATS_PLAIN128;
         wm.image_iova  = cfg->dma_iova;
         wm.width       = (tot_bytes <= 0xFFFFU) ? tot_bytes : 0xFFFFU;
         wm.height      = 1U;
@@ -2104,7 +2114,7 @@ int qcom_cam_ife780_emit_bhist_stats(QcomCamCdmBuf *buf, int is_bhist0, uint32_t
         ife780_zero_mem(&wm, sizeof(wm));
         wm.wm_id       = wm_id;
         wm.is_1d_mode  = 1U;
-        wm.fmt         = IFE780_FMT_STATS_PLAIN64;
+        wm.fmt         = IFE780_FMT_STATS_PLAIN128;
         wm.image_iova  = dma_iova;
         wm.width       = IFE780_BHIST_BYTES;
         wm.height      = 1U;
@@ -2138,7 +2148,7 @@ int qcom_cam_ife780_emit_ihist_stats(QcomCamCdmBuf *buf, uint32_t in_w, uint32_t
         ife780_zero_mem(&wm, sizeof(wm));
         wm.wm_id       = (uint8_t)IFE780_WM_STATS_IHIST;
         wm.is_1d_mode  = 1U;
-        wm.fmt         = IFE780_FMT_STATS_PLAIN64;
+        wm.fmt         = IFE780_FMT_STATS_PLAIN128;
         wm.image_iova  = dma_iova;
         wm.width       = IFE780_IHIST_BYTES;
         wm.height      = 1U;
