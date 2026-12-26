@@ -1011,16 +1011,16 @@ int qcom_cam_ife780_emit_mnds23(QcomCamCdmBuf *buf, uint32_t mnds_base,
     if (!buf || in_w == 0U || in_h == 0U || out_w == 0U || out_h == 0U) return -1;
     if (out_w > in_w || out_h > in_h) return -2;
 
-    /* Exact Xiaomi 13 camera.qcom.so camxifemnds23titan680.cpp (0xf04a44..0xf05784) 10-reg layout:
+    /* Exact Xiaomi 13 camera.qcom.so camxifemnds23titan680.cpp (0xf04c68..0xf05d60) 10-reg layout:
      *   +0x00 MODULE_CFG:   bit[0]=EN (1 iff downscaling), bit[8]=PRE_CROP_EN
      *   +0x04 CONFIG:       bit[9]=H_EN, bit[10]=V_EN
-     *   +0x08 OUT_SIZE:     [29:16]=(out_w-1), [13:0]=(out_h-1)
-     *   +0x0C H_PHASE_STEP: [31:30]=h_reso, [28:0]=Q21 step
+     *   +0x08 IN_SIZE:      [29:16]=(in_w-1), [13:0]=(in_h-1)  (verified 0xf04dd0, 0xf05008, 0xf05cd8!)
+     *   +0x0C H_PHASE_STEP: [31:30]=h_reso, [28:0]=Q21 step (in_w / out_w)
      *   +0x10 H_PHASE_INIT: [28:0]=Q21 phase init
-     *   +0x14 V_PHASE_STEP: [31:30]=v_reso, [28:0]=Q21 step
+     *   +0x14 V_PHASE_STEP: [31:30]=v_reso, [28:0]=Q21 step (in_h / out_h)
      *   +0x18 V_PHASE_INIT: [28:0]=Q21 phase init
-     *   +0x1C PRE_CROP_H:   [29:16]=last_x, [13:0]=first_x (0 when pre_crop disabled)
-     *   +0x20 PRE_CROP_V:   [29:16]=last_y, [13:0]=first_y
+     *   +0x1C PRE_CROP_V:   [29:16]=first_y, [13:0]=last_y (0 when pre_crop disabled)
+     *   +0x20 PRE_CROP_H:   [29:16]=first_x, [13:0]=last_x
      *   +0x24 AA_WEIGHT:    [19:16]=aa_h, [3:0]=aa_v */
     const uint32_t h_en = (out_w < in_w) ? 1U : 0U;
     const uint32_t v_en = (out_h < in_h) ? 1U : 0U;
@@ -1048,7 +1048,7 @@ int qcom_cam_ife780_emit_mnds23(QcomCamCdmBuf *buf, uint32_t mnds_base,
     uint32_t regs[10];
     regs[0] = mod_cfg;
     regs[1] = cfg_reg;
-    regs[2] = (((out_w - 1U) & 0x3FFFU) << 16) | ((out_h - 1U) & 0x3FFFU);
+    regs[2] = (((in_w - 1U) & 0x3FFFU) << 16) | ((in_h - 1U) & 0x3FFFU);
     regs[3] = (h_reso << 30) | (h_step_q21 & 0x1FFFFFFFU);
     regs[4] = h_phase;
     regs[5] = (v_reso << 30) | (v_step_q21 & 0x1FFFFFFFU);
@@ -1089,19 +1089,21 @@ static int ife780_emit_output_path(QcomCamCdmBuf *buf,
         if (rc != 0) return rc;
     }
 
-    /* Exact Xiaomi 13 camera.qcom.so IFERoundClamp12Titan680 (0xf0a038/0xf0b078/0xf0b8a8)
-     * & IFECrop12Titan680 (0xeefd18/0xef0070 + 0x9c4964..0x9c4990):
-     *   Luma Y  (rnd_base):         +0x00 CFG=0x00000C01 (1 reg), +0x08 CROP (2 regs), +0x10 RNDCLAMP (10 regs)
-     *   Chroma C (rnd_base+0x200):  +0x00 CFG=0x00003C01 (1 reg), +0x08 CROP (2 regs), +0x10 RNDCLAMP (10 regs)
-     *   CROP_H (+0x08): bits[29:16] = firstPixel (0), bits[13:0] = lastPixel (width - 1)
-     *   CROP_V (+0x0C): bits[29:16] = firstLine  (0), bits[13:0] = lastLine  (height - 1) */
-    uint32_t rc_y_cfg = 0x00000C01U;
+    /* Exact Xiaomi 13 camera.qcom.so IFERoundClamp12Titan680 (0xf0a038/0xf0b8a8..0xf0b984)
+     * & IFECrop12Titan680 (0xeefd18/0xef0070..0xef0118 + camxifecrop10.cpp 0x9b0d14 + 0x9c4964):
+     *   Luma Y  (rnd_base):         +0x00 CFG=0x00000E01 (EN|bits[11:10]|CROP_EN bit 9),
+     *                               +0x08 CROP_V (firstLine<<16|lastLine), +0x0C CROP_H (firstPixel<<16|lastPixel),
+     *                               +0x10 RNDCLAMP (10 regs)
+     *   Chroma C (rnd_base+0x200):  +0x00 CFG=0x00003E01 (EN|bits[13:10]|CROP_EN bit 9),
+     *                               +0x08 CROP_V (firstLine<<16|lastLine), +0x0C CROP_H (firstPixel<<16|lastPixel),
+     *                               +0x10 RNDCLAMP (10 regs) */
+    uint32_t rc_y_cfg = 0x00000E01U;
     rc = qcom_cam_cdm_emit_reg_cont(buf, rnd_base, &rc_y_cfg, 1U);
     if (rc != 0) return rc;
 
     uint32_t crop_y[2];
-    crop_y[0] = (eff_out_w - 1U) & 0x3FFFU; /* firstPixel=0 in [29:16], lastPixel in [13:0] */
-    crop_y[1] = (out_h - 1U) & 0x3FFFU;     /* firstLine=0  in [29:16], lastLine  in [13:0] */
+    crop_y[0] = (out_h - 1U) & 0x3FFFU;     /* +0x08 CROP_V: firstLine=0  in [29:16], lastLine  in [13:0] */
+    crop_y[1] = (eff_out_w - 1U) & 0x3FFFU; /* +0x0C CROP_H: firstPixel=0 in [29:16], lastPixel in [13:0] */
     rc = qcom_cam_cdm_emit_reg_cont(buf, crop_base, crop_y, 2U);
     if (rc != 0) return rc;
 
@@ -1115,13 +1117,13 @@ static int ife780_emit_output_path(QcomCamCdmBuf *buf,
     const uint32_t rnd_c_base  = rnd_base + 0x200U;
     const uint32_t crop_c_base = crop_base + 0x200U;
     if (enable_chroma) {
-        uint32_t rc_c_cfg = 0x00003C01U;
+        uint32_t rc_c_cfg = 0x00003E01U;
         rc = qcom_cam_cdm_emit_reg_cont(buf, rnd_c_base, &rc_c_cfg, 1U);
         if (rc != 0) return rc;
 
         uint32_t crop_c[2];
-        crop_c[0] = (out_cw - 1U) & 0x3FFFU; /* firstPixel=0 in [29:16], lastPixel in [13:0] */
-        crop_c[1] = (out_ch - 1U) & 0x3FFFU; /* firstLine=0  in [29:16], lastLine  in [13:0] */
+        crop_c[0] = (out_ch - 1U) & 0x3FFFU; /* +0x08 CROP_V: firstLine=0  in [29:16], lastLine  in [13:0] */
+        crop_c[1] = (out_cw - 1U) & 0x3FFFU; /* +0x0C CROP_H: firstPixel=0 in [29:16], lastPixel in [13:0] */
         rc = qcom_cam_cdm_emit_reg_cont(buf, crop_c_base, crop_c, 2U);
         if (rc != 0) return rc;
 

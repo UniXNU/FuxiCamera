@@ -2231,6 +2231,8 @@ public:
         p15 = appendStr(f15, sizeof(f15), p15, " w0=");
         p15 = appendHex32(f15, sizeof(f15), p15, hf.vfe0_wm0_img0);
         p15 = appendStr(f15, sizeof(f15), p15, "/");
+        p15 = appendHex32(f15, sizeof(f15), p15, hf.vfe0_wm0_addr);
+        p15 = appendStr(f15, sizeof(f15), p15, "/");
         p15 = appendHex32(f15, sizeof(f15), p15, hf.vfe0_wm0_ubwc);
         p15 = appendStr(f15, sizeof(f15), p15, " td=");
         for (uint32_t k = 0U; k < 9U; ++k) {
