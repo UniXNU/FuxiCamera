@@ -1005,13 +1005,15 @@ static inline void mockPopulateHwStats50Hz(QcomCamSensorId sensor_id, QcomCamMod
 {
     const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(sensor_id, mode_id);
     assert(m != nullptr);
-    uint32_t rgn_h = (m->raw_height + 255U) / 256U;
-    if (rgn_h < 4U) rgn_h = 4U;
-    if ((rgn_h & 1U) != 0U) rgn_h++;
-    if (rgn_h > 32U) rgn_h = 32U;
-    uint32_t v_num = m->raw_height / rgn_h;
+    const uint32_t quad_h = m->raw_height / 2U;
+    uint32_t rgn_h_quad = (quad_h + 255U) / 256U;
+    if (rgn_h_quad < 2U) rgn_h_quad = 2U;
+    if ((rgn_h_quad & 1U) != 0U) rgn_h_quad++;
+    if (rgn_h_quad > 32U) rgn_h_quad = 32U;
+    uint32_t v_num = quad_h / rgn_h_quad;
     if (v_num > 256U) v_num = 256U;
-    const uint32_t rgn_w = m->raw_width / IFE780_RS16_MAX_H_NUM;
+    const uint32_t rgn_h = rgn_h_quad * 2U; /* Sensor lines per RS Bayer-quad bin */
+    const uint32_t rgn_w = (m->raw_width / 2U) / IFE780_RS16_MAX_H_NUM;
     const uint64_t sof_ns = qcom_cam_csid_qtimer_to_ns(sof_ticks);
     const uint64_t line_ns = (m->pixel_clk_hz > 0ULL)
                                  ? ((static_cast<uint64_t>(m->line_length_pclk) * 1000000000ULL) / m->pixel_clk_hz)

@@ -357,6 +357,7 @@ typedef struct QcomCamHwFaultDiag {
     uint32_t vfe0_wm0_addr;
     uint32_t vfe0_wm0_img0;
     uint32_t vfe0_wm4_cfg;
+    uint32_t vfe0_top_st0_seen;
     uint32_t vfe0_top_st1;
     uint32_t vfe0_ipp_viol;
     uint32_t vfe0_diag_fc;
@@ -619,6 +620,8 @@ typedef struct QcomCamPipeline {
     uint32_t               ife_vid_cnt;
     uint32_t               vfe_ovf_cnt;
     uint32_t               last_vfe_st0;
+    uint32_t               vfe0_top_st0_seen;
+    uint32_t               vfe0_top_st1_seen;
     uint32_t               cdm_err_cnt;
     uint32_t               cdm_done_cnt;
     QcomCamHwFaultDiag     hw_fault;

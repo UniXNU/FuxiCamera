@@ -2204,6 +2204,8 @@ public:
         p14 = appendStr(f14, sizeof(f14), p14, " rxp=");
         p14 = appendHex32(f14, sizeof(f14), p14, hf.csid0_rx_pkts);
         p14 = appendStr(f14, sizeof(f14), p14, " vfe=");
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.vfe0_top_st0_seen);
+        p14 = appendStr(f14, sizeof(f14), p14, "/");
         p14 = appendHex32(f14, sizeof(f14), p14, hf.vfe0_top_st1);
         p14 = appendStr(f14, sizeof(f14), p14, "/");
         p14 = appendHex32(f14, sizeof(f14), p14, hf.vfe0_ipp_viol);

@@ -552,13 +552,13 @@ static void test_all_4_sensors_cdm_pipeline(void)
         MockCdmState *st_dual = (MockCdmState *)calloc(1U, sizeof(*st_dual));
         assert(st_dual != NULL);
         mock_cdm_replay(st_dual, &buf_dual);
-        /* Left stripe (IFE0) sets WAIT_TRIGGER=1 & dual_bits=1; Right stripe (IFE1) sets dual_bits=3 & right MNDS phase */
+        /* Left stripe (IFE0) sets WAIT_TRIGGER=1; both cores set NON_R2PD_MASK (0x1E000), live bit0=0, DSP_EN=0 */
         assert(mock_ife_rd(st_dual, 0U, IFE780_WAIT_TRIGGER) == 1U);
-        assert(((mock_ife_rd(st_dual, 0U, IFE780_CORE_CFG_0) >> IFE780_CORE_CFG0_DUAL_IFE_SHIFT) & 3U) == 1U);
-        assert(((mock_ife_rd(st_dual, 1U, IFE780_CORE_CFG_0) >> IFE780_CORE_CFG0_DUAL_IFE_SHIFT) & 3U) == 3U);
+        assert((mock_ife_rd(st_dual, 0U, IFE780_CORE_CFG_0) & (IFE780_CORE_CFG0_OFFLINE_EN | IFE780_CORE_CFG0_NON_R2PD_MASK)) == IFE780_CORE_CFG0_NON_R2PD_MASK);
+        assert((mock_ife_rd(st_dual, 1U, IFE780_CORE_CFG_0) & (IFE780_CORE_CFG0_OFFLINE_EN | IFE780_CORE_CFG0_NON_R2PD_MASK)) == IFE780_CORE_CFG0_NON_R2PD_MASK);
         assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_DISP_MNDS_Y + 0x10U) == sp.right.mnds_y_phase_init);
         assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_DISP_MNDS_Y + 0x1CU) == sp.right.mnds_y_pixel_offset);
-        assert(mock_ife_rd(st_dual, 1U, IFE780_MOD_LSC421_BASE + 0x74U) == sp.right.lsc_h_start_subgrid);
+        assert(mock_ife_rd(st_dual, 1U, IFE780_MOD_LSC421_BASE + 0x78U) == sp.right.lsc_h_start_subgrid);
         assert(st_dual->csid_reg[0][CSID780_RUP_AUP_CMD >> 2] == CSID780_RUP_AUP_IPP);
         assert(st_dual->csid_reg[1][CSID780_RUP_AUP_CMD >> 2] == CSID780_RUP_AUP_IPP);
         assert(st_dual->irq_cnt == 1U && st_dual->last_irq_cookie == 0x55U);
