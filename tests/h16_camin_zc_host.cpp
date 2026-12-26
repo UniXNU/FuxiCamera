@@ -88,8 +88,19 @@ static uint32_t    gAsyncRecCnt = 0U;
 void IOUserClient::setAsyncReference64(OSAsyncReference64 asyncRef, mach_port_t wakePort,
                                        mach_vm_address_t callback, io_user_reference_t refcon)
 {
+    const io_user_reference_t flags = asyncRef[0] & 3ULL;
     memset(asyncRef, 0, sizeof(OSAsyncReference64));
-    asyncRef[0] = wakePort;
+    asyncRef[0] = flags | wakePort;
+    asyncRef[1] = callback;
+    asyncRef[2] = refcon;
+}
+
+void IOUserClient::setAsyncReference64(OSAsyncReference64 asyncRef, mach_port_t wakePort,
+                                       mach_vm_address_t callback, io_user_reference_t refcon, task_t task)
+{
+    const io_user_reference_t flags = (asyncRef[0] & 3ULL) | (task ? 1ULL : 0ULL);
+    memset(asyncRef, 0, sizeof(OSAsyncReference64));
+    asyncRef[0] = flags | wakePort;
     asyncRef[1] = callback;
     asyncRef[2] = refcon;
 }
@@ -97,6 +108,7 @@ void IOUserClient::setAsyncReference64(OSAsyncReference64 asyncRef, mach_port_t 
 IOReturn IOUserClient::sendAsyncResult64(OSAsyncReference64 reference, IOReturn result,
                                          io_user_reference_t args[], UInt32 numArgs)
 {
+    assert((reference[0] & 1ULL) != 0ULL); /* Enforce kIOUCAsync64Flag for arm64e PACIZA callbacks! */
     std::lock_guard<std::mutex> lk(gAsyncMtx);
     if (gAsyncRecCnt < 128U) {
         AsyncRecord &r = gAsyncRecs[gAsyncRecCnt++];

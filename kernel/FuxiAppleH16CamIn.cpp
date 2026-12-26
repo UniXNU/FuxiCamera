@@ -109,9 +109,13 @@ class AppleH16CamInUserClient;
 
 /* Thin accessor for IOUserClient protected static async helpers. */
 struct H16AsyncHelper : public IOUserClient {
+    /* MUST use the 5-arg overload passing client task so XNU sets kIOUCAsync64Flag (bit 0 of ref[0])!
+     * The 4-arg overload preserves ref[0]&3 (0 on zero-init), causing _sendAsyncResult64 to emit a
+     * 32-bit OSNotificationHeader that truncates arm64e PACIZA callback pointers and crashes
+     * cameracaptured with EXC_ARM_PAC_FAIL in IODispatchCalloutFromCFMessage + 276. */
     static void setRef(OSAsyncReference64 ref, mach_port_t wake,
-                       mach_vm_address_t cb, io_user_reference_t refcon) {
-        IOUserClient::setAsyncReference64(ref, wake, cb, refcon);
+                       mach_vm_address_t cb, io_user_reference_t refcon, task_t task) {
+        IOUserClient::setAsyncReference64(ref, wake, cb, refcon, task);
     }
     static IOReturn sendResult(OSAsyncReference64 ref, IOReturn status,
                                io_user_reference_t *args, UInt32 count) {
@@ -2183,6 +2187,41 @@ public:
         p13 = appendStr(f13, sizeof(f13), p13, "/");
         (void)appendU32(f13, sizeof(f13), p13, hf.csid_nonsof_cnt);
         setProperty("H16CamHw13", f13);
+
+        char f14[240];
+        f14[0] = '\0';
+        size_t p14 = 0U;
+        p14 = appendStr(f14, sizeof(f14), p14, "cs0=");
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.csid0_cfg0);
+        p14 = appendStr(f14, sizeof(f14), p14, "/");
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.csid0_ctrl);
+        p14 = appendStr(f14, sizeof(f14), p14, "/");
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.csid0_cfg1);
+        p14 = appendStr(f14, sizeof(f14), p14, " dbg=");
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.csid0_dbg0);
+        p14 = appendStr(f14, sizeof(f14), p14, "/");
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.csid0_dbg1);
+        p14 = appendStr(f14, sizeof(f14), p14, "/");
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.csid0_halt);
+        p14 = appendStr(f14, sizeof(f14), p14, " fd=");
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.csid0_fdrop);
+        p14 = appendStr(f14, sizeof(f14), p14, " rxp=");
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.csid0_rx_pkts);
+        p14 = appendStr(f14, sizeof(f14), p14, " wr=");
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.csid_wrap0);
+        p14 = appendStr(f14, sizeof(f14), p14, " vfe=");
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.vfe0_top_mask0);
+        p14 = appendStr(f14, sizeof(f14), p14, "/");
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.vfe0_bus_mask0);
+        p14 = appendStr(f14, sizeof(f14), p14, " wm0=");
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.vfe0_wm0_cfg);
+        p14 = appendStr(f14, sizeof(f14), p14, "/");
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.vfe0_wm0_addr);
+        p14 = appendStr(f14, sizeof(f14), p14, "/");
+        p14 = appendHex32(f14, sizeof(f14), p14, hf.vfe0_wm0_img0);
+        p14 = appendStr(f14, sizeof(f14), p14, " w4=");
+        (void)appendHex32(f14, sizeof(f14), p14, hf.vfe0_wm4_cfg);
+        setProperty("H16CamHw14", f14);
     }
 
     void noteCmdFail(uint16_t opcode, uint32_t size, int32_t rc) {
@@ -2764,7 +2803,7 @@ public:
             mi.callback   = it.callback;
             mi.refcon     = it.refcon;
             mi.wake_port  = args->asyncWakePort;
-            H16AsyncHelper::setRef(mi.async_ref, args->asyncWakePort, it.callback, it.refcon);
+            H16AsyncHelper::setRef(mi.async_ref, args->asyncWakePort, it.callback, it.refcon, task);
 
             bool accepted = false;
             IOLockLock(fLock);
@@ -2871,7 +2910,7 @@ public:
                     sec.callback      = it.callback;
                     sec.refcon        = it.refcon;
                     sec.wake_port     = args->asyncWakePort;
-                    H16AsyncHelper::setRef(sec.async_ref, args->asyncWakePort, it.callback, it.refcon);
+                    H16AsyncHelper::setRef(sec.async_ref, args->asyncWakePort, it.callback, it.refcon, task);
                     queued = secFifoPushLocked(fChQueues[ch].secondary, sec);
                 }
             }
@@ -2978,7 +3017,7 @@ public:
                     jb.px_callback   = px_it.callback;
                     jb.px_refcon     = px_it.refcon;
                     jb.px_wake_port  = args->asyncWakePort;
-                    H16AsyncHelper::setRef(jb.px_async_ref, args->asyncWakePort, px_it.callback, px_it.refcon);
+                    H16AsyncHelper::setRef(jb.px_async_ref, args->asyncWakePort, px_it.callback, px_it.refcon, task);
 
                     /* Pop a queued META/STILL_META item from this channel's FIFO. */
                     if (wants_still) {
