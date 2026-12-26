@@ -670,12 +670,30 @@ static void test_bus_wr_ubwc_iosurface_and_irq(void)
     /* Verify VIDEO_FULL WM[0..1] UBWC 4.0 TP10 + BUS_UBWC_STATIC_CFG (0x0C58) = 0x1036 (HBB=16) */
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_UBWC_TP10);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_UBWC_TP10);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_META_CFG) == 2048U);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_UBWC_META_CFG) == 2048U);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_MODE_CFG) == IFE780_UBWC_MODE_TP10_Y);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_UBWC_MODE_CFG) == IFE780_UBWC_MODE_TP10_UV);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_CTRL_2) == 0U);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_UBWC_CTRL_2) == 0U);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_FRAME_INCR) == ((tp10.y_data_size + tp10.y_meta_size) >> 8));
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_FRAME_INCR) == ((tp10.uv_data_size + tp10.uv_meta_size) >> 8));
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_ADDR_CFG) == 0U);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_DEBUG_STATUS_CFG) == 0x0B00U);
+
+    /* Verify Xiaomi 13 IMX800 4096x3072 TP10 partial-tile UBWC_CTRL_2 = (40 << 23) = 0x14000000
+     * and SetupUBWCPlanes meta_stride = 2048, meta_scanlines = 48 / 24 */
+    qcom_cam_cdm_buf_init(&buf, words, 512U);
+    assert(qcom_cam_cdm_emit_change_base(&buf, QCOM_CAM_RT_CDM_BASE_IFE0) == 0);
+    QcomCamIfe780UbwcLayout tp10_4k;
+    assert(qcom_cam_ife780_emit_video_full_ubwc_tp10(&buf, 0x90000000ULL, 4096U, 3072U, NULL, &tp10_4k) == 0);
+    assert(tp10_4k.y_meta_stride == 2048U && tp10_4k.y_meta_scanlines == 48U && tp10_4k.y_meta_size == 98304U);
+    assert(tp10_4k.uv_meta_stride == 2048U && tp10_4k.uv_meta_scanlines == 24U && tp10_4k.uv_meta_size == 49152U);
+    assert(tp10_4k.y_data_stride == 5632U && tp10_4k.uv_data_stride == 5632U);
+    mock_cdm_replay(st, &buf);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_META_CFG) == 2048U);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_CTRL_2) == (40U << 23));
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_UBWC_CTRL_2) == (40U << 23));
 
     /* Verify FD WM[8] 640x480 Y8 15Hz (period=3 @ 60fps) & WM[9] disabled */
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(8U) + IFE780_WM_FRAMEDROP_PER) == 3U);
