@@ -3750,7 +3750,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             }
         }
         break;
-    case FUXI_CISP_CMD_CH_META_SECTION_SET: /* 0x0126 (20 B: +0x0c u16 sec, +0x0e u16 en -> +0x10 u32 mask) */
+    case FUXI_CISP_CMD_CH_META_SECTION_SET: /* 0x0126 (20 B: +0x0c u16 sec, +0x0e u16 en -> +0x10 u32 meta_buf_size) */
         if (size < 20U) {
             cisp_status = FUXI_H16_CISP_STATUS_ERROR;
             cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
@@ -3762,7 +3762,12 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
                 if (en != 0U) cs->meta_section_mask |= bit;
                 else          cs->meta_section_mask &= ~bit;
             }
-            wr_u32(buf, 0x10U, cs->meta_section_mask);
+            /* Verified verbatim in V57AP H16ISP.mediacapture (0x24ebb5884..0x24ebb5920):
+             *   ldr w8, [sp, #0x1c] (+0x10 of 0x0126 reply)
+             *   str w8, [ch_entry, #0x88] (overwrites cached 0x010d +0x68 META/STILLMETA byte size!).
+             * Returning meta_section_mask (e.g. 0x41280000) caused STILLMETA to allocate
+             * 68,321,281x8 (1.093 GiB each x 18 = 19.6 GiB) IOSurfaces and Jetsam-OOM cameracaptured! */
+            wr_u32(buf, 0x10U, FUXI_H16_META_BUF_SIZE);
         }
         break;
     case FUXI_CISP_CMD_CH_ENABLE_SBS: /* 0x013b (16 B: +0x08 u32 ch, +0x0c u8 enable) */

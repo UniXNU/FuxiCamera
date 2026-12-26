@@ -88,7 +88,9 @@ extern "C" {
 #define CSID780_RX_CFG1               0x0204U
 #define CSID780_RX_CFG1_ECC_EN        (1U << 0)
 #define CSID780_RX_CFG1_VC_MODE       (1U << 2)
-#define CSID780_RX_TOTAL_PKTS_RCVD    0x020CU
+#define CSID780_RX_CFG1_MISR_EN       (1U << 6)
+#define CSID780_RX_IRQ_ERR_MASK       0x01BFB800U /* fatal(0x19FA800) | part_fatal(0x1000) | non_fatal(0x200000) */
+#define CSID780_RX_TOTAL_PKTS_RCVD    0x0240U
 
 /* Full CSID 780 IPP (+0x0300) and PPP (+0x0B00) pixel paths verified verbatim from Xiaomi 13 camera.ko:
  *   cam_ife_csid_780_ipp_reg_info (.data+0x23490) & cam_ife_csid_780_ppp_reg_info (.data+0x236a8) */

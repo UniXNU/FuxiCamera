@@ -2070,7 +2070,45 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
             const QcomCamIfe780CoreDesc *core = (c == 0U) ? &hw->route.primary : &hw->route.secondary;
             const uint32_t csid_bd = (c == 0U) ? pri_bd_mask : 0U;
             (void)qcom_cam_csid_reset_ex(&p->ops, core->csid_region, 0, 1, 0, 0U, csid_bd, &s->rst_done, &s->csid_ver);
+            const int vrc = qcom_cam_ife780_reset(&p->ops, core->vfe_region);
+            if (c == 0U) {
+                p->hw_fault.vfe_rst_rc      = vrc;
+                p->hw_fault.vfe_top_st0_rst = p->ops.rd32(p->ops.ctx, core->vfe_region, IFE780_TOP_IRQ_STATUS_0);
+            }
+        }
 
+        /* Seed initial frame target (queued IOSurface if ready for Path B, else scratch_sink) */
+        QcomCamZeroCopyTarget init_tgt;
+        if (hw->exec_path == QCOM_CAM_HW_PATH_B_IFE_DIR && pipeline_pop_zc_target(hw, &init_tgt)) {
+            hw->active_ife_target     = init_tgt;
+            hw->active_ife_is_scratch = 0U;
+        } else {
+            pipeline_make_scratch_target(hw, m, &init_tgt);
+            hw->active_ife_target     = init_tgt;
+            hw->active_ife_is_scratch = 1U;
+        }
+
+        /* Exact SM8550 camera.ko cam_ife_hw_mgr_start_hw order: program IFE780 modules + BUS_WR WMs
+         * via RT-CDM FIRST, then start CSID780 IPP (CFG0 -> CFG1 -> EN -> RUP_AUP -> RX -> RESUME_FRAME)! */
+        pipe_trace(p, 33U, (uint32_t)hw->exec_path, hw->route.primary.ife_idx);
+        const int crc = pipeline_emit_and_submit_ife_cdm(p, idx, 1, &hw->active_ife_target, 0U);
+        pipe_trace(p, 34U, (uint32_t)crc, (uint32_t)p->icp_ready);
+        if (crc != 0) {
+            hw->hw_active = 0U;
+            qcom_cam_csiphy_disable(&p->ops, d->csiphy_region);
+            qcom_cam_hw_ife_route_power_put(&p->ops, &p->power,
+                                            hw->route.is_lite ? 1 : 0,
+                                            hw->route.primary.ife_idx,
+                                            hw->route.is_dual_ife ? 1 : 0,
+                                            hw->route.secondary.ife_idx);
+            qcom_cam_ife780_router_free(&p->ife_router, &hw->route);
+            qcom_cam_hw_sensor_power_put_ex(&p->ops, &p->power, (uint32_t)s->sensor_id, 0);
+            __atomic_store_n(&s->streaming, 0, __ATOMIC_RELEASE);
+            return -9;
+        }
+
+        for (uint32_t c = 0U; c < core_cnt; c++) {
+            const QcomCamIfe780CoreDesc *core = (c == 0U) ? &hw->route.primary : &hw->route.secondary;
             QcomCamCsidPxlConfig pxl;
             pipe_zero(&pxl, sizeof(pxl));
             pxl.csiphy_id     = d->csiphy_id;
@@ -2088,13 +2126,7 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
                 pxl.last_pixel  = sg->csid_last_px;
             }
             pxl.epoch0_line = (uint16_t)(m->raw_height / 2U);
-            pxl.epoch1_line = (m->raw_height > 32U) ? (uint16_t)(m->raw_height - 32U) : 1U;
             (void)qcom_cam_csid_configure_pxl(&p->ops, core->csid_region, core->ife_idx, &pxl, 1, 1);
-            const int vrc = qcom_cam_ife780_reset(&p->ops, core->vfe_region);
-            if (c == 0U) {
-                p->hw_fault.vfe_rst_rc      = vrc;
-                p->hw_fault.vfe_top_st0_rst = p->ops.rd32(p->ops.ctx, core->vfe_region, IFE780_TOP_IRQ_STATUS_0);
-            }
         }
 
         /* Wire PDAF RDI1 sideband on primary CSID/VFE when sensor supports PD and PD ring is attached */
@@ -2115,39 +2147,6 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
             } else {
                 qcom_cam_csid_rup_aup_mask(&p->ops, hw->route.primary.csid_region, 0x02U);
             }
-        }
-
-        /* Seed initial frame target (queued IOSurface if ready for Path B, else scratch_sink) */
-        QcomCamZeroCopyTarget init_tgt;
-        if (hw->exec_path == QCOM_CAM_HW_PATH_B_IFE_DIR && pipeline_pop_zc_target(hw, &init_tgt)) {
-            hw->active_ife_target     = init_tgt;
-            hw->active_ife_is_scratch = 0U;
-        } else {
-            pipeline_make_scratch_target(hw, m, &init_tgt);
-            hw->active_ife_target     = init_tgt;
-            hw->active_ife_is_scratch = 1U;
-        }
-
-        pipe_trace(p, 33U, (uint32_t)hw->exec_path, hw->route.primary.ife_idx);
-        const int crc = pipeline_emit_and_submit_ife_cdm(p, idx, 1, &hw->active_ife_target, 0U);
-        pipe_trace(p, 34U, (uint32_t)crc, (uint32_t)p->icp_ready);
-        if (crc != 0) {
-            if (s->pd_active) {
-                qcom_cam_vfe_wm_stop_ex(&p->ops, hw->route.primary.vfe_region, 0, d->rdi1_wm);
-                qcom_cam_csid_stop_multi(&p->ops, hw->route.primary.csid_region, 0x02U);
-                s->pd_active = 0U;
-            }
-            hw->hw_active = 0U;
-            qcom_cam_csiphy_disable(&p->ops, d->csiphy_region);
-            qcom_cam_hw_ife_route_power_put(&p->ops, &p->power,
-                                            hw->route.is_lite ? 1 : 0,
-                                            hw->route.primary.ife_idx,
-                                            hw->route.is_dual_ife ? 1 : 0,
-                                            hw->route.secondary.ife_idx);
-            qcom_cam_ife780_router_free(&p->ife_router, &hw->route);
-            qcom_cam_hw_sensor_power_put_ex(&p->ops, &p->power, (uint32_t)s->sensor_id, 0);
-            __atomic_store_n(&s->streaming, 0, __ATOMIC_RELEASE);
-            return -9;
         }
 
         /* Pre-initialize dedicated non-aliased TF22 TNR ring & IPE_RT handle for Path A.
