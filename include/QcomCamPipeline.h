@@ -133,6 +133,16 @@ extern "C" {
 #define QCOM_CAM_HWEVT_ICP_DONE       (1U << 9)
 #define QCOM_CAM_HWEVT_STILL_REQ      (1U << 10)
 
+/* TMP_CAMDBG live bisection flags (removed once camera bring-up is complete) */
+#define QCOM_CAM_DBG_FORCE_PATH_B     (1U << 0) /* Force DISPLAY_FULL WM4/5 Linear NV12 */
+#define QCOM_CAM_DBG_MINIMAL_IFE      (1U << 1) /* Bypass DemuxBLS/BLS/LSC/WB/CC/Gamma */
+#define QCOM_CAM_DBG_ENABLE_WM10_RAW  (1U << 2) /* Also enable WM10 PIXEL_RAW (PLAIN16_10) */
+#define QCOM_CAM_DBG_CPU_CSID_RUP     (1U << 3) /* Pulse CSID0 RUP_AUP via CPU MMIO on SOF */
+#define QCOM_CAM_DBG_ENABLE_PERF      (1U << 4) /* Write dbg_perf0/1 to VFE0 0x100/0x118 on start */
+#define QCOM_CAM_DBG_NO_STATS         (1U << 5) /* Skip BE/BG/RS/IHIST/FD WMs */
+#define QCOM_CAM_DBG_SINGLE_BL        (1U << 6) /* Single un-staged init CDM BL */
+#define QCOM_CAM_DBG_VID_1080P        (1U << 7) /* Downscale VIDEO_FULL to 1920x1080 via MNDS_Y */
+
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,
     QCOM_CAM_HW_PATH_A_IFE_IPE   = 1, /* CSID -> Full/Dual IFE -> 4-slot UBWC TP10 -> IPE 680 -> IOSurface(s) */
@@ -675,6 +685,10 @@ typedef struct QcomCamPipeline {
     QcomCamStreamState     streams[QCOM_CAM_ACTIVE_STREAMS];
     void (*trace_step)(void *ctx, uint32_t step, uint32_t a, uint32_t b);
     void  *trace_ctx;
+    /* TMP_CAMDBG live online bisection knobs (removed after bring-up) */
+    uint32_t               dbg_flags;
+    uint32_t               dbg_perf0;
+    uint32_t               dbg_perf1;
 } QcomCamPipeline;
 
 void qcom_cam_pipeline_init(QcomCamPipeline *p, const QcomCamOps *ops);

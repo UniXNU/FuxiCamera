@@ -490,20 +490,24 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         pcfg.wb_r_q10         = s->awb.gain_r_q12 >> 2;
         pcfg.wb_g_q10         = s->awb.gain_g_q12 >> 2;
         pcfg.wb_b_q10         = s->awb.gain_b_q12 >> 2;
-        pcfg.frame_seq        = hw->cdm_seq;
-        pcfg.emit_safe_bypass = is_initial ? 1U : 0U;
-        pcfg.skip_dmi_luts    = is_initial ? 0U : 1U;
-        pcfg.enable_lsc       = (hw->bufs.lut_iova != 0U) ? 1U : 0U;
-        pcfg.enable_gamma     = (hw->bufs.lut_iova != 0U) ? 1U : 0U;
-        pcfg.enable_ltm_stats = (hw->bufs.stats_iova != 0ULL) ? 1U : 0U;
-        pcfg.enable_disp_out  = is_path_a ? 0U : 1U;
-        pcfg.enable_vid_out   = is_path_a ? 1U : 0U;
-        pcfg.enable_fd_out    = (!is_sec && hw->bufs.stats_iova != 0ULL && in_w >= 640U && in_h >= 480U) ? 1U : 0U;
-        pcfg.dual_ife_stripe  = hw->route.is_dual_ife ? (is_sec ? 2U : 1U) : 0U;
-        pcfg.disp_out_w       = out_w;
-        pcfg.disp_out_h       = out_h;
-        pcfg.vid_out_w        = in_w;
-        pcfg.vid_out_h        = in_h;
+        const uint32_t dbgf   = __atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE);
+        const int minimal_ife = ((dbgf & QCOM_CAM_DBG_MINIMAL_IFE) != 0U) ? 1 : 0;
+        const int no_stats    = ((dbgf & QCOM_CAM_DBG_NO_STATS) != 0U) ? 1 : 0;
+        pcfg.frame_seq           = hw->cdm_seq;
+        pcfg.emit_safe_bypass    = is_initial ? 1U : 0U;
+        pcfg.skip_dmi_luts       = (is_initial && !minimal_ife) ? 0U : 1U;
+        pcfg.minimal_passthrough = minimal_ife ? 1U : 0U;
+        pcfg.enable_lsc          = (!minimal_ife && hw->bufs.lut_iova != 0U) ? 1U : 0U;
+        pcfg.enable_gamma        = (!minimal_ife && hw->bufs.lut_iova != 0U) ? 1U : 0U;
+        pcfg.enable_ltm_stats    = (!no_stats && hw->bufs.stats_iova != 0ULL) ? 1U : 0U;
+        pcfg.enable_disp_out     = is_path_a ? 0U : 1U;
+        pcfg.enable_vid_out      = is_path_a ? 1U : 0U;
+        pcfg.enable_fd_out       = (!no_stats && !is_sec && hw->bufs.stats_iova != 0ULL && in_w >= 640U && in_h >= 480U) ? 1U : 0U;
+        pcfg.dual_ife_stripe     = hw->route.is_dual_ife ? (is_sec ? 2U : 1U) : 0U;
+        pcfg.disp_out_w          = out_w;
+        pcfg.disp_out_h          = out_h;
+        pcfg.vid_out_w           = ((dbgf & QCOM_CAM_DBG_VID_1080P) != 0U && in_w >= 1920U) ? 1920U : in_w;
+        pcfg.vid_out_h           = ((dbgf & QCOM_CAM_DBG_VID_1080P) != 0U && in_h >= 1080U) ? 1080U : in_h;
         pcfg.vid_is_10bit     = 1U;
         pcfg.fd_fps_src       = (uint8_t)((m->max_fps > 255U) ? 255U : m->max_fps);
         pcfg.fd_out_w         = IFE780_FD_DEFAULT_W;
@@ -519,7 +523,8 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         pcfg.stripe_geom = sgeom;
 
         const uint32_t cdm_idx = pipeline_cdm_idx_for_region(core->cdm_region);
-        const int staged_init = (is_initial && !is_sec && p->trace_step != NULL) ? 1 : 0;
+        const int staged_init = (is_initial && !is_sec && p->trace_step != NULL &&
+                                 (dbgf & QCOM_CAM_DBG_SINGLE_BL) == 0U) ? 1 : 0;
 
         /* Helper: for initial primary IFE bringup with tracing enabled, submit each logical
          * RT-CDM section as a sequential spec-standard BL and wait for inline GEN_IRQ
@@ -578,7 +583,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             const uint32_t slot = (hw->bufs.tp10_slots > 0U) ? (tp10_slot % hw->bufs.tp10_slots) : 0U;
             const uint64_t tp10_base = hw->bufs.tp10_iova[slot];
             if (tp10_base == 0ULL) return -3;
-            rc = qcom_cam_ife780_emit_video_full_ubwc_tp10(&cbuf, tp10_base, in_w, in_h, sgeom,
+            rc = qcom_cam_ife780_emit_video_full_ubwc_tp10(&cbuf, tp10_base, pcfg.vid_out_w, pcfg.vid_out_h, sgeom,
                                                            is_sec ? NULL : &hw->tp10_layout);
             if (rc != 0) return rc;
             grp_masks[IFE780_COMP_GRP_VIDEO_FULL] = (1U << IFE780_WM_VIDEO_FULL_Y) | (1U << IFE780_WM_VIDEO_FULL_C);
@@ -590,6 +595,20 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
                                                              out_w, out_h, sgeom);
             if (rc != 0) return rc;
             grp_masks[IFE780_COMP_GRP_DISPLAY_FULL] = (1U << IFE780_WM_DISPLAY_FULL_Y) | (1U << IFE780_WM_DISPLAY_FULL_C);
+        }
+
+        /* TMP_CAMDBG: optional WM10 PIXEL_RAW tap before Demosaic */
+        if ((dbgf & QCOM_CAM_DBG_ENABLE_WM10_RAW) != 0U && !is_sec && hw->bufs.tp10_iova[0] != 0ULL) {
+            QcomCamIfe780WmCfg w10;
+            pipe_zero(&w10, sizeof(w10));
+            w10.wm_id       = (uint8_t)IFE780_WM_PIXEL_RAW;
+            w10.fmt         = IFE780_FMT_LINEAR_Y8;
+            w10.image_iova  = hw->bufs.tp10_iova[0];
+            w10.width       = in_w;
+            w10.height      = in_h;
+            w10.stride      = (in_w + 15U) & ~15U;
+            w10.frame_bytes = w10.stride * in_h;
+            (void)qcom_cam_ife780_emit_wm_config(&cbuf, &w10);
         }
 
         if (pcfg.enable_fd_out) {
@@ -636,7 +655,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         /* Emit hardware 3A/AFD stats on primary IFE core in Bayer-quad units (in_w/2, in_h/2).
          * NOTE: BLTM121 (0x5258 inline Bayer module) and CAF10 (0xC658 ROI DMI) stay cleanly
          * bypassed via safe_bypass until their full 23/43-reg + DMI LUT tables are uploaded. */
-        if (!is_sec && hw->bufs.stats_iova != 0ULL && hw->bufs.stats_bytes >= QCOM_CAM_STATS_SLAB_BYTES) {
+        if (!no_stats && !is_sec && hw->bufs.stats_iova != 0ULL && hw->bufs.stats_bytes >= QCOM_CAM_STATS_SLAB_BYTES) {
             const uint32_t st_w   = sgeom ? sgeom->stats_h_width  : in_w;
             const uint32_t st_x   = sgeom ? sgeom->stats_h_offset : 0U;
             const uint16_t quad_w = (uint16_t)(st_w / 2U);
@@ -1954,7 +1973,8 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
      *    - Default Preview / Photo / Video <= 60 fps -> Path A (Full/Dual IFE -> UBWC TP10 -> IPE 680) */
     if (hw->route.is_lite) {
         hw->exec_path = QCOM_CAM_HW_PATH_C_BPS_STILL;
-    } else if (m->max_fps >= 120U || !p->icp_ready ||
+    } else if ((__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_FORCE_PATH_B) != 0U ||
+               m->max_fps >= 120U || !p->icp_ready ||
                hw->bufs.tp10_slots < 2U || hw->bufs.tp10_iova[0] == 0ULL || !hw->bufs.icp_work_va) {
         hw->exec_path = QCOM_CAM_HW_PATH_B_IFE_DIR;
     } else {
@@ -2072,6 +2092,14 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
             CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_STATS_RS) |
             CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_STATS_IHIST);
         pipe_trace(p, 32U, core_cnt, hw->route.primary.vfe_region);
+        /* TMP_CAMDBG: arm VFE0 PERF_COUNT_0/1 right before CSID0 starts */
+        if ((__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_ENABLE_PERF) != 0U && p->ops.wr32) {
+            const uint32_t pc0 = __atomic_load_n(&p->dbg_perf0, __ATOMIC_ACQUIRE);
+            const uint32_t pc1 = __atomic_load_n(&p->dbg_perf1, __ATOMIC_ACQUIRE);
+            if (pc0 != 0U) p->ops.wr32(p->ops.ctx, hw->route.primary.vfe_region, 0x0100U, pc0);
+            if (pc1 != 0U) p->ops.wr32(p->ops.ctx, hw->route.primary.vfe_region, 0x0118U, pc1);
+        }
+
         for (uint32_t c = 0U; c < core_cnt; c++) {
             const QcomCamIfe780CoreDesc *core = (c == 0U) ? &hw->route.primary : &hw->route.secondary;
             const uint32_t csid_bd = (c == 0U) ? pri_bd_mask : 0U;
@@ -2111,6 +2139,14 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
             qcom_cam_hw_sensor_power_put_ex(&p->ops, &p->power, (uint32_t)s->sensor_id, 0);
             __atomic_store_n(&s->streaming, 0, __ATOMIC_RELEASE);
             return -9;
+        }
+
+        /* TMP_CAMDBG: arm VFE0 PERF_COUNT_0/1 right before CSID0 starts */
+        if ((__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_ENABLE_PERF) != 0U && p->ops.wr32) {
+            const uint32_t pc0 = __atomic_load_n(&p->dbg_perf0, __ATOMIC_ACQUIRE);
+            const uint32_t pc1 = __atomic_load_n(&p->dbg_perf1, __ATOMIC_ACQUIRE);
+            if (pc0 != 0U) p->ops.wr32(p->ops.ctx, hw->route.primary.vfe_region, 0x0100U, pc0);
+            if (pc1 != 0U) p->ops.wr32(p->ops.ctx, hw->route.primary.vfe_region, 0x0118U, pc1);
         }
 
         for (uint32_t c = 0U; c < core_cnt; c++) {
@@ -2890,6 +2926,9 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
             hw->tp10_armed_slot = next_slot;
             __atomic_store_n(&hw->tp10_next_armed, 1U, __ATOMIC_RELEASE);
             (void)pipeline_emit_and_submit_ife_cdm(p, idx, 0, NULL, next_slot);
+            if ((__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_CPU_CSID_RUP) != 0U) {
+                qcom_cam_csid_rup_aup_ex(&p->ops, hw->route.primary.csid_region, 1, 0, 0U);
+            }
             work_done = 1;
         } else {
             /* Keep CSID_IPP RUP alive if a previous frame did not yet complete IFE_VIDEO
