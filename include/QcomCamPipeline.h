@@ -341,6 +341,22 @@ typedef struct QcomCamHwFaultDiag {
     uint32_t cpas_qchan_ctrl;
     uint32_t cpas_qchan_status;
     uint32_t camnoc_sbm_st;
+    /* H16CamHw14: Live CSID0 IPP & VFE0 BUS_WR WM readback */
+    uint32_t csid0_cfg0;
+    uint32_t csid0_ctrl;
+    uint32_t csid0_cfg1;
+    uint32_t csid0_dbg0;
+    uint32_t csid0_dbg1;
+    uint32_t csid0_halt;
+    uint32_t csid0_fdrop;
+    uint32_t csid0_rx_pkts;
+    uint32_t csid_wrap0;
+    uint32_t vfe0_top_mask0;
+    uint32_t vfe0_bus_mask0;
+    uint32_t vfe0_wm0_cfg;
+    uint32_t vfe0_wm0_addr;
+    uint32_t vfe0_wm0_img0;
+    uint32_t vfe0_wm4_cfg;
 } QcomCamHwFaultDiag;
 
 /* Per-stream internal WB-IS hardware DMA workspace attached before start_hw_zero_copy */

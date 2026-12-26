@@ -3178,6 +3178,21 @@ void qcom_cam_pipeline_snapshot_hw_fault(QcomCamPipeline *p, int include_vfe_cdm
             hf->camcc_ife0_cpas  = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CAMCC, CAMCC_CPAS_IFE_0_CBCR);
             hf->camcc_ife0_ahb   = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CAMCC, CAMCC_IFE_0_FAST_AHB_CBCR);
             hf->camcc_pll3_mode  = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CAMCC, CAMCC_PLL3_BASE + CAMCC_PLL_MODE);
+            hf->csid0_cfg0       = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CSID0, CSID780_PXL_CFG0(CSID780_IPP_BASE));
+            hf->csid0_ctrl       = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CSID0, CSID780_PXL_CTRL(CSID780_IPP_BASE));
+            hf->csid0_cfg1       = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CSID0, CSID780_PXL_CFG1(CSID780_IPP_BASE));
+            hf->csid0_dbg0       = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CSID0, CSID780_IPP_BASE + 0x44U);
+            hf->csid0_dbg1       = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CSID0, CSID780_IPP_BASE + 0x40U);
+            hf->csid0_halt       = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CSID0, CSID780_IPP_BASE + 0x48U);
+            hf->csid0_fdrop      = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CSID0, CSID780_PXL_FRM_DROP_PAT(CSID780_IPP_BASE));
+            hf->csid0_rx_pkts    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CSID0, CSID780_RX_TOTAL_PKTS_RCVD);
+            hf->csid_wrap0       = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CSID_WRAPPER, CSID780_WRAPPER_IO_PATH_CFG0(0U));
+            hf->vfe0_top_mask0   = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_TOP_IRQ_MASK_0);
+            hf->vfe0_bus_mask0   = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_IRQ_MASK_0);
+            hf->vfe0_wm0_cfg     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_CFG);
+            hf->vfe0_wm0_addr    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_IMAGE_ADDR);
+            hf->vfe0_wm0_img0    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_IMAGE_CFG_0);
+            hf->vfe0_wm4_cfg     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(4U) + IFE780_WM_CFG);
             hf->vfe_snap_valid = 1U;
             break;
         }

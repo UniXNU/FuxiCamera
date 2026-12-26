@@ -30,6 +30,8 @@ class IOUserClient : public IOService {
 protected:
     static void setAsyncReference64(OSAsyncReference64 asyncRef, mach_port_t wakePort,
                                     mach_vm_address_t callback, io_user_reference_t refcon);
+    static void setAsyncReference64(OSAsyncReference64 asyncRef, mach_port_t wakePort,
+                                    mach_vm_address_t callback, io_user_reference_t refcon, task_t task);
     static IOReturn sendAsyncResult64(OSAsyncReference64 reference, IOReturn result,
                                       io_user_reference_t args[], UInt32 numArgs);
 public:
