@@ -34,10 +34,11 @@ extern "C" {
 #define IFE780_LITE_COUNT                  2U    /* IFE_LITE0, IFE_LITE1 */
 #define IFE780_WM_COUNT                    27U   /* BUS_WR WM[0..26] */
 #define IFE780_COMP_GROUP_COUNT            5U    /* Composite groups 0..4 */
-#define IFE780_SINGLE_LINE_BUF_MAX         4608U /* 0x1200 px (libcamxifestriping.so @ 0x10384) */
-#define IFE780_SINGLE_OUT_MAX_W            4928U /* 0x1340 px (camera.qcom.so @ 0x826a18) */
-#define IFE780_DUAL_OVERLAP_FULL           64U   /* 64 px/side (BPCABF411=45 + Demosaic=9 + LSC=9) */
-#define IFE780_DUAL_OVERLAP_MIN            32U   /* 32 px/side when BPCABF411 bypassed */
+#define IFE780_DUAL_TRIGGER_MAX_W          4000U /* Exact Xiaomi 13 threshold: <=4000 single-IFE; >4000 (IMX800 4096+) dual-IFE */
+#define IFE780_SINGLE_LINE_BUF_MAX         4608U /* 0x1200 px per-stripe hardware line buffer limit (libcamxifestriping.so) */
+#define IFE780_SINGLE_OUT_MAX_W            4000U /* Dual-IFE striping for full 4096+ outputs */
+#define IFE780_DUAL_OVERLAP_FULL           256U  /* Official dual-IFE stripe overlap >= 256 px/side (Demosaic+LSC+MNDS warm-up) */
+#define IFE780_DUAL_OVERLAP_MIN            128U  /* Minimum dual-IFE overlap when BPCABF411 bypassed */
 #define IFE780_MAX_CLK_HZ                  785000000ULL /* 785 MHz nominal/turbo single IFE */
 
 /* =========================================================================
@@ -82,20 +83,17 @@ extern "C" {
 #define IFE780_WAIT_TRIGGER                IFE780_IRQ_SUB_PATTERN_CFG
 #define IFE780_SFE_HDR_MUX_CFG             0x6560U /* 0x0 = direct CSID IPP (no SFE) */
 
-/* IFE_CORE_CFG_0 bitfields (IFEPipelineTitan780::SetCommonConfig 0xd095ac..0xd09790 & cam_vfe_top_ver4.c:21,594-611;
- * verified on SM8550 silicon writable mask 0x0001FF1D):
- *   bit[0]     = OFFLINE_EN (0 = live CSID, 1 = offline Fetch Engine)
- *   bits[3:2]  = INPUT_TYPE (0 = BAYER, 1 = YUV422; NEVER bayer_hw!)
- *   bit[4]     = IHIST_SRC_POST (0 = pre-tonemap, 1 = post)
- *   bits[9:8]  = DSP_EN (0 = none)
- *   bits[16:13]= NON_R2PD_MASK = 0x1E000 */
+/* IFE_CORE_CFG_0/1 verified verbatim from live Xiaomi 13 SM8550 silicon across all 4 cameras & 14 modes:
+ *   0x0024 CORE_CFG_0 = 0x00000000 (live CSID Bayer input)
+ *   0x0028 CORE_CFG_1 = 0x00000011 */
 #define IFE780_CORE_CFG0_OFFLINE_EN        (1U << 0)     /* 0=live CSID, 1=offline Fetch Engine */
 #define IFE780_CORE_CFG0_INPUT_TYPE_SHIFT  2U            /* 0=BAYER, 1=YUV422 (NOT bayer_hw!) */
 #define IFE780_CORE_CFG0_INPUT_BAYER       (0U << 2)
 #define IFE780_CORE_CFG0_INPUT_YUV422      (1U << 2)
 #define IFE780_CORE_CFG0_IHIST_SRC_POST    (1U << 4)     /* 0=pre-tonemap, 1=post */
 #define IFE780_CORE_CFG0_DSP_EN_SHIFT      8U            /* 0=none, 1=one-way, 3=round-trip (NOT dual_ife) */
-#define IFE780_CORE_CFG0_NON_R2PD_MASK     0x0001E000U   /* bits[16:13] = !vid_ds16/4_r2pd | !disp_ds16/4_r2pd */
+#define IFE780_CORE_CFG0_NON_R2PD_MASK     0x00000000U   /* Verified 0x00000000 on live Xiaomi 13 SM8550 */
+#define IFE780_CORE_CFG1_LIVE_DEF          0x00000011U   /* Verified 0x00000011 on live Xiaomi 13 SM8550 */
 #define IFE780_BAYER_HW_RGGB               0U
 #define IFE780_BAYER_HW_GRBG               1U
 #define IFE780_BAYER_HW_BGGR               2U      /* IMX800, OV13B10, OV32C */
@@ -434,14 +432,18 @@ typedef struct QcomCamIfe780UbwcLayout {
 typedef struct QcomCamIfe780StripeGeom {
     uint16_t csid_first_px;       /* CSID_IPP_H_CROP[15:0] (always even!) */
     uint16_t csid_last_px;        /* CSID_IPP_H_CROP[31:16] */
-    uint16_t stripe_in_w;         /* csid_last_px - csid_first_px + 1 (<= 4608) */
+    uint16_t stripe_in_w;         /* csid_last_px - csid_first_px + 1 (<= 4000) */
     uint16_t out_w;               /* Output pixels written by this stripe */
-    uint16_t wm_h_init_y;         /* BUS_WR WM_IMAGE_CFG_1 (bytes) for Y */
-    uint16_t wm_h_init_uv;        /* BUS_WR WM_IMAGE_CFG_1 (bytes) for UV */
-    uint16_t mnds_y_pixel_offset; /* MNDS_H_PAD_CFG[15:0] */
-    uint16_t mnds_c_pixel_offset;
+    uint16_t wm_h_init_y;         /* BUS_WR WM_IMAGE_CFG_1 (pixels) for Y */
+    uint16_t wm_h_init_uv;        /* BUS_WR WM_IMAGE_CFG_1 (pixels) for UV */
+    uint16_t mnds_y_pixel_offset; /* MNDS_PRE_CROP_H first_x for Y */
+    uint16_t mnds_c_pixel_offset; /* MNDS_PRE_CROP_H first_x for C */
     uint32_t mnds_y_phase_init;   /* Q21 signed phase init */
     uint32_t mnds_c_phase_init;
+    uint16_t out_crop_first_y;    /* Post-MNDS CROP_H firstPixel for Y (strips right-stripe overlap) */
+    uint16_t out_crop_last_y;     /* Post-MNDS CROP_H lastPixel for Y */
+    uint16_t out_crop_first_c;    /* Post-MNDS CROP_H firstPixel for C */
+    uint16_t out_crop_last_c;     /* Post-MNDS CROP_H lastPixel for C */
     uint16_t lsc_h_start_subgrid; /* IFELSC421 INIT_POS[10:0] */
     uint16_t lsc_grid_idx;        /* Initial 17x13 mesh column index */
     uint16_t stats_h_offset;      /* Non-overlapping global stats H start (local to stripe) */

@@ -135,11 +135,14 @@ extern "C" {
 #define CSID780_PXL_CFG1_H_CROP_EN    (1U << 12)  /* ipp_reg_info+0x158 = 12 */
 #define CSID780_PXL_CFG1_V_CROP_EN    (1U << 13)  /* ipp_reg_info+0x154 = 13 */
 #define CSID780_PXL_CFG1_PXL_EN       (1U << 14)  /* ipp_reg_info+0x164 = 14 (always set on IPP/PPP!) */
+#define CSID780_PXL_CFG1_DROP_H_EN    (1U << 16)  /* ipp_reg_info+0x168 = 16 (mandatory with H_CROP_EN -> 0x17000!) */
 #define CSID780_PXL_ERR_REC_CFG0_DEF  0x00000009U /* ipp_reg_info+0x1c0 (0x8) | +0x1c4 (0x1) */
-#define CSID780_PXL_FMT_MEAS_CFG0_EN  0x0000000CU /* cmn_reg_info+0x244 = 0xC */
+#define CSID780_PXL_FMT_MEAS_CFG0_EN  0x0000001FU /* Verified 0x1F in live Xiaomi 13 CSID CDM */
 #define CSID780_PXL_CTRL_RESUME_FRAME 1U
 #define CSID780_PXL_CTRL_HALT_FRAME   2U
 #define CSID780_PXL_CTRL_HALT_IMMED   3U
+#define CSID780_PXL_CTRL_SYNC_MASTER  (2U << 2)   /* 0x08 (cam_ife_csid_ver2_start dual master) */
+#define CSID780_PXL_CTRL_SYNC_SLAVE   (3U << 2)   /* 0x0C (cam_ife_csid_ver2_start dual slave) */
 
 #define CSID780_RDI_CFG0(i)           (0x0500U + 0x100U * (i))
 #define CSID780_RDI_CTRL(i)           (0x0504U + 0x100U * (i))
@@ -203,10 +206,13 @@ typedef struct QcomCamCsidPxlConfig {
     uint8_t  v_crop_en;
     uint8_t  ts_stb_eof;     /* 0 = latch 19.2 MHz QTimer on SOF (default), 1 = EOF */
     uint8_t  bayer_hw;       /* Titan 780 CAMIF_FRAME_CFG bits[26:24]: 0=RGGB,1=GRBG,2=BGGR,3=GBRG */
+    uint8_t  dual_sync_mode; /* 0 = single-IFE, 1 = dual-IFE master (0x8->0x9), 2 = dual-IFE slave (0xC) */
     uint16_t first_pixel;
     uint16_t last_pixel;
     uint16_t first_line;
     uint16_t last_line;
+    uint16_t full_width;     /* Full sensor frame width for FMT_MEAS_CFG1 (0 -> derive from crop) */
+    uint16_t full_height;    /* Full sensor frame height for FMT_MEAS_CFG1 (0 -> derive from crop) */
     uint16_t epoch0_line;    /* 0 -> auto height/2 */
     uint16_t epoch1_line;    /* 0 -> auto height-32 */
 } QcomCamCsidPxlConfig;

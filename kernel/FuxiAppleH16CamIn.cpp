@@ -493,25 +493,9 @@ int opsTeleHwProbed(void *)
 
 int opsGetEeprom(void *, QcomCamSensorId sid, QcomCamEepromCal *out) { return qcom_camera_get_eeprom(sid, out); }
 int opsGetLsc(void *, QcomCamSensorId sid, QcomCamLscTable *out)     { return qcom_camera_get_lsc(sid, out); }
-/* Phase 1 single-IFE0 bringup (<=2048px native official IMX800 mode M07 1920x1440 @ 30fps):
- * lights up full CSID0 -> IFE0 WM0/1 UBWC_TP10 -> ICP/IPE680 -> IOSurface viewfinder first;
- * Step 4 restores full 4096x3072 M01 + official dual-IFE striping and removes this Phase 1 redirect. */
-static inline QcomCamModeId phase1BringupMode(uint32_t st, QcomCamModeId mode)
-{
-    if (st == 0u && qcom_camera_get_rear_sensor() == QCOM_CAM_REAR_MAIN) {
-        if (mode == QCOM_CAM_MODE_STILL_4_3_30 ||
-            mode == QCOM_CAM_MODE_VIDEO_16_9_30 ||
-            mode == QCOM_CAM_MODE_VIDEO_16_9_60 ||
-            mode == QCOM_CAM_MODE_VIDEO_4K_30) {
-            return QCOM_CAM_MODE_VIDEO_4_3_BIN_30; /* Official IMX800 M07: 1920x1440 @ 30fps */
-        }
-    }
-    return mode;
-}
-
-int opsStartStream(void *, uint32_t st, QcomCamModeId mode)          { return qcom_camera_start_stream(st, phase1BringupMode(st, mode)); }
+int opsStartStream(void *, uint32_t st, QcomCamModeId mode)          { return qcom_camera_start_stream(st, mode); }
 void opsStopStream(void *, uint32_t st)                              { qcom_camera_stop_stream(st); }
-int opsSetMode(void *, uint32_t st, QcomCamModeId mode)              { return qcom_camera_set_mode(st, phase1BringupMode(st, mode)); }
+int opsSetMode(void *, uint32_t st, QcomCamModeId mode)              { return qcom_camera_set_mode(st, mode); }
 int opsSetFocusAuto(void *, uint32_t st, int en)                     { return qcom_camera_set_focus_auto(st, en); }
 int opsSetFocusDac(void *, uint32_t st, uint16_t dac)                { return qcom_camera_set_focus_dac(st, dac); }
 int opsSetAfRoi(void *, uint32_t st, const QcomCamAfRoi *roi)        { return qcom_camera_set_af_roi(st, roi); }

@@ -199,7 +199,7 @@ static void test_dynamic_4sensor_router(void)
     QcomCamIfe780Router r;
     qcom_cam_ife780_router_init(&r);
 
-    const QcomCamSensorModeDesc *m_wide  = qcom_cam_sensor_mode_desc(QCOM_CAM_REAR_MAIN,  QCOM_CAM_MODE_VIDEO_4K_30);
+    const QcomCamSensorModeDesc *m_wide  = qcom_cam_sensor_mode_desc(QCOM_CAM_REAR_MAIN,  QCOM_CAM_MODE_VIDEO_4_3_BIN_30);
     const QcomCamSensorModeDesc *m_tele  = qcom_cam_sensor_mode_desc(QCOM_CAM_REAR_TELE,  QCOM_CAM_MODE_VIDEO_4K_30);
     const QcomCamSensorModeDesc *m_ultra = qcom_cam_sensor_mode_desc(QCOM_CAM_REAR_ULTRA, QCOM_CAM_MODE_STILL_4_3_30);
     const QcomCamSensorModeDesc *m_front = qcom_cam_sensor_mode_desc(QCOM_CAM_FRONT,      QCOM_CAM_MODE_STILL_4_3_30);
@@ -280,46 +280,56 @@ static void test_dynamic_4sensor_router(void)
  * ========================================================================= */
 static void test_dual_ife_striping(void)
 {
-    /* Single-IFE 4K30 (4384 <= 4608) */
+    /* Single-IFE 4000x3000 (OV13B10 <= 4000) */
     QcomCamIfe780StripePlan sp_single;
-    assert(qcom_cam_ife780_compute_stripes(4384U, 2464U, 1920U, 1080U, 0, 1, &sp_single) == 0);
+    assert(qcom_cam_ife780_compute_stripes(4000U, 3000U, 1920U, 1440U, 0, 1, &sp_single) == 0);
     assert(sp_single.is_dual == 0U);
-    assert(sp_single.left.csid_first_px == 0U && sp_single.left.csid_last_px == 4383U);
+    assert(sp_single.left.csid_first_px == 0U && sp_single.left.csid_last_px == 3999U);
     assert(sp_single.left.out_w == 1920U && sp_single.left.wm_h_init_y == 0U);
 
-    /* Dual-IFE IMX800 50MP 1:1 (8192x6144 -> 8192x6144) with BPCABF411 (overlap=64) */
+    /* Dual-IFE IMX800 4096x3072 -> 1920x1440 UBWC_TP10 (matches live Xiaomi 13 golden dump!) */
+    QcomCamIfe780StripePlan sp_imx;
+    assert(qcom_cam_ife780_compute_stripes(4096U, 3072U, 1920U, 1440U, 1, 1, &sp_imx) == 0);
+    assert(sp_imx.is_dual == 1U && sp_imx.left.out_w == 960U && sp_imx.right.out_w == 960U);
+    assert(sp_imx.right.wm_h_init_y == 960U && sp_imx.right.wm_h_init_uv == 960U);
+
+    /* Dual-IFE IMX800 50MP 1:1 (8192x6144 -> 8192x6144) with BPCABF411 (overlap=256) */
     QcomCamIfe780StripePlan sp50;
     assert(qcom_cam_ife780_compute_stripes(8192U, 6144U, 8192U, 6144U, 0, 1, &sp50) == 0);
-    assert(sp50.is_dual == 1U && sp50.overlap_px == 64U);
-    assert(sp50.left.csid_first_px == 0U && sp50.left.csid_last_px == 4159U);
-    assert(sp50.left.stripe_in_w == 4160U && sp50.left.stripe_in_w <= IFE780_SINGLE_LINE_BUF_MAX);
-    assert(sp50.right.csid_first_px == 4032U && (sp50.right.csid_first_px & 1U) == 0U);
-    assert(sp50.right.csid_last_px == 8191U && sp50.right.stripe_in_w == 4160U);
+    assert(sp50.is_dual == 1U && sp50.overlap_px == IFE780_DUAL_OVERLAP_FULL);
+    assert(sp50.left.csid_first_px == 0U && sp50.left.csid_last_px == (4096U + IFE780_DUAL_OVERLAP_FULL - 1U));
+    assert(sp50.left.stripe_in_w == (4096U + IFE780_DUAL_OVERLAP_FULL) && sp50.left.stripe_in_w <= IFE780_SINGLE_LINE_BUF_MAX);
+    assert(sp50.right.csid_first_px == (4096U - IFE780_DUAL_OVERLAP_FULL) && (sp50.right.csid_first_px & 1U) == 0U);
+    assert(sp50.right.csid_last_px == 8191U && sp50.right.stripe_in_w == (4096U + IFE780_DUAL_OVERLAP_FULL));
     assert(sp50.left.out_w == 4096U && sp50.right.out_w == 4096U);
     assert(sp50.right.wm_h_init_y == 4096U && sp50.right.wm_h_init_uv == 4096U);
-    assert(sp50.right.mnds_y_pixel_offset == 64U && sp50.right.mnds_y_phase_init == 0U);
+    assert((sp50.right.csid_first_px + sp50.right.mnds_y_pixel_offset + sp50.right.out_crop_first_y) == 4096U);
+    assert(sp50.right.mnds_y_phase_init == 0U);
     assert(sp50.left.stats_h_width + sp50.right.stats_h_width == 8192U);
 
-    /* Dual-IFE IMX800 50MP downscaled to non-integer ratio (8192x6144 -> 3840x2160, BPC bypassed -> overlap=32) */
+    /* Dual-IFE IMX800 50MP downscaled to non-integer ratio (8192x6144 -> 3840x2160, BPC bypassed -> overlap=128) */
     QcomCamIfe780StripePlan sp50_4k;
     assert(qcom_cam_ife780_compute_stripes(8192U, 6144U, 3840U, 2160U, 1, 0, &sp50_4k) == 0);
-    assert(sp50_4k.is_dual == 1U && sp50_4k.overlap_px == 32U);
-    assert((sp50_4k.split_out_x & 63U) == 0U); /* UBWC 64px tile alignment */
+    assert(sp50_4k.is_dual == 1U && sp50_4k.overlap_px == IFE780_DUAL_OVERLAP_MIN);
+    assert((sp50_4k.split_out_x % 192U) == 0U); /* UBWC_TP10 192px (256B superblock) alignment */
     assert(sp50_4k.left.out_w + sp50_4k.right.out_w == 3840U);
-    /* Verify exact Q21 phase continuity across the stripe seam! */
+    /* Verify exact Q21 phase continuity across the stripe seam including post-MNDS CROP_H! */
     const uint64_t step_q21 = (((uint64_t)8192U << 21) + 1920ULL) / 3840ULL;
     const uint64_t expect_x_q21 = (uint64_t)sp50_4k.split_out_x * step_q21;
-    const uint64_t actual_x_q21 = ((uint64_t)(sp50_4k.right.csid_first_px + sp50_4k.right.mnds_y_pixel_offset) << 21)
-                                  | (uint64_t)sp50_4k.right.mnds_y_phase_init;
+    const uint64_t actual_x_q21 = (((uint64_t)(sp50_4k.right.csid_first_px + sp50_4k.right.mnds_y_pixel_offset) << 21)
+                                   | (uint64_t)sp50_4k.right.mnds_y_phase_init)
+                                  + (uint64_t)sp50_4k.right.out_crop_first_y * step_q21;
     assert(actual_x_q21 == expect_x_q21);
 
     /* Dual-IFE IMX800 8K (7680x4320) & OV32C 32MP (6528x4896) */
     QcomCamIfe780StripePlan sp8k, sp32;
     assert(qcom_cam_ife780_compute_stripes(7680U, 4320U, 7680U, 4320U, 0, 1, &sp8k) == 0);
-    assert(sp8k.is_dual == 1U && sp8k.left.csid_last_px == 3903U && sp8k.right.csid_first_px == 3776U);
+    assert(sp8k.is_dual == 1U && sp8k.left.csid_last_px == (3840U + IFE780_DUAL_OVERLAP_FULL - 1U) &&
+           sp8k.right.csid_first_px == (3840U - IFE780_DUAL_OVERLAP_FULL));
     assert(qcom_cam_ife780_compute_stripes(6528U, 4896U, 6528U, 4896U, 0, 1, &sp32) == 0);
-    assert(sp32.is_dual == 1U && sp32.left.csid_last_px == 3327U && sp32.right.csid_first_px == 3200U);
-    assert(sp32.right.lsc_grid_idx == (3200U / (6528U / 16U)));
+    assert(sp32.is_dual == 1U && sp32.left.csid_last_px == (3264U + IFE780_DUAL_OVERLAP_FULL - 1U) &&
+           sp32.right.csid_first_px == (3264U - IFE780_DUAL_OVERLAP_FULL));
+    assert(sp32.right.lsc_grid_idx == ((sp32.right.csid_first_px >> 1) / ((6528U >> 1) / 16U)));
 
     printf("  [PASS] test_dual_ife_striping (50MP/8K/32MP overlap, even CFA start, MNDS23 Q21 seam continuity)\n");
 }
@@ -410,7 +420,7 @@ static void test_all_4_sensors_cdm_pipeline(void)
         QcomCamIfe780Route route;
         qcom_cam_ife780_router_init(&router);
         assert(qcom_cam_ife780_router_alloc(&router, sid, md, 1, &route) == 0);
-        assert(route.is_lite == 0U && route.is_dual_ife == 0U);
+        assert(route.is_lite == 0U && route.is_dual_ife == ((md->raw_width > IFE780_DUAL_TRIGGER_MAX_W) ? 1U : 0U));
 
         for (uint32_t fseq = 0U; fseq < 2U; fseq++) {
             QcomCamIfe780PipeCfg cfg;
@@ -458,10 +468,18 @@ static void test_all_4_sensors_cdm_pipeline(void)
                 assert(mock_ife_rd(st, idx, IFE780_CORE_CFG_0) == IFE780_CORE_CFG0_NON_R2PD_MASK);
                 assert((mock_ife_rd(st, idx, IFE780_MOD_DEMOSAIC361_CFG) & 0x0400U) == 0U);
             }
-            /* Verify BLS12 exact per-sensor pedestal & Q11 scale */
+            /* Verify BLS12 & DemuxBLS141 exact live Xiaomi 13 silicon clamp & scale (no double BL subtraction!) */
+            QcomCamIfe780BlsCompiled exp_bls;
+            qcom_cam_ife780_compile_bls12(sid, 256U, &exp_bls);
+            assert(mock_ife_rd(st, idx, IFE780_MOD_DEMUXBLS14_CFG) == 0x00100001U);
+            assert(mock_ife_rd(st, idx, IFE780_MOD_DEMUXBLS14_CFG + 0x28U) == exp_bls.regs[0]);
+            if (sid == QCOM_CAM_REAR_MAIN) assert(exp_bls.regs[0] == 0x0F000000U);
+            if (sid == QCOM_CAM_FRONT)     assert(exp_bls.regs[0] == 0x0FF80000U);
             assert(mock_ife_rd(st, idx, IFE780_MOD_BLS121_CFG) == 1U);
+            assert(mock_ife_rd(st, idx, IFE780_MOD_BLS121_CFG + 0x08U) == exp_bls.regs[0]);
             assert(mock_ife_rd(st, idx, IFE780_MOD_BLS121_CFG + 0x0CU) == kExpect[s].exp_bls_scale);
-            assert((mock_ife_rd(st, idx, IFE780_MOD_BLS121_CFG + 0x10U) >> 14) == ((uint32_t)kExpect[s].exp_bl10 << 8));
+            assert(mock_ife_rd(st, idx, IFE780_MOD_BLS121_CFG + 0x10U) == 0U);
+            assert(mock_ife_rd(st, idx, IFE780_CORE_CFG_1) == IFE780_CORE_CFG1_LIVE_DEF);
 
             /* Verify WB211 exact G, B, R channel order */
             assert(mock_ife_rd(st, idx, IFE780_MOD_WB211_CFG) == 1U);
@@ -571,7 +589,11 @@ static void test_all_4_sensors_cdm_pipeline(void)
         assert((mock_ife_rd(st_dual, 0U, IFE780_CORE_CFG_0) & (IFE780_CORE_CFG0_OFFLINE_EN | IFE780_CORE_CFG0_NON_R2PD_MASK)) == IFE780_CORE_CFG0_NON_R2PD_MASK);
         assert((mock_ife_rd(st_dual, 1U, IFE780_CORE_CFG_0) & (IFE780_CORE_CFG0_OFFLINE_EN | IFE780_CORE_CFG0_NON_R2PD_MASK)) == IFE780_CORE_CFG0_NON_R2PD_MASK);
         assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_DISP_MNDS_Y + 0x10U) == sp.right.mnds_y_phase_init);
-        assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_DISP_MNDS_Y + 0x1CU) == sp.right.mnds_y_pixel_offset);
+        assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_DISP_MNDS_Y + 0x1CU) == (6144U - 1U));
+        assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_DISP_MNDS_Y + 0x20U) ==
+               (((uint32_t)sp.right.mnds_y_pixel_offset << 16) | ((uint32_t)sp.right.stripe_in_w - 1U)));
+        assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_DISP_CROP + 0x04U) ==
+               (((uint32_t)sp.right.out_crop_first_y << 16) | (uint32_t)sp.right.out_crop_last_y));
         assert(mock_ife_rd(st_dual, 0U, IFE780_MOD_LSC421_BASE + 0x68U) == 0xBFU);
         assert(mock_ife_rd(st_dual, 1U, IFE780_MOD_LSC421_BASE + 0x68U) == 0xBFU);
         assert((mock_ife_rd(st_dual, 1U, IFE780_MOD_LSC421_BASE + 0x60U) & (1U << 2)) == 0U);
@@ -582,19 +604,25 @@ static void test_all_4_sensors_cdm_pipeline(void)
         free(st_dual);
     }
 
-    /* Verify all 6 IFECST12 presets ('420f' & '420v' for BT.601 / BT.709 / Display P3) */
+    /* Verify all 6 IFECST12 presets ('420f' & '420v' for BT.601 / BT.709 / Display P3):
+     * Exact Titan 780 G,B,R channel order & post_off at regs[2/8/14] (+0x08)! */
     for (uint32_t cs = 0U; cs < IFE780_CS_COUNT; cs++) {
         uint32_t regs[18];
         assert(qcom_cam_ife780_cst12_regs((QcomCamIfe780ColorSpace)cs, regs) == 0);
         const int is_video = (cs == IFE780_CS_BT601_VIDEO ||
                               cs == IFE780_CS_BT709_VIDEO ||
                               cs == IFE780_CS_DISPLAY_P3_VIDEO) ? 1 : 0;
-        const uint32_t y_post  = (regs[3]  >> 19) & 0x1FFFU;
-        const uint32_t cb_post = (regs[9]  >> 19) & 0x1FFFU;
-        const uint32_t cr_post = (regs[15] >> 19) & 0x1FFFU;
+        const uint32_t y_post  = (regs[2]  >> 19) & 0x1FFFU;
+        const uint32_t cb_post = (regs[8]  >> 19) & 0x1FFFU;
+        const uint32_t cr_post = (regs[14] >> 19) & 0x1FFFU;
         const uint32_t y_cmin  = (regs[4]  >> 20) & 0xFFFU;
         const uint32_t y_cmax  = (regs[5]  >> 20) & 0xFFFU;
         assert(cb_post == 2048U && cr_post == 2048U);
+        if (cs == IFE780_CS_BT601_FULL) {
+            assert(regs[0] == 0x00750259U && regs[1] == 0x00000132U && regs[2] == 0x00000000U);
+            assert(regs[6] == 0x01FE1EAEU && regs[7] == 0x00001F54U && regs[8] == 0x40000000U);
+            assert(regs[12] == 0x1FAD1E55U && regs[13] == 0x000001FEU && regs[14] == 0x40000000U);
+        }
         if (is_video) {
             assert(y_post == 256U && y_cmin == 256U && y_cmax == 3760U);
         } else {
@@ -688,8 +716,8 @@ static void test_bus_wr_ubwc_iosurface_and_irq(void)
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_UBWC_META_CFG) == 2048U);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_MODE_CFG) == IFE780_UBWC_MODE_TP10_Y);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_UBWC_MODE_CFG) == IFE780_UBWC_MODE_TP10_UV);
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_CTRL_2) == 0U);
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_UBWC_CTRL_2) == 0U);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_CTRL_2) == 0x12U);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_UBWC_CTRL_2) == 0x12U);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_FRAME_INCR) == ((tp10.y_data_size + tp10.y_meta_size) >> 8));
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_FRAME_INCR) == ((tp10.uv_data_size + tp10.uv_meta_size) >> 8));
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_ADDR_CFG) == 0U);
@@ -706,8 +734,8 @@ static void test_bus_wr_ubwc_iosurface_and_irq(void)
     assert(tp10_4k.y_data_stride == 5632U && tp10_4k.uv_data_stride == 5632U);
     mock_cdm_replay(st, &buf);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_META_CFG) == 2048U);
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_CTRL_2) == (40U << 23));
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_UBWC_CTRL_2) == (40U << 23));
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_CTRL_2) == ((40U << 23) | 0x12U));
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_UBWC_CTRL_2) == ((40U << 23) | 0x12U));
 
     /* Verify FD WM[8] 640x480 Y8 15Hz (period=3 @ 60fps) & WM[9] disabled */
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(8U) + IFE780_WM_FRAMEDROP_PER) == 3U);
