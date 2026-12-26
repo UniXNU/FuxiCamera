@@ -2240,6 +2240,64 @@ public:
             p15 = appendHex32(f15, sizeof(f15), p15, hf.vfe0_top_dbg[k]);
         }
         setProperty("H16CamHw15", f15);
+
+        char f16[340];
+        f16[0] = '\0';
+        size_t p16 = 0U;
+        p16 = appendStr(f16, sizeof(f16), p16, "bs=");
+        p16 = appendHex32(f16, sizeof(f16), p16, hf.vfe_bus_st1);
+        p16 = appendStr(f16, sizeof(f16), p16, "/");
+        p16 = appendHex32(f16, sizeof(f16), p16, hf.vfe0_bus_ubwc_static);
+        p16 = appendStr(f16, sizeof(f16), p16, " w0=");
+        for (uint32_t k = 0U; k < 5U; ++k) {
+            if (k > 0U) p16 = appendStr(f16, sizeof(f16), p16, "/");
+            p16 = appendHex32(f16, sizeof(f16), p16, hf.vfe0_wm0_extra[k]);
+        }
+        p16 = appendStr(f16, sizeof(f16), p16, " w1=");
+        for (uint32_t k = 0U; k < 5U; ++k) {
+            if (k > 0U) p16 = appendStr(f16, sizeof(f16), p16, "/");
+            p16 = appendHex32(f16, sizeof(f16), p16, hf.vfe0_wm1_extra[k]);
+        }
+        p16 = appendStr(f16, sizeof(f16), p16, " w8=");
+        for (uint32_t k = 0U; k < 6U; ++k) {
+            if (k > 0U) p16 = appendStr(f16, sizeof(f16), p16, "/");
+            p16 = appendHex32(f16, sizeof(f16), p16, hf.vfe0_wm8_extra[k]);
+        }
+        p16 = appendStr(f16, sizeof(f16), p16, " w11=");
+        for (uint32_t k = 0U; k < 4U; ++k) {
+            if (k > 0U) p16 = appendStr(f16, sizeof(f16), p16, "/");
+            p16 = appendHex32(f16, sizeof(f16), p16, hf.vfe0_wm11_extra[k]);
+        }
+        setProperty("H16CamHw16", f16);
+
+        char f17[340];
+        f17[0] = '\0';
+        size_t p17 = 0U;
+        p17 = appendStr(f17, sizeof(f17), p17, "mod=");
+        for (uint32_t k = 0U; k < 6U; ++k) {
+            if (k > 0U) p17 = appendStr(f17, sizeof(f17), p17, "/");
+            p17 = appendHex32(f17, sizeof(f17), p17, hf.vfe0_mod_rb[k]);
+        }
+        p17 = appendStr(f17, sizeof(f17), p17, " vid=");
+        for (uint32_t k = 0U; k < 6U; ++k) {
+            if (k > 0U) p17 = appendStr(f17, sizeof(f17), p17, "/");
+            p17 = appendHex32(f17, sizeof(f17), p17, hf.vfe0_vid_rb[k]);
+        }
+        p17 = appendStr(f17, sizeof(f17), p17, " fd=");
+        for (uint32_t k = 0U; k < 4U; ++k) {
+            if (k > 0U) p17 = appendStr(f17, sizeof(f17), p17, "/");
+            p17 = appendHex32(f17, sizeof(f17), p17, hf.vfe0_fd_rb[k]);
+        }
+        p17 = appendStr(f17, sizeof(f17), p17, " ds=");
+        p17 = appendHex32(f17, sizeof(f17), p17, hf.vfe0_diag_s[0]);
+        p17 = appendStr(f17, sizeof(f17), p17, "/");
+        p17 = appendHex32(f17, sizeof(f17), p17, hf.vfe0_diag_s[1]);
+        p17 = appendStr(f17, sizeof(f17), p17, " st=");
+        for (uint32_t k = 0U; k < 4U; ++k) {
+            if (k > 0U) p17 = appendStr(f17, sizeof(f17), p17, "/");
+            p17 = appendHex32(f17, sizeof(f17), p17, hf.vfe0_stats_w[k]);
+        }
+        setProperty("H16CamHw17", f17);
     }
 
     void noteCmdFail(uint16_t opcode, uint32_t size, int32_t rc) {
