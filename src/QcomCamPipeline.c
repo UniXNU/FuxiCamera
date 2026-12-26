@@ -3198,9 +3198,9 @@ void qcom_cam_pipeline_snapshot_hw_fault(QcomCamPipeline *p, int include_vfe_cdm
                                    p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_TOP_IRQ_STATUS_1);
             hf->vfe0_ipp_viol    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_IPP_VIOLATION_STATUS);
             hf->vfe0_diag_fc     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_DIAG_FRM_CNT_STATUS_0);
-            hf->vfe0_wm0_dbg0    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_DEBUG_STATUS_0);
-            hf->vfe0_wm0_dbg1    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_DEBUG_STATUS_1);
-            /* Scan all 27 WMs for constraint errors (cam_vfe_bus_ver3_get_constraint_errors) */
+            /* Scan all 27 WMs for constraint errors (cam_vfe_bus_ver3_get_constraint_errors).
+             * When zero constraint errors exist, snapshot WM0 & WM8 ADDR_STATUS_0 (+0x74)
+             * so live telemetry shows whether BUS_WR consumed frame IOVAs. */
             uint32_t wm_err_mask = 0U, first_err_dbg1 = 0U;
             for (uint32_t w = 0U; w < IFE780_WM_COUNT; w++) {
                 const uint32_t d1 = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(w) + IFE780_WM_DEBUG_STATUS_1);
@@ -3212,13 +3212,16 @@ void qcom_cam_pipeline_snapshot_hw_fault(QcomCamPipeline *p, int include_vfe_cdm
             if (wm_err_mask != 0U) {
                 hf->vfe0_wm0_dbg0 = wm_err_mask;
                 hf->vfe0_wm0_dbg1 = first_err_dbg1;
+            } else {
+                hf->vfe0_wm0_dbg0 = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_ADDR_STATUS_0);
+                hf->vfe0_wm0_dbg1 = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(8U) + IFE780_WM_ADDR_STATUS_0);
             }
             hf->vfe0_bus_st0_seen = __atomic_load_n(&p->vfe0_bus_st0_seen, __ATOMIC_RELAXED) |
                                     p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_IRQ_STATUS_0);
             hf->vfe0_bus_dbg_top  = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_DEBUG_STATUS_TOP);
             hf->csid0_ipp_seen    = __atomic_load_n(&p->csid0_ipp_seen, __ATOMIC_RELAXED);
-            hf->vfe0_wm0_ubwc     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_CTRL_2);
-            static const uint8_t kTdIdx[9] QCOM_CAM_RO_DATA = { 1U, 2U, 6U, 8U, 10U, 11U, 12U, 13U, 14U };
+            hf->vfe0_wm0_ubwc     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_MODE_CFG);
+            static const uint8_t kTdIdx[9] QCOM_CAM_RO_DATA = { 1U, 2U, 3U, 4U, 6U, 8U, 12U, 13U, 14U };
             for (uint32_t k = 0U; k < 9U; k++) {
                 hf->vfe0_top_dbg[k] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_TOP_DEBUG((uint32_t)kTdIdx[k]));
             }
