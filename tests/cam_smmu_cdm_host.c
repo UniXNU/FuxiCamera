@@ -1284,10 +1284,16 @@ static void test_csid2_ipp_ppp_and_qtimer(void)
     assert(hw.wrapper[2] == CSID780_WRAPPER_OUTPUT_IFE_EN);
     assert(hw.regs[CSID780_RX_CFG0 / 4U] == 0x01302102U);
     assert(hw.regs[CSID780_RX_CFG1 / 4U] == 0x00000000U); /* C-PHY: no D-PHY ECC */
-    /* Verified exact IPP CFG0 word from ife780_ipp_spec.md Section 2.5: 0x802B2042 */
-    assert(hw.regs[CSID780_PXL_CFG0(CSID780_IPP_BASE) / 4U] == 0x802B2042U);
+    /* Verified exact IPP CFG0 word from camera.ko cam_ife_csid_ver2_init_config_pxl_path:
+     *   EN(31) | DT=0x2B(21:16) | RAW10=0x2(15:12) | TS_STB_SOF=0x2(9:8) | TS_EN(6) = 0x802B2240 */
+    assert(hw.regs[CSID780_PXL_CFG0(CSID780_IPP_BASE) / 4U] == 0x802B2240U);
+    assert(hw.regs[CSID780_PXL_CFG1(CSID780_IPP_BASE) / 4U] ==
+           (CSID780_PXL_CFG1_PXL_EN | CSID780_PXL_CFG1_FMT_MEAS_EN |
+            CSID780_PXL_CFG1_H_CROP_EN | CSID780_PXL_CFG1_V_CROP_EN));
     assert(hw.regs[CSID780_PXL_CTRL(CSID780_IPP_BASE) / 4U] == CSID780_PXL_CTRL_RESUME_FRAME);
-    assert(hw.regs[CSID780_PXL_EPOCH0_CFG(CSID780_IPP_BASE) / 4U] == 1232U); /* 2464 / 2 */
+    assert(hw.regs[CSID780_PXL_EPOCH_IRQ_CFG(CSID780_IPP_BASE) / 4U] == ((1232U << 16) | 2432U));
+    assert(hw.regs[CSID780_PXL_CAMIF_FRM_CFG(CSID780_IPP_BASE) / 4U] == 0U);
+    assert(hw.regs[CSID780_PXL_FRM_DROP_PAT(CSID780_IPP_BASE) / 4U] == 0xFFFFFFFFU);
 
     /* Configure PPP (+0x0B00) for PDAF DT=0x30 without overwriting RX_CFG0 */
     QcomCamCsidPxlConfig ppp = ipp;
@@ -1296,7 +1302,7 @@ static void test_csid2_ipp_ppp_and_qtimer(void)
     ppp.last_pixel = 1023U;
     ppp.last_line  = 615U;
     assert(qcom_cam_csid_configure_pxl(&ops, QCOM_CAM_REG_CSID2, 2U, &ppp, 0, 1) == 0);
-    assert(hw.regs[CSID780_PXL_CFG0(CSID780_PPP_BASE) / 4U] == 0x80302042U);
+    assert(hw.regs[CSID780_PXL_CFG0(CSID780_PPP_BASE) / 4U] == 0x80302240U);
 
     /* Combined atomic RUP_AUP_CMD for IPP + PPP + RDI0 */
     qcom_cam_csid_rup_aup_ex(&ops, QCOM_CAM_REG_CSID2, 1, 1, 0x01U);

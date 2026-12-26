@@ -125,22 +125,36 @@ int qcom_cam_csid_configure_pxl(const QcomCamOps *ops, uint32_t region, uint8_t 
                                 ? (uint32_t)cfg->epoch1_line
                                 : ((height > 32U) ? (height - 32U) : ((height > 1U) ? (height - 1U) : 0U));
 
-    ops->wr32(ops->ctx, region, CSID780_PXL_H_CROP(base), h_crop);
-    ops->wr32(ops->ctx, region, CSID780_PXL_V_CROP(base), v_crop);
-    const uint32_t cfg1 = (cfg->h_crop_en ? CSID780_PXL_CFG1_H_CROP_EN : 0U) |
+    if (cfg->h_crop_en) {
+        ops->wr32(ops->ctx, region, CSID780_PXL_H_CROP(base), h_crop);
+    }
+    if (cfg->v_crop_en) {
+        ops->wr32(ops->ctx, region, CSID780_PXL_V_CROP(base), v_crop);
+    }
+    /* Verified verbatim from camera.ko cam_ife_csid_ver2_init_config_pxl_path (0x89a64..0x89bb8):
+     *   - CFG1 (+0x310/+0xB10): always sets bit 14 (CSID780_PXL_CFG1_PXL_EN = 0x4000),
+     *     plus FMT_MEAS_EN (bit 8) and optional H/V crop enables (bits 12/13).
+     *   - ERR_REC_CFG0 (+0x318/+0xB18): 0x9 (ipp_reg_info+0x1c0 | +0x1c4).
+     *   - EPOCH_IRQ_CFG (+0x334/+0xB34): single 32-bit reg = (epoch0 << 16) | epoch1.
+     *   - FRM_DROP (+0x374/+0x378) & IRQ_SUB (+0x37C/+0x380): keep all frames / IRQs.
+     *   - FMT_MEAS_CFG0 (+0x384/+0xB84): 0xC (cmn_reg_info+0x244).
+     *   - Never write CAMIF_FRM_CFG (+0x330/+0xB30) in normal streaming! */
+    const uint32_t cfg1 = CSID780_PXL_CFG1_PXL_EN |
+                          CSID780_PXL_CFG1_FMT_MEAS_EN |
+                          (cfg->h_crop_en ? CSID780_PXL_CFG1_H_CROP_EN : 0U) |
                           (cfg->v_crop_en ? CSID780_PXL_CFG1_V_CROP_EN : 0U);
     ops->wr32(ops->ctx, region, CSID780_PXL_CFG1(base), cfg1);
+    ops->wr32(ops->ctx, region, CSID780_PXL_ERR_REC_CFG0(base), CSID780_PXL_ERR_REC_CFG0_DEF);
     ops->wr32(ops->ctx, region, CSID780_PXL_FRM_DROP_PAT(base), 0xFFFFFFFFU);
     ops->wr32(ops->ctx, region, CSID780_PXL_FRM_DROP_PER(base), 0U);
     ops->wr32(ops->ctx, region, CSID780_PXL_IRQ_SUB_PAT(base), 0xFFFFFFFFU);
     ops->wr32(ops->ctx, region, CSID780_PXL_IRQ_SUB_PER(base), 0U);
-    ops->wr32(ops->ctx, region, CSID780_PXL_EPOCH0_CFG(base), epoch0);
-    ops->wr32(ops->ctx, region, CSID780_PXL_EPOCH1_CFG(base), epoch1);
-    ops->wr32(ops->ctx, region, CSID780_PXL_FMT_MEAS_CFG0(base), 1U);
+    ops->wr32(ops->ctx, region, CSID780_PXL_EPOCH_IRQ_CFG(base),
+              ((epoch0 & 0xFFFFU) << 16) | (epoch1 & 0xFFFFU));
+    ops->wr32(ops->ctx, region, CSID780_PXL_FMT_MEAS_CFG0(base), CSID780_PXL_FMT_MEAS_CFG0_EN);
 
-    uint32_t cfg0 = CSID780_PXL_CFG0_FMT_MEAS_EN |
-                    CSID780_PXL_CFG0_TS_EN |
-                    (cfg->ts_stb_eof ? CSID780_PXL_CFG0_TS_STB_EOF : 0U) |
+    uint32_t cfg0 = CSID780_PXL_CFG0_TS_EN |
+                    (cfg->ts_stb_eof ? CSID780_PXL_CFG0_TS_STB_EOF : CSID780_PXL_CFG0_TS_STB_SOF) |
                     (((uint32_t)cfg->decode_format & 0xFU) << 12) |
                     (((uint32_t)cfg->data_type & 0x3FU) << 16) |
                     (((uint32_t)cfg->vc & 0x1FU) << 22);
