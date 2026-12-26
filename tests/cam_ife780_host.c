@@ -816,15 +816,15 @@ static void test_hw_stats_emit_and_parse(void)
     assert(mock_ife_rd(st, 0U, IFE780_STATS_AWB_BG_CFG + 0x04U) == 0U);
     assert(mock_ife_rd(st, 0U, IFE780_STATS_RS16_CFG + 0x0CU) == ((307U << 16) | 7U));
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_RS) + IFE780_WM_FRAMEDROP_PER) == 2U);
-    /* Verified camera.ko cam_vfe_bus_ver3_acquire_vfe_out & camera.qcom.so:
-     *   - 1D frame-based 3A/RS/CAF/Hist stats WM: IMAGE_CFG_0 = 0, IMAGE_CFG_2 = 1, WM_CFG = 0x10001, PACKER = PLAIN_128 (0x00)
+    /* Verified camera.ko cam_vfe_bus_ver3_acquire_vfe_out & camera.qcom.so TranslateToCSLFormat (0x795548):
+     *   - 1D frame-based 3A/RS/CAF/Hist stats WM: IMAGE_CFG_0 = 0, IMAGE_CFG_2 = 1, WM_CFG = 0x10001, PACKER = PLAIN_8 (0x01)
      *   - 2D LTM_STATS WM26 (cam_vfe_bus_ver3.c:1271-1276): 15x13, stride = 64, WM_CFG = 0x1, PACKER = PLAIN_32 (0x09) */
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AEC_BE) + IFE780_WM_IMAGE_CFG_0) == 0U);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AEC_BE) + IFE780_WM_IMAGE_CFG_2) == 1U);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AEC_BE) + IFE780_WM_CFG) == (IFE780_WM_CFG_EN | IFE780_WM_CFG_MODE_1D));
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AEC_BE) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_PLAIN_128);
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AWB_BG) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_PLAIN_128);
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_RS) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_PLAIN_128);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AEC_BE) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_PLAIN_8);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AWB_BG) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_PLAIN_8);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_RS) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_PLAIN_8);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_LTM_STATS) + IFE780_WM_IMAGE_CFG_0) == ((IFE780_LTM_DC_H << 16) | IFE780_LTM_DC_W));
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_LTM_STATS) + IFE780_WM_IMAGE_CFG_2) == 64U);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_LTM_STATS) + IFE780_WM_CFG) == IFE780_WM_CFG_EN);
