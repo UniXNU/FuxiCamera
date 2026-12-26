@@ -1659,6 +1659,10 @@ int qcom_cam_ife780_emit_comp_groups(QcomCamCdmBuf *buf,
     rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_BUS_UBWC_STATIC_CFG, &ubwc_static, 1U);
     if (rc != 0) return rc;
 
+    uint32_t bus_dbg_en = 1U;
+    rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_BUS_DEBUG_STATUS_TOP_CFG, &bus_dbg_en, 1U);
+    if (rc != 0) return rc;
+
     uint32_t masks[2];
     masks[0] = irq_mask0;
     masks[1] = irq_mask1;
@@ -1804,27 +1808,50 @@ int qcom_cam_ife780_emit_rs16_stats(QcomCamCdmBuf *buf, const QcomCamIfe780Rs16C
     const uint32_t bright  = cfg->bright_thr_18b  ? cfg->bright_thr_18b            : 0x3C000U;
     const uint32_t dark    = cfg->dark_thr_18b    ? cfg->dark_thr_18b              : 0x04800U;
 
+    /* Exact Xiaomi 13 camera.qcom.so (0xa3da4c..0xa3da84):
+     *   shift_bits = floor(log2(rgn_width * rgn_height)) + 3 (clamped [0, 31]). */
+    uint32_t shift_bits = (uint32_t)cfg->shift_bits;
+    if (shift_bits == 0U) {
+        uint32_t area = (uint32_t)cfg->rgn_width * (uint32_t)cfg->rgn_height;
+        uint32_t lg = 0U;
+        while (area > 1U) {
+            area >>= 1;
+            lg++;
+        }
+        shift_bits = lg + 3U;
+        if (shift_bits > 31U) shift_bits = 31U;
+    }
+
     /* Grp 0 (+0x00): RS_MODULE_CFG */
     uint32_t mod_cfg = 1U |
                        (((uint32_t)cfg->channel_sel & 0x7U) << 5) |
-                       (((uint32_t)cfg->shift_bits & 0x1FU) << 8);
+                       ((shift_bits & 0x1FU) << 8);
     int rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_STATS_RS16_CFG, &mod_cfg, 1U);
     if (rc != 0) return rc;
 
-    /* Grp 1..4 (+0x08..+0x1C): 6 contiguous regs per IFEBayerRSStats16Titan780 (0x27ae0..0x27c2c) */
+    /* Grp 1..4 (+0x08..+0x1C): 6 contiguous regs per IFEBayerRSStats16Titan780 (0x27ae0..0x27c2c)
+     * & camera.qcom.so (0xa3d4f4..0xa3d514: RGB->Y luma weights scaled by 16 -> {5, 9, 2}, sum=16). */
     uint32_t g14[6];
     g14[0] = (((uint32_t)cfg->v_offset & 0x3FFFU) << 16) | ((uint32_t)cfg->h_offset & 0x3FFFU);
     g14[1] = (((uint32_t)(cfg->v_num - 1U) & 0x3FFU) << 16) | ((uint32_t)(cfg->h_num - 1U) & 0x7U);
     g14[2] = (((uint32_t)(cfg->rgn_height - 1U) & 0x1FU) << 16) | ((uint32_t)(cfg->rgn_width - 1U) & 0x1FFFU);
     g14[3] = (bright & 0x3FFFFU) << 14;
     g14[4] = (((first_w - 1U) & 0x1FFFU) << 16) | ((last_w - 1U) & 0x1FFFU);
-    g14[5] = (19U) | (38U << 9) | (7U << 18); /* BT.601 7-bit luma weights {19, 38, 7} (sum=64) */
+    g14[5] = (5U) | (9U << 9) | (2U << 18); /* Exact camera.qcom.so 0xa3d4f4 luma weights {5, 9, 2} */
     rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_STATS_RS16_CFG + 0x08U, g14, 6U);
     if (rc != 0) return rc;
 
-    /* Grp 5 (+0x20..+0x64): 18 linear-passthrough PWL regs = 0 */
+    /* Grp 5 (+0x20..+0x64): 18 PWL regs per libisphwsetting.so IFEBayerRSStats16Titan780 (0x27c30..0x27e0c):
+     *   pwl[0..7]   (+0x20..+0x3C): segmentBase[0..7] in bits[31:14] (18-bit unsigned)
+     *   pwl[8..9]   (+0x40..+0x44): segmentStartBin[0..7] (4-bit monotonic bins at bits 0,6,12,18)
+     *   pwl[10..17] (+0x48..+0x64): segmentSlope[0..7] in bits[31:14] (unity 1.0 in Q10 = 1024) */
     uint32_t pwl[18];
-    ife780_zero_mem(pwl, sizeof(pwl));
+    for (uint32_t i = 0U; i < 8U; i++) {
+        pwl[i]       = ((i * 0x8000U) & 0x3FFFFU) << 14;
+        pwl[10U + i] = (1024U & 0x3FFFFU) << 14;
+    }
+    pwl[8] = (0U) | (2U << 6) | (4U << 12) | (6U << 18);
+    pwl[9] = (8U) | (10U << 6) | (12U << 12) | (14U << 18);
     rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_STATS_RS16_CFG + 0x20U, pwl, 18U);
     if (rc != 0) return rc;
 

@@ -363,6 +363,12 @@ typedef struct QcomCamHwFaultDiag {
     uint32_t vfe0_diag_fc;
     uint32_t vfe0_wm0_dbg0;
     uint32_t vfe0_wm0_dbg1;
+    /* H16CamHw15: VFE0 BUS_WR & TOP_DEBUG[1,2,3,4,6,7,8,9,10] pipeline dataflow monitor */
+    uint32_t vfe0_bus_st0_seen;
+    uint32_t vfe0_bus_dbg_top;
+    uint32_t csid0_ipp_seen;
+    uint32_t vfe0_wm0_ubwc;
+    uint32_t vfe0_top_dbg[9];
 } QcomCamHwFaultDiag;
 
 /* Per-stream internal WB-IS hardware DMA workspace attached before start_hw_zero_copy */
@@ -622,6 +628,8 @@ typedef struct QcomCamPipeline {
     uint32_t               last_vfe_st0;
     uint32_t               vfe0_top_st0_seen;
     uint32_t               vfe0_top_st1_seen;
+    uint32_t               vfe0_bus_st0_seen;
+    uint32_t               csid0_ipp_seen;
     uint32_t               cdm_err_cnt;
     uint32_t               cdm_done_cnt;
     QcomCamHwFaultDiag     hw_fault;

@@ -731,9 +731,14 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             qcom_cam_cdm_buf_init(&cbuf, words, hw->bufs.cdm_cap_words);
         }
 
-        /* Atomic CSID_RUP_AUP_CMD = 0x00010001 + inline GEN_IRQ */
-        rc = qcom_cam_cdm_emit_csid_rup(&cbuf, core->csid_cam_base, CSID780_RUP_AUP_IPP);
-        if (rc != 0) return rc;
+        /* Atomic CSID_RUP_AUP_CMD = 0x00010001 on per-frame updates (is_initial == 0).
+         * On initial bringup (is_initial == 1), CSID_IPP_CFG0/1 is configured immediately after CDM
+         * by qcom_cam_csid_configure_pxl(), which writes CSID780_RUP_AUP_CMD right after enabling IPP
+         * (avoiding CSID_IPP ILLEGAL_PROGRAMMING bit 0 from pulsing RUP/AUP while IPP_CFG0 == 0). */
+        if (!is_initial) {
+            rc = qcom_cam_cdm_emit_csid_rup(&cbuf, core->csid_cam_base, CSID780_RUP_AUP_IPP);
+            if (rc != 0) return rc;
+        }
         rc = qcom_cam_cdm_emit_gen_irq(&cbuf, 0U, (uint8_t)idx, 1);
         if (rc != 0) return rc;
 
@@ -2665,6 +2670,9 @@ int qcom_cam_pipeline_hw_csid_isr(QcomCamPipeline *p, uint32_t csid_region, uint
         __atomic_store_n(&p->hw_fault.csid_last_top, ev.top_status, __ATOMIC_RELAXED);
         __atomic_store_n(&p->hw_fault.csid_last_rx, ev.rx_status, __ATOMIC_RELAXED);
         __atomic_store_n(&p->hw_fault.csid_last_ipp, ev.ipp_status, __ATOMIC_RELAXED);
+        if (csid_region == QCOM_CAM_REG_CSID0) {
+            __atomic_or_fetch(&p->csid0_ipp_seen, ev.ipp_status, __ATOMIC_RELAXED);
+        }
         __atomic_store_n(&p->hw_fault.csid_last_rdi, ev.rdi_status, __ATOMIC_RELAXED);
         __atomic_store_n(&p->hw_fault.csid_last_bd, ev.buf_done_status, __ATOMIC_RELAXED);
         if (!ev.ipp_sof && (ev.buf_done_rdi_mask & 1U) == 0U) {
@@ -2771,6 +2779,7 @@ int qcom_cam_pipeline_hw_vfe_isr(QcomCamPipeline *p, uint32_t vfe_region, uint32
         if (vfe_region == QCOM_CAM_REG_VFE0) {
             __atomic_or_fetch(&p->vfe0_top_st0_seen, bev.top_status0, __ATOMIC_RELAXED);
             __atomic_or_fetch(&p->vfe0_top_st1_seen, bev.top_status1, __ATOMIC_RELAXED);
+            __atomic_or_fetch(&p->vfe0_bus_st0_seen, bev.status0, __ATOMIC_RELAXED);
         }
         if ((bev.status0 & IFE780_BUS_IRQ0_ERR_MASK) != 0U) {
             __atomic_add_fetch(&p->vfe_ovf_cnt, 1U, __ATOMIC_RELAXED);
@@ -3191,6 +3200,15 @@ void qcom_cam_pipeline_snapshot_hw_fault(QcomCamPipeline *p, int include_vfe_cdm
             hf->vfe0_diag_fc     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_DIAG_FRM_CNT_STATUS_0);
             hf->vfe0_wm0_dbg0    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_DEBUG_STATUS_0);
             hf->vfe0_wm0_dbg1    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_DEBUG_STATUS_1);
+            hf->vfe0_bus_st0_seen = __atomic_load_n(&p->vfe0_bus_st0_seen, __ATOMIC_RELAXED) |
+                                    p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_IRQ_STATUS_0);
+            hf->vfe0_bus_dbg_top  = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_DEBUG_STATUS_TOP);
+            hf->csid0_ipp_seen    = __atomic_load_n(&p->csid0_ipp_seen, __ATOMIC_RELAXED);
+            hf->vfe0_wm0_ubwc     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_MODE_CFG);
+            static const uint8_t kTdIdx[9] QCOM_CAM_RO_DATA = { 1U, 2U, 3U, 4U, 6U, 7U, 8U, 9U, 10U };
+            for (uint32_t k = 0U; k < 9U; k++) {
+                hf->vfe0_top_dbg[k] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_TOP_DEBUG((uint32_t)kTdIdx[k]));
+            }
             hf->vfe_snap_valid = 1U;
             break;
         }
