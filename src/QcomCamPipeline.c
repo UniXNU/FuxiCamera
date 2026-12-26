@@ -3220,8 +3220,8 @@ void qcom_cam_pipeline_snapshot_hw_fault(QcomCamPipeline *p, int include_vfe_cdm
                                     p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_IRQ_STATUS_0);
             hf->vfe0_bus_dbg_top  = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_DEBUG_STATUS_TOP);
             hf->csid0_ipp_seen    = __atomic_load_n(&p->csid0_ipp_seen, __ATOMIC_RELAXED);
-            hf->vfe0_wm0_ubwc     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_MODE_CFG);
-            static const uint8_t kTdIdx[9] QCOM_CAM_RO_DATA = { 1U, 2U, 3U, 4U, 6U, 8U, 12U, 13U, 14U };
+            hf->vfe0_wm0_ubwc     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_DEBUG_STATUS_0);
+            static const uint8_t kTdIdx[9] QCOM_CAM_RO_DATA = { 3U, 4U, 6U, 7U, 8U, 9U, 10U, 13U, 14U };
             for (uint32_t k = 0U; k < 9U; k++) {
                 hf->vfe0_top_dbg[k] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_TOP_DEBUG((uint32_t)kTdIdx[k]));
             }

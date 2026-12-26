@@ -178,8 +178,8 @@ extern "C" {
 #define IFE780_WM_CFG_MODE_1D              (1U << 16)
 
 /* Exact cam_vfe_bus_ver3_packer_format (cam_vfe_bus_ver3.c lines 53..72 & 588..641) */
-#define IFE780_PACKER_PLAIN_128            0x00U /* PACKER_FMT_VER3_PLAIN_128 (1D stats BE/BG/CAF/RS/BHIST/IHIST) */
-#define IFE780_PACKER_PLAIN_8              0x01U /* PACKER_FMT_VER3_PLAIN_8 */
+#define IFE780_PACKER_PLAIN_128            0x00U /* PACKER_FMT_VER3_PLAIN_128 (RDI / PDAF / META) */
+#define IFE780_PACKER_PLAIN_8              0x01U /* PACKER_FMT_VER3_PLAIN_8 (1D stats BE/BG/CAF/RS/BHIST/IHIST) */
 #define IFE780_PACKER_LINEAR_PLAIN8        0x03U /* PACKER_FMT_VER3_PLAIN_8_LSB_MSB_10 (NV12 / Y_ONLY / FD) */
 #define IFE780_PACKER_UBWC_NV12            0x03U /* PACKER_FMT_VER3_PLAIN_8_LSB_MSB_10 */
 #define IFE780_PACKER_PLAIN16_10           0x05U /* PACKER_FMT_VER3_PLAIN_16_10BPP */
@@ -397,7 +397,8 @@ typedef enum QcomCamIfe780SurfaceFmt {
     IFE780_FMT_UBWC_TP10       = 4,
     IFE780_FMT_STATS_PLAIN32   = 5,
     IFE780_FMT_STATS_PLAIN64   = 6,
-    IFE780_FMT_STATS_PLAIN128  = 7
+    IFE780_FMT_STATS_PLAIN128  = 7,
+    IFE780_FMT_STATS_PLAIN8    = 8
 } QcomCamIfe780SurfaceFmt;
 
 typedef struct QcomCamIfe780UbwcLayout {
