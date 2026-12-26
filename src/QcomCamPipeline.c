@@ -2877,6 +2877,14 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
             __atomic_store_n(&hw->tp10_next_armed, 1U, __ATOMIC_RELEASE);
             (void)pipeline_emit_and_submit_ife_cdm(p, idx, 0, NULL, next_slot);
             work_done = 1;
+        } else {
+            /* Keep CSID_IPP RUP alive if a previous frame did not yet complete IFE_VIDEO
+             * so CSID never stalls in permanent FRAME_DROP! */
+            qcom_cam_csid_rup_aup_ex(&p->ops, hw->route.primary.csid_region, 1, 0, 0U);
+            if (hw->route.is_dual_ife) {
+                qcom_cam_csid_rup_aup_ex(&p->ops, hw->route.secondary.csid_region, 1, 0, 0U);
+            }
+            work_done = 1;
         }
     }
 
@@ -3220,7 +3228,7 @@ void qcom_cam_pipeline_snapshot_hw_fault(QcomCamPipeline *p, int include_vfe_cdm
                                     p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_IRQ_STATUS_0);
             hf->vfe0_bus_dbg_top  = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_DEBUG_STATUS_TOP);
             hf->csid0_ipp_seen    = __atomic_load_n(&p->csid0_ipp_seen, __ATOMIC_RELAXED);
-            hf->vfe0_wm0_ubwc     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + IFE780_WM_DEBUG_STATUS_0);
+            hf->vfe0_wm0_ubwc     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_WM_BASE(0U) + 0x80U); /* WM0 ADDR_STATUS_3 */
             static const uint8_t kTdIdx[9] QCOM_CAM_RO_DATA = { 3U, 4U, 6U, 7U, 8U, 9U, 10U, 13U, 14U };
             for (uint32_t k = 0U; k < 9U; k++) {
                 hf->vfe0_top_dbg[k] = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_TOP_DEBUG((uint32_t)kTdIdx[k]));
