@@ -485,11 +485,20 @@ static void test_all_4_sensors_cdm_pipeline(void)
             assert(st->dmis[0].dmi_off == 0x4308U && st->dmis[0].sel == 1U && st->dmis[0].bytes == 884U);
             assert(st->dmis[3].dmi_off == 0x5F08U && st->dmis[3].sel == 1U && st->dmis[3].bytes == 1024U);
 
-            /* Verify FD chroma MNDS disabled (Y8 mono) and DISP/VID scalers active */
+            /* Verify FD chroma MNDS disabled (Y8 mono), DISP/FD downscalers active (H_EN|V_EN in +0x04),
+             * VID 1:1 luma MNDS bypassed (+0x00=0) with 4:2:0 chroma MNDS active (+0x00=1),
+             * and RoundClamp12 Y (+0x00=0xC01, +0x28=max) & Chroma C (+0x200=0x3C01) configured! */
             assert((mock_ife_rd(st, idx, IFE780_PATH_DISP_MNDS_Y) & 1U) == 1U);
-            assert((mock_ife_rd(st, idx, IFE780_PATH_VID_MNDS_Y) & 1U) == 1U);
+            assert(mock_ife_rd(st, idx, IFE780_PATH_DISP_MNDS_Y + 0x04U) == ((1U << 9) | (1U << 10)));
+            assert((mock_ife_rd(st, idx, IFE780_PATH_VID_MNDS_Y) & 1U) == 0U);
+            assert((mock_ife_rd(st, idx, IFE780_PATH_VID_MNDS_C) & 1U) == 1U);
+            assert(mock_ife_rd(st, idx, IFE780_PATH_VID_RNDCLAMP) == 0x00000C01U);
+            assert(mock_ife_rd(st, idx, IFE780_PATH_VID_RNDCLAMP + 0x28U) == 0x3FFU);
+            assert(mock_ife_rd(st, idx, IFE780_PATH_VID_RNDCLAMP + 0x200U) == 0x00003C01U);
+            assert(mock_ife_rd(st, idx, IFE780_PATH_VID_RNDCLAMP + 0x228U) == 0x3FFU);
             assert((mock_ife_rd(st, idx, IFE780_PATH_FD_MNDS_Y) & 1U) == 1U);
             assert(mock_ife_rd(st, idx, IFE780_PATH_FD_MNDS_C) == 0U);
+            assert(mock_ife_rd(st, idx, IFE780_PATH_FD_RNDCLAMP + 0x200U) == 0U);
 
             /* Verify atomic CSID_RUP_AUP_CMD = 0x00010001 & GEN_IRQ cookie */
             assert(st->csid_written[idx][CSID780_RUP_AUP_CMD >> 2] == 1U);
@@ -670,10 +679,14 @@ static void test_bus_wr_ubwc_iosurface_and_irq(void)
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(8U) + IFE780_WM_FRAMEDROP_PAT) == 1U);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(9U) + IFE780_WM_CFG) == 0U);
 
-    /* Verify BUS_UBWC_STATIC_CFG (0x0C58 = 0x1036), BUS_IRQ_MASK_0, and TOP_IRQ_MASK_0 (0x0034 = 1) */
+    /* Verify BUS_UBWC_STATIC_CFG (0x0C58 = 0x1036), BUS_IRQ_MASK_0, TOP_IRQ_MASK_0/1,
+     * and that WM +0x68 (system_cache_cfg / LLCC SCID) is NEVER written! */
+    assert(st->ife_written[0U][(IFE780_WM_BASE(0U) + IFE780_WM_SYSTEM_CACHE_CFG) >> 2] == 0U);
+    assert(st->ife_written[0U][(IFE780_WM_BASE(4U) + IFE780_WM_SYSTEM_CACHE_CFG) >> 2] == 0U);
     assert(mock_ife_rd(st, 0U, IFE780_BUS_UBWC_STATIC_CFG) == IFE780_UBWC_STATIC_CFG_HBB16);
     assert(mock_ife_rd(st, 0U, IFE780_BUS_IRQ_MASK_0) == 0x0003003FU);
-    assert(mock_ife_rd(st, 0U, IFE780_TOP_IRQ_MASK_0) == IFE780_TOP_IRQ0_BUS_WR);
+    assert(mock_ife_rd(st, 0U, IFE780_TOP_IRQ_MASK_0) == (IFE780_TOP_IRQ0_BUS_WR | IFE780_TOP_IRQ0_ERR_MASK));
+    assert(mock_ife_rd(st, 0U, IFE780_TOP_IRQ_MASK_1) == (IFE780_TOP_IRQ1_PP_SOF | IFE780_TOP_IRQ1_PP_EOF));
     free(st);
 
     /* Verify VFE780 top init/reset (camera.ko cam_vfe_top_ver4_reset is a no-op; checks HW_VERSION) */
@@ -780,11 +793,17 @@ static void test_hw_stats_emit_and_parse(void)
     assert(mock_ife_rd(st, 0U, IFE780_STATS_AWB_BG_CFG) == 1U);
     assert(mock_ife_rd(st, 0U, IFE780_STATS_RS16_CFG + 0x0CU) == ((307U << 16) | 7U));
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_RS) + IFE780_WM_FRAMEDROP_PER) == 2U);
-    /* Verified camera.ko cam_vfe_bus_ver3_acquire_vfe_out (0xaf3c4..0xaf3d4): 1D frame-based stats WM uses
-     * IMAGE_CFG_0 = 0, IMAGE_CFG_2 = 1, WM_CFG = 0x10001 (FRAME_INCR = 780 >> 8). */
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_LTM_STATS) + IFE780_WM_IMAGE_CFG_0) == 0U);
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_LTM_STATS) + IFE780_WM_IMAGE_CFG_2) == 1U);
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_LTM_STATS) + IFE780_WM_CFG) == (IFE780_WM_CFG_EN | IFE780_WM_CFG_MODE_1D));
+    /* Verified camera.ko cam_vfe_bus_ver3_acquire_vfe_out:
+     *   - 1D frame-based 3A/RS stats WM: IMAGE_CFG_0 = 0, IMAGE_CFG_2 = 1, WM_CFG = 0x10001, PACKER = PLAIN_64 (0x0A)
+     *   - 2D LTM_STATS WM26 (cam_vfe_bus_ver3.c:1271-1276): 15x13, stride = 64, WM_CFG = 0x1, PACKER = PLAIN_32 (0x09) */
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AEC_BE) + IFE780_WM_IMAGE_CFG_0) == 0U);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AEC_BE) + IFE780_WM_IMAGE_CFG_2) == 1U);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AEC_BE) + IFE780_WM_CFG) == (IFE780_WM_CFG_EN | IFE780_WM_CFG_MODE_1D));
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AEC_BE) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_PLAIN_64);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_LTM_STATS) + IFE780_WM_IMAGE_CFG_0) == ((IFE780_LTM_DC_H << 16) | IFE780_LTM_DC_W));
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_LTM_STATS) + IFE780_WM_IMAGE_CFG_2) == 64U);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_LTM_STATS) + IFE780_WM_CFG) == IFE780_WM_CFG_EN);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_LTM_STATS) + IFE780_WM_PACKER_CFG) == IFE780_PACKER_PLAIN_32);
     free(st);
 
     /* Parse synthetic AEC_BE (40B extended, dark scene -> AE boosts exposure via qcom_cam_ae_step_from_hw_be!) */
