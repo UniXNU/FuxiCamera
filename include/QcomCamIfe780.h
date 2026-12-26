@@ -567,6 +567,8 @@ typedef struct QcomCamIfe780PipeCfg {
     uint32_t                gamma_r_iova;
     uint32_t                gamma_g_iova;
     uint32_t                gamma_b_iova;
+    uint32_t                dsx_y_iova;
+    uint32_t                dsx_c_iova;
     /* Optional custom CCM override (if custom_ccm_valid == 1) */
     uint8_t                 custom_ccm_valid;
     uint8_t                 enable_vid_ds;      /* 1 = emit VID DSX (0xA060) + DS16 (0xA860) matching official firmware */
@@ -758,6 +760,12 @@ void     qcom_cam_ife780_pack_lsc421_luts(const QcomCamLscTable *lsc,
                                           uint32_t out_grid[IFE780_LSC_NODES]);
 void     qcom_cam_ife780_pack_gamma151_lut(QcomCamSensorId sensor_id,
                                            uint32_t out_lut[IFE780_GAMMA151_ENTRIES]);
+#define IFE780_DSX_Y_WORDS            192U
+#define IFE780_DSX_Y_DMI_BYTES        (IFE780_DSX_Y_WORDS * 4U)
+#define IFE780_DSX_C_WORDS            96U
+#define IFE780_DSX_C_DMI_BYTES        (IFE780_DSX_C_WORDS * 4U)
+void     qcom_cam_ife780_pack_dsx_luts(uint32_t out_y[IFE780_DSX_Y_WORDS],
+                                       uint32_t out_c[IFE780_DSX_C_WORDS]);
 int      qcom_cam_ife780_cst12_regs(QcomCamIfe780ColorSpace cs, uint32_t out_regs[18]);
 
 /* RT-CDM 2.1 Full IFE 780 IPP & BUS_WR Command Buffer Emitters */
@@ -833,6 +841,10 @@ int      qcom_cam_ife780_emit_ihist_stats(QcomCamCdmBuf *buf, uint32_t in_w, uin
 int      qcom_cam_ife780_emit_ihist_stats_ex(QcomCamCdmBuf *buf, uint32_t in_w, uint32_t in_h,
                                              uint32_t lut_bank, uint32_t dmi_zero_iova,
                                              uint64_t dma_iova);
+int      qcom_cam_ife780_emit_ihist_stats_win(QcomCamCdmBuf *buf, uint32_t full_w, uint32_t in_h,
+                                              uint32_t h_offset, uint32_t h_width,
+                                              uint32_t lut_bank, uint32_t dmi_zero_iova,
+                                              uint64_t dma_iova);
 int      qcom_cam_ife780_emit_ltm_stats(QcomCamCdmBuf *buf, uint32_t in_w, uint32_t in_h,
                                         uint32_t lut_bank, uint64_t dma_iova);
 

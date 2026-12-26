@@ -54,6 +54,8 @@ extern "C" {
 #define QCOM_CAM_LUT_OFF_GAMMA_B      0x1400U
 #define QCOM_CAM_LUT_OFF_LTM_LA       0x1800U
 #define QCOM_CAM_LUT_OFF_IHIST_ZERO   0x2000U /* 1 KiB zeroed DMI init buffer for IFEIHist (0xC008) */
+#define QCOM_CAM_LUT_OFF_DSX_Y        0x2400U /* 768 B (192 words) DSX101 Y polyphase DMI LUT (0xA008) */
+#define QCOM_CAM_LUT_OFF_DSX_C        0x2800U /* 384 B (96 words)  DSX101 C polyphase DMI LUT (0xA208) */
 #define QCOM_CAM_LUT_SLAB_BYTES       0x4000U /* 16 KiB */
 
 /* Hardware 3A / AFD / CAF10 / LTM / FD Stats slab (CB_IFE WB-IS) — non-overlapping 4 KiB-aligned regions */
@@ -147,6 +149,8 @@ extern "C" {
 #define QCOM_CAM_DBG_NO_STATS         (1U << 5) /* Skip BE/BG/RS/IHIST/FD WMs */
 #define QCOM_CAM_DBG_SINGLE_BL        (1U << 6) /* Single un-staged init CDM BL */
 #define QCOM_CAM_DBG_VID_1080P        (1U << 7) /* Downscale VIDEO_FULL to 1920x1080 via MNDS_Y */
+#define QCOM_CAM_DBG_NO_DS            (1U << 8) /* Skip DSX/DS4/DS16 R2PD sub-paths & WM2/3/6/7 */
+#define QCOM_CAM_DBG_FORCE_SINGLE_IFE (1U << 9) /* Force single-IFE even for >3264 px modes */
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,

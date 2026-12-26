@@ -2717,11 +2717,14 @@ int dbgLookupRegion(const char *name)
     if (!name) return -1;
     if (strcmp(name, "vfe0") == 0)    return static_cast<int>(QCOM_CAM_REG_VFE0);
     if (strcmp(name, "vfe1") == 0)    return static_cast<int>(QCOM_CAM_REG_VFE1);
+    if (strcmp(name, "vfe2") == 0)    return static_cast<int>(QCOM_CAM_REG_VFE2);
     if (strcmp(name, "csid0") == 0)   return static_cast<int>(QCOM_CAM_REG_CSID0);
     if (strcmp(name, "csid1") == 0)   return static_cast<int>(QCOM_CAM_REG_CSID1);
+    if (strcmp(name, "csid2") == 0)   return static_cast<int>(QCOM_CAM_REG_CSID2);
     if (strcmp(name, "csidw") == 0)   return static_cast<int>(QCOM_CAM_REG_CSID_WRAPPER);
     if (strcmp(name, "cdm0") == 0)    return static_cast<int>(QCOM_CAM_REG_RT_CDM0);
     if (strcmp(name, "cdm1") == 0)    return static_cast<int>(QCOM_CAM_REG_RT_CDM1);
+    if (strcmp(name, "cdm2") == 0)    return static_cast<int>(QCOM_CAM_REG_RT_CDM2);
     if (strcmp(name, "camnoc") == 0)  return static_cast<int>(QCOM_CAM_REG_CAMNOC);
     if (strcmp(name, "cpas") == 0)    return static_cast<int>(QCOM_CAM_REG_CPAS_TOP);
     if (strcmp(name, "icp") == 0)     return static_cast<int>(QCOM_CAM_REG_ICP_CSR);
