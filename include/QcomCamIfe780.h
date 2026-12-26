@@ -78,11 +78,12 @@ extern "C" {
 #define IFE780_WAIT_TRIGGER                IFE780_IRQ_SUB_PATTERN_CFG
 #define IFE780_SFE_HDR_MUX_CFG             0x6560U /* 0x0 = direct CSID IPP (no SFE) */
 
-/* IFE_CORE_CFG_0 bitfields (IFEPipelineTitan780::SetCommonConfig 0xd09780) */
-#define IFE780_CORE_CFG0_IPP_EN            (1U << 0)
-#define IFE780_CORE_CFG0_BAYER_SHIFT       2U      /* 0=RGGB, 1=GRBG, 2=BGGR, 3=GBRG */
-#define IFE780_CORE_CFG0_LIVE_IPP          (1U << 4)
-#define IFE780_CORE_CFG0_DUAL_IFE_SHIFT    8U      /* 0=single, 1=dual-left, 3=dual-right */
+/* IFE_CORE_CFG_0 bitfields (IFEPipelineTitan780::SetCommonConfig 0xd095ac..0xd09790 & cam_vfe_top_ver4.c:21,594-611) */
+#define IFE780_CORE_CFG0_OFFLINE_EN        (1U << 0)     /* 0=live CSID, 1=offline Fetch Engine */
+#define IFE780_CORE_CFG0_BAYER_SHIFT       2U            /* 0=RGGB, 1=GRBG, 2=BGGR, 3=GBRG */
+#define IFE780_CORE_CFG0_IHIST_SRC_POST    (1U << 4)     /* 0=pre-tonemap, 1=post */
+#define IFE780_CORE_CFG0_DSP_EN_SHIFT      8U            /* 0=none, 1=one-way, 3=round-trip (NOT dual_ife) */
+#define IFE780_CORE_CFG0_NON_R2PD_MASK     0x0001E000U   /* bits[16:13] = !vid_ds16/4_r2pd | !disp_ds16/4_r2pd */
 #define IFE780_BAYER_HW_RGGB               0U
 #define IFE780_BAYER_HW_GRBG               1U
 #define IFE780_BAYER_HW_BGGR               2U      /* IMX800, OV13B10, OV32C */
@@ -494,6 +495,8 @@ typedef struct QcomCamIfe780WmCfg {
 
 /* BUS_WR IRQ demux event */
 typedef struct QcomCamIfe780BusIrqEvent {
+    uint32_t top_status0;
+    uint32_t top_status1;
     uint32_t status0;
     uint32_t status1;
     uint32_t comp_group_mask; /* Bits [4:0] = Comp Groups 0..4 completed */
