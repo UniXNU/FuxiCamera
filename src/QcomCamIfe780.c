@@ -582,10 +582,12 @@ int qcom_cam_ife780_compute_stripes(uint32_t in_w, uint32_t in_h,
                                               ? (uint16_t)(x_c_floor - right_first) : 0U;
     out_plan->right.mnds_c_phase_init   = (uint32_t)(x_c_q21 & 0x1FFFFFULL);
 
-    /* 17x13 LSC421 mesh has 16 horizontal intervals */
-    const uint32_t lsc_blk_w = (in_w >= 16U) ? (in_w / 16U) : 1U;
-    out_plan->right.lsc_grid_idx        = (uint16_t)(right_first / lsc_blk_w);
-    out_plan->right.lsc_h_start_subgrid = (uint16_t)(right_first % lsc_blk_w);
+    /* Exact Xiaomi 13 camera.qcom.so (0x10736d0 / 0x1070170) LSC421 Bayer-quad start position for right stripe */
+    const uint32_t right_quad_x = right_first >> 1;
+    const uint32_t quad_w_full  = in_w >> 1;
+    const uint32_t lsc_blk_q    = (quad_w_full >= 16U) ? ((quad_w_full + 15U) / 16U) : 1U;
+    out_plan->right.lsc_grid_idx        = (uint16_t)(right_quad_x / lsc_blk_q);
+    out_plan->right.lsc_h_start_subgrid = (uint16_t)right_quad_x;
 
     /* Non-overlapping stats span across IFE0 + IFE1 */
     out_plan->right.stats_h_offset = (uint16_t)(split_in - right_first);
@@ -818,10 +820,11 @@ void qcom_cam_ife780_pack_lsc421_luts(const QcomCamLscTable *lsc,
                                       uint32_t out_gbb[IFE780_LSC_NODES],
                                       uint32_t out_grid[IFE780_LSC_NODES])
 {
-    /* Exact 14-bit DMI packing from IFELSC421Titan780 (libisphwsetting.so @ 0x2a9d0..0x2aa18):
+    /* Exact 14-bit DMI packing from IFELSC421Titan780 (libisphwsetting.so @ 0x2a9d0..0x2aa18
+     * & camera.qcom.so @ 0x106e95c..0x106e984):
      *   tbl 1 (GRR):  (R_q10 & 0x3FFF) | ((Gr_q10 & 0x3FFF) << 14)
      *   tbl 2 (GBB):  (B_q10 & 0x3FFF) | ((Gb_q10 & 0x3FFF) << 14)
-     *   tbl 3 (Grid): uniform mesh node coordinate index */
+     *   tbl 3 (Ratio/Tintless): zeroed when MODULE_CFG bit[1] == 0 */
     for (uint32_t i = 0U; i < IFE780_LSC_NODES; i++) {
         uint32_t r  = 1024U, gr = 1024U, gb = 1024U, b = 1024U;
         if (lsc && lsc->valid) {
@@ -832,12 +835,63 @@ void qcom_cam_ife780_pack_lsc421_luts(const QcomCamLscTable *lsc,
         }
         if (out_grr)  out_grr[i]  = (r & 0x3FFFU) | ((gr & 0x3FFFU) << 14);
         if (out_gbb)  out_gbb[i]  = (b & 0x3FFFU) | ((gb & 0x3FFFU) << 14);
-        if (out_grid) {
-            const uint32_t col = i % IFE780_LSC_MESH_W;
-            const uint32_t row = i / IFE780_LSC_MESH_W;
-            out_grid[i] = (col & 0xFFFU) | ((row & 0x3FFFFU) << 12);
-        }
+        if (out_grid) out_grid[i] = 0U;
     }
+}
+
+/* Exact Xiaomi 13 camera.qcom.so LSC421 subgrid solver (0x10736d0) in pure integer arithmetic. */
+static void ife780_lsc421_calc_subgrid(uint32_t in_w, uint32_t in_h,
+                                       uint32_t *out_sub_log2,
+                                       uint32_t *out_h_start, uint32_t *out_v_start,
+                                       uint32_t *out_sub_w, uint32_t *out_sub_h,
+                                       uint32_t *out_mesh_h, uint32_t *out_mesh_v)
+{
+    const uint32_t quad_w = (in_w >= 2U) ? (in_w >> 1) : 1U;
+    const uint32_t quad_h = (in_h >= 2U) ? (in_h >> 1) : 1U;
+    uint32_t mesh_h = 16U;
+    uint32_t mesh_v = 12U;
+    uint32_t sub_log2 = 4U;
+    uint32_t sub_w = 0U, sub_h = 0U, h_pad = 0U, v_pad = 0U;
+
+    for (;;) {
+        if (sub_log2 == 0U) {
+            if (mesh_h < 9U || mesh_v < 7U) {
+                break;
+            }
+            mesh_h -= 4U;
+            mesh_v -= 3U;
+            sub_log2 = 3U;
+        } else {
+            sub_log2--;
+        }
+        const uint32_t sub_cnt = 1U << sub_log2;
+        const uint32_t raw_bw  = (quad_w + mesh_h - 1U) / mesh_h;
+        sub_w = (raw_bw + sub_cnt - 1U) >> sub_log2;
+        const uint32_t blk_w   = sub_w << sub_log2;
+        h_pad = (blk_w * mesh_h >= quad_w) ? (blk_w * mesh_h - quad_w) : 0U;
+
+        const uint32_t raw_bh  = (quad_h + mesh_v - 1U) / mesh_v;
+        sub_h = (raw_bh + sub_cnt - 1U) >> sub_log2;
+        const uint32_t blk_h   = sub_h << sub_log2;
+        v_pad = (blk_h * mesh_v >= quad_h) ? (blk_h * mesh_v - quad_h) : 0U;
+
+        if (blk_w < 18U || blk_h < 9U || sub_w < 9U || sub_h < 9U ||
+            h_pad >= blk_w || v_pad >= blk_h) {
+            continue;
+        }
+        const uint32_t h_off = (h_pad + 1U) >> 1;
+        if (blk_w < h_off + 18U) continue;
+        if (sub_w - (h_off % sub_w) < 9U) continue;
+        break;
+    }
+
+    *out_sub_log2 = sub_log2;
+    *out_h_start  = (h_pad + 1U) >> 1;
+    *out_v_start  = (v_pad + 1U) >> 1;
+    *out_sub_w    = sub_w ? sub_w : 9U;
+    *out_sub_h    = sub_h ? sub_h : 9U;
+    *out_mesh_h   = mesh_h;
+    *out_mesh_v   = mesh_v;
 }
 
 void qcom_cam_ife780_pack_gamma151_lut(QcomCamSensorId sensor_id,
@@ -1165,35 +1219,88 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_BLS121_CFG + 0x08U, bls.regs, 6U);
         if (rc != 0) return rc;
 
-        /* 6. IFELSC421 registers (0x4358..0x4360, 0x4368..0x437C; verified in camera.qcom.so
-         *    0xf02a78 & libisphwsetting.so IFELSC421Titan780 0x29de0 — 0x4364 is unmapped!). */
+        /* 6. IFELSC421Titan780 (0x4358..0x4360 x3, 0x4368..0x43B8 x21; 0x4364 unmapped).
+         *    Verified verbatim against Xiaomi 13 libisphwsetting.so IFELSC421Titan780 (0x29d40..0x2a928)
+         *    and camera.qcom.so LSC421 solver (0x10736d0, 0x1070170..0x107051c, 0x106e958, 0x106f720..0x106f930):
+         *      - 0x4360: bit[0]=EN, bit[1]=0 (ratio/tintless off), bit[2]=0 (radial off),
+         *                bits[13:12]=subgrid_log2, bits[19:16]=init_blk_x, bits[23:20]=init_blk_y,
+         *                bits[26:24]=init_sub_x, bits[30:28]=init_sub_y
+         *      - 0x4368: ((mesh_v - 1) << 4) | (mesh_h - 1)  (= 0xBF for 17x13 mesh!)
+         *      - 0x436C: ((block_h - 1) << 16) | (block_w - 1)
+         *      - 0x4370: (bx_inv << 12) | (subgrid_w - 1),   bx_inv = clamp(2^20 / subgrid_w, 0x200, 0x1C71C)
+         *      - 0x4374: (by_inv << 12) | (subgrid_h - 1),   by_inv = clamp(2^20 / subgrid_h, 0x400, 0x1C71C)
+         *      - 0x4378: (init_px_y << 16) | init_px_x
+         *      - 0x4380: min(init_px_y * by_inv, 0xE38E0)
+         *      - 0x43AC..0x43B8: R2_INIT, R2_MAX, RADIAL_CENTER(dx,dy), R2_SHIFT/STEP */
         if (cfg->enable_lsc) {
+            uint32_t sub_log2 = 0U, h_start = 0U, v_start = 0U;
+            uint32_t sub_w = 16U, sub_h = 16U, mesh_h = 16U, mesh_v = 12U;
+            ife780_lsc421_calc_subgrid(cfg->in_w, cfg->in_h,
+                                       &sub_log2, &h_start, &v_start,
+                                       &sub_w, &sub_h, &mesh_h, &mesh_v);
+            if (cfg->stripe_geom) {
+                h_start += (uint32_t)(cfg->stripe_geom->csid_first_px >> 1);
+            }
+
+            const uint32_t sub_cnt  = 1U << (sub_log2 & 3U);
+            const uint32_t sub_w_m1 = ife780_clamp_u32((sub_w > 0U) ? (sub_w - 1U) : 8U, 8U, 2047U);
+            const uint32_t sub_h_m1 = ife780_clamp_u32((sub_h > 0U) ? (sub_h - 1U) : 8U, 8U, 1023U);
+            const uint32_t eff_sw   = sub_w_m1 + 1U;
+            const uint32_t eff_sh   = sub_h_m1 + 1U;
+            const uint32_t blk_w_m1 = ife780_clamp_u32(sub_w * sub_cnt - 1U, 17U, 2047U);
+            const uint32_t blk_h_m1 = ife780_clamp_u32(sub_h * sub_cnt - 1U, 8U, 1023U);
+            const uint32_t bx_inv   = ife780_clamp_u32(0x100000U / eff_sw, 0x200U, 0x1C71CU);
+            const uint32_t by_inv   = ife780_clamp_u32(0x100000U / eff_sh, 0x400U, 0x1C71CU);
+
+            const uint32_t h_sub_idx  = h_start / eff_sw;
+            const uint32_t v_sub_idx  = v_start / eff_sh;
+            const uint32_t init_blk_x = ife780_clamp_u32(h_sub_idx >> (sub_log2 & 3U), 0U, 15U);
+            const uint32_t init_blk_y = ife780_clamp_u32(v_sub_idx >> (sub_log2 & 3U), 0U, 11U);
+            const uint32_t init_sub_x = ife780_clamp_u32(h_sub_idx & (sub_cnt - 1U), 0U, 7U);
+            const uint32_t init_sub_y = ife780_clamp_u32(v_sub_idx & (sub_cnt - 1U), 0U, 7U);
+            const uint32_t init_px_x  = ife780_clamp_u32(h_start % eff_sw, 0U, 2029U);
+            const uint32_t init_px_y  = ife780_clamp_u32(v_start % eff_sh, 0U, 1005U);
+            const uint32_t init_y_acc = ife780_clamp_u32(init_px_y * by_inv, 0U, 0xE38E0U);
+
+            const int32_t  cx      = (int32_t)(cfg->in_w >> 1);
+            const int32_t  cy      = (int32_t)(cfg->in_h >> 1);
+            const int32_t  dx      = ife780_clamp_i32((cfg->stripe_geom ? (int32_t)cfg->stripe_geom->csid_first_px : 0) - cx, -8192, 8191);
+            const int32_t  dy      = ife780_clamp_i32(-cy, -8192, 8191);
+            const uint32_t r2_max  = (uint32_t)(cx * cx + cy * cy);
+            uint32_t r2_init       = (uint32_t)(dx * dx + dy * dy);
+            if (r2_init > 0x08000000U) r2_init = 0x08000000U;
+            uint32_t r2_shift = 0U;
+            while (r2_shift < 15U && r2_max >= (0x2000U << r2_shift)) {
+                r2_shift++;
+            }
+            const uint32_t r2_den  = (r2_init >> r2_shift) ? (r2_init >> r2_shift) : 1U;
+            const uint32_t r2_step = ife780_clamp_u32(0x3FFC0U / r2_den, 0U, 0x7FU);
+
             uint32_t lsc_hdr[3];
             lsc_hdr[0] = bank;
             lsc_hdr[1] = bank;
-            lsc_hdr[2] = 1U | (1U << 2) | ((cfg->dual_ife_stripe != 0U) ? (1U << 5) : 0U);
+            lsc_hdr[2] = 1U |
+                         ((sub_log2 & 0x3U) << 12) |
+                         ((init_blk_x & 0xFU) << 16) |
+                         ((init_blk_y & 0xFU) << 20) |
+                         ((init_sub_x & 0x7U) << 24) |
+                         ((init_sub_y & 0x7U) << 28);
             rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_LSC421_BASE + IFE780_DMI_OFF_LUT_BANK_SEL, lsc_hdr, 3U);
             if (rc != 0) return rc;
 
-            /* Exact libisphwsetting.so IFELSC421Titan780 (0x2a658..0x2a798) & camera.qcom.so
-             * table [19] (0x4368 cnt=13): Bayer-quad dims (in_w/2, in_h/2), 0x4368=subgrid_cfg,
-             * 0x436C=blk_h<<16|blk_w, 0x4370=bx_inv<<12|blk_w, 0x4374=by_inv<<12|blk_h, 0x4378=init. */
-            const uint32_t quad_w = (cfg->in_w >= 32U) ? (cfg->in_w / 2U) : 16U;
-            const uint32_t quad_h = (cfg->in_h >= 24U) ? (cfg->in_h / 2U) : 12U;
-            const uint32_t blk_w  = (quad_w >= 16U) ? (quad_w / 16U) : 1U;
-            const uint32_t blk_h  = (quad_h >= 12U) ? (quad_h / 12U) : 1U;
-            const uint32_t bx_inv = (blk_w > 0U) ? ((1U << 16) / blk_w) : 0U;
-            const uint32_t by_inv = (blk_h > 0U) ? ((1U << 16) / blk_h) : 0U;
-            const uint32_t init_h = cfg->stripe_geom ? (uint32_t)cfg->stripe_geom->lsc_h_start_subgrid : 0U;
-
-            uint32_t lsc_geom[13];
+            uint32_t lsc_geom[21];
             ife780_zero_mem(lsc_geom, sizeof(lsc_geom));
-            lsc_geom[0] = 0U;                                                         /* 0x4368 SUBGRID_CFG (1x1) */
-            lsc_geom[1] = ((blk_h & 0x3FFU) << 16) | (blk_w & 0x7FFU);                /* 0x436C BLOCK_SIZE */
-            lsc_geom[2] = ((bx_inv & 0x1FFFFU) << 12) | (blk_w & 0x7FFU);             /* 0x4370 BX_INV */
-            lsc_geom[3] = ((by_inv & 0x1FFFFU) << 12) | (blk_h & 0x3FFU);             /* 0x4374 BY_INV */
-            lsc_geom[4] = (init_h & 0x7FFU);                                          /* 0x4378 INIT_POS */
-            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_LSC421_BASE + 0x68U, lsc_geom, 13U);
+            lsc_geom[0]  = (((mesh_v - 1U) & 0xFU) << 4) | ((mesh_h - 1U) & 0xFU);   /* 0x4368 MESH_SIZE (0xBF) */
+            lsc_geom[1]  = ((blk_h_m1 & 0x3FFU) << 16) | (blk_w_m1 & 0x7FFU);        /* 0x436C BLOCK_SIZE */
+            lsc_geom[2]  = ((bx_inv & 0x1FFFFU) << 12) | (sub_w_m1 & 0x7FFU);        /* 0x4370 SUBGRID_H_CFG */
+            lsc_geom[3]  = ((by_inv & 0x1FFFFU) << 12) | (sub_h_m1 & 0x3FFU);        /* 0x4374 SUBGRID_V_CFG */
+            lsc_geom[4]  = ((init_px_y & 0x3FFU) << 16) | (init_px_x & 0x7FFU);      /* 0x4378 INIT_POS */
+            lsc_geom[6]  = init_y_acc & 0xFFFFFU;                                    /* 0x4380 INIT_Y_ACC */
+            lsc_geom[17] = r2_init & 0x0FFFFFFFU;                                    /* 0x43AC R2_INIT */
+            lsc_geom[18] = r2_max & 0x0FFFFFFFU;                                     /* 0x43B0 R2_MAX */
+            lsc_geom[19] = (((uint32_t)dx & 0x3FFFU) << 16) | ((uint32_t)dy & 0x3FFFU); /* 0x43B4 RADIAL_CENTER */
+            lsc_geom[20] = ((r2_shift & 0xFU) << 16) | (r2_step & 0x7FU);            /* 0x43B8 R2_SHIFT_CFG */
+            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_LSC421_BASE + 0x68U, lsc_geom, 21U);
             if (rc != 0) return rc;
         } else {
             uint32_t lsc_off[3];
@@ -1221,10 +1328,10 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_DEMOSAIC361_CFG, &dem_cfg, 1U);
         if (rc != 0) return rc;
         uint32_t dem_regs[4];
-        dem_regs[0] = 0x00800040U; /* edge classifier a_l / b_l */
-        dem_regs[1] = 0x00200010U; /* edge noise offset */
-        dem_regs[2] = (128U << 17); /* lambda weight */
-        dem_regs[3] = 64U;          /* dir_thresh */
+        dem_regs[0] = 0x40U;        /* 0x5668 a_l (8-bit, camera.qcom.so 0xef2864 strb) */
+        dem_regs[1] = 0x10U;        /* 0x566C b_l (8-bit, camera.qcom.so 0xef2870 strb) */
+        dem_regs[2] = (128U << 17); /* 0x5670 lambda weight (bfi #17, #15) */
+        dem_regs[3] = 64U;          /* 0x5674 dir_thresh (bfxil #0, #10) */
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_DEMOSAIC361_CFG + 0x08U, dem_regs, 4U);
         if (rc != 0) return rc;
 
