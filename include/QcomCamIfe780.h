@@ -156,7 +156,7 @@ extern "C" {
 #define IFE780_WM_FRAMEDROP_PER            0x38U
 #define IFE780_WM_FRAMEDROP_PAT            0x3CU
 #define IFE780_WM_UBWC_META_ADDR           0x40U /* (meta_iova >> 8), 256B aligned */
-#define IFE780_WM_UBWC_META_CFG            0x44U /* (meta_scanlines << 16) | meta_stride */
+#define IFE780_WM_UBWC_META_CFG            0x44U /* meta_stride ONLY (sb_cols * 1024 per SetupUBWCPlanes / cam_vfe_bus_ver3) */
 #define IFE780_WM_UBWC_MODE_CFG            0x48U
 #define IFE780_WM_UBWC_STATS_CTRL          0x4CU
 #define IFE780_WM_UBWC_CTRL_2              0x50U /* GetUBWCModeConfig1 (0 for lossless; 0x1036 goes in 0x0C58!) */
@@ -488,8 +488,9 @@ typedef struct QcomCamIfe780WmCfg {
     uint32_t                h_init;            /* stripe horizontal byte offset */
     uint32_t                stride;            /* bytes (16B aligned linear, 128/256B UBWC) */
     uint32_t                frame_bytes;       /* frame_incr = frame_bytes >> 8 */
-    uint32_t                meta_stride;       /* UBWC metadata stride */
-    uint32_t                meta_scanlines;    /* UBWC metadata scanlines */
+    uint32_t                meta_stride;       /* UBWC metadata stride (sb_cols * 1024) */
+    uint32_t                meta_scanlines;    /* UBWC metadata scanlines (meta_size / meta_stride) */
+    uint32_t                ubwc_ctrl_2;       /* Optional UBWC_CTRL_2 override (0 = auto partial-tile) */
     uint32_t                framedrop_period;  /* 0 = keep all; 1 = 1/2 (15Hz@30fps); 3 = 1/4 (15Hz@60fps) */
     uint32_t                framedrop_pattern; /* 0xFFFFFFFF = all, 0x1 = 1-of-N */
     uint8_t                 paired_y_low_byte; /* For WM[1] quirk validation (image_iova & 0xFF of WM[0]) */

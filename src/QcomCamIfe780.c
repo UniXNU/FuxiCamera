@@ -630,29 +630,58 @@ int qcom_cam_ife780_calc_ubwc_planes(QcomCamIfe780SurfaceFmt fmt, uint32_t width
     const uint32_t w_aligned = ife780_align_up(width, ti->tile_w);
     const uint32_t w_bytes   = (w_aligned * (uint32_t)ti->bpp_num) / (uint32_t)ti->bpp_den;
 
-    /* Y Plane (SetupUBWCPlanes @ 0x157bc..0x158a4) */
+    /* Y Plane (exact Xiaomi 13 libcamximageformatutils.so SetupUBWCPlanes @ 0x15684..0x15780):
+     *   meta_stride    = sb_cols << 10 (= sb_cols * 1024, 16-row meta superblock stride!)
+     *   meta_size      = align_up(sb_rows * meta_stride, 4096)
+     *   meta_scanlines = meta_size / meta_stride */
     const uint32_t y_sb_cols = (w_bytes + (uint32_t)ti->meta_div_w * 64U - 1U) / ((uint32_t)ti->meta_div_w * 64U);
     const uint32_t y_sb_rows = (height  + (uint32_t)ti->meta_div_h_y * 16U - 1U) / ((uint32_t)ti->meta_div_h_y * 16U);
-    out->y_meta_stride    = y_sb_cols * 64U;
-    out->y_meta_scanlines = y_sb_rows * 16U;
-    out->y_meta_size      = ife780_align_up(y_sb_cols * y_sb_rows * 1024U, 4096U);
+    out->y_meta_stride    = y_sb_cols * 1024U;
+    out->y_meta_size      = ife780_align_up(y_sb_rows * out->y_meta_stride, 4096U);
+    out->y_meta_scanlines = (out->y_meta_stride > 0U) ? (out->y_meta_size / out->y_meta_stride) : 0U;
     out->y_data_stride    = ife780_align_up(w_bytes, ti->stride_align);
     out->y_data_scanlines = ife780_align_up(height, ti->scanline_align);
     out->y_data_size      = ife780_align_up(out->y_data_stride * out->y_data_scanlines, 4096U);
 
-    /* UV Plane (interleaved CbCr -> height/2) */
+    /* UV Plane (interleaved CbCr -> height/2, SetupUBWCPlanes @ 0x15798..0x158a4) */
     const uint32_t uv_h       = height / 2U;
     const uint32_t uv_sb_cols = (w_bytes + (uint32_t)ti->meta_div_w * 64U - 1U) / ((uint32_t)ti->meta_div_w * 64U);
     const uint32_t uv_sb_rows = (uv_h    + (uint32_t)ti->meta_div_h_uv * 16U - 1U) / ((uint32_t)ti->meta_div_h_uv * 16U);
-    out->uv_meta_stride    = uv_sb_cols * 64U;
-    out->uv_meta_scanlines = uv_sb_rows * 16U;
-    out->uv_meta_size      = ife780_align_up(uv_sb_cols * uv_sb_rows * 1024U, 4096U);
+    out->uv_meta_stride    = uv_sb_cols * 1024U;
+    out->uv_meta_size      = ife780_align_up(uv_sb_rows * out->uv_meta_stride, 4096U);
+    out->uv_meta_scanlines = (out->uv_meta_stride > 0U) ? (out->uv_meta_size / out->uv_meta_stride) : 0U;
     out->uv_data_stride    = ife780_align_up(w_bytes, ti->stride_align);
     out->uv_data_scanlines = ife780_align_up(uv_h, ti->scanline_align);
     out->uv_data_size      = ife780_align_up(out->uv_data_stride * out->uv_data_scanlines, 4096U);
 
     out->total_bytes = out->y_meta_size + out->y_data_size + out->uv_meta_size + out->uv_data_size;
     return 0;
+}
+
+/* Exact Xiaomi 13 libcamximageformatutils.so GetUBWCPartialTileInfo (0x17ed0..0x17f5c)
+ * + camera.qcom.so SetupUBWCInitialConfig (0x7cb188..0x7cb1a8) for UBWC_CTRL_2 (+0x50). */
+static uint32_t ife780_calc_ubwc_ctrl2(QcomCamIfe780SurfaceFmt fmt, uint32_t h_init, uint32_t width)
+{
+    uint32_t tidx = 0U;
+    if (fmt == IFE780_FMT_UBWC_NV12)         tidx = 0U;
+    else if (fmt == IFE780_FMT_UBWC_NV12_4R) tidx = 1U;
+    else if (fmt == IFE780_FMT_UBWC_TP10)    tidx = 2U;
+    else return 0U;
+
+    const Ife780UbwcTileInfo *ti = &kIfe780UbwcTiles[tidx];
+    const uint32_t bpp_num = (uint32_t)ti->bpp_num;
+    const uint32_t bpp_den = (uint32_t)ti->bpp_den;
+    const uint32_t div_w   = (uint32_t)ti->meta_div_w;
+    if (bpp_den == 0U || div_w == 0U) return 0U;
+
+    const uint32_t rem_w   = width % bpp_den;
+    const uint32_t w_al    = (rem_w != 0U) ? (width - rem_w + bpp_den) : width;
+    const uint32_t left_b  = (uint32_t)(((uint64_t)h_init * (uint64_t)bpp_num) / (uint64_t)bpp_den);
+    const uint32_t right_b = (uint32_t)((((uint64_t)h_init + (uint64_t)w_al) * (uint64_t)bpp_num) / (uint64_t)bpp_den);
+    const uint32_t p_left  = left_b & 0x3FU;
+    const uint32_t r_mod   = right_b & 0x3FU;
+    const uint32_t p_right = (r_mod != 0U && div_w > r_mod) ? (div_w - r_mod) : 0U;
+    return ((p_right & 0x3FU) << 23) | ((p_left & 0x3FU) << 16);
 }
 
 /* =========================================================================
@@ -1565,15 +1594,24 @@ int qcom_cam_ife780_emit_wm_config(QcomCamCdmBuf *buf, const QcomCamIfe780WmCfg 
     if (rc != 0) return rc;
 
     /* UBWC 4.0 registers (+0x40..+0x5C) for UBWC-capable clients (WM0,1,4,5).
-     * NOTE: static_cfg (0x1036 for fuxi HBB=16) belongs in BUS_UBWC_STATIC_CFG (0x0C58),
-     * while per-WM UBWC_CTRL_2 (+0x50) is GetUBWCModeConfig1 (0 for lossless). */
+     * Verified verbatim against camera.ko cam_vfe_bus_ver3.c:3246,3891 & camera.qcom.so 0x7cb160..0x7cb1a8:
+     *   +0x40 UBWC_META_ADDR = meta_iova >> 8
+     *   +0x44 UBWC_META_CFG  = meta_stride ONLY (= sb_cols * 1024; NEVER pack meta_scanlines<<16!)
+     *   +0x48 UBWC_MODE_CFG  = mode_config_0
+     *   +0x4C UBWC_STATS_CTRL = 0 (lossless)
+     *   +0x50 UBWC_CTRL_2    = (partial_right << 23) | (partial_left << 16) from GetUBWCPartialTileInfo */
     if (is_ubwc_capable) {
+        const uint32_t ctrl2 = is_ubwc
+                                   ? (cfg->ubwc_ctrl_2
+                                          ? cfg->ubwc_ctrl_2
+                                          : ife780_calc_ubwc_ctrl2(cfg->fmt, cfg->h_init, cfg->width))
+                                   : 0U;
         uint32_t ubwc_regs[8];
         ubwc_regs[0] = is_ubwc ? (uint32_t)(cfg->meta_iova >> 8) : 0U;
-        ubwc_regs[1] = is_ubwc ? (((cfg->meta_scanlines & 0xFFFFU) << 16) | (cfg->meta_stride & 0xFFFFU)) : 0U;
+        ubwc_regs[1] = is_ubwc ? cfg->meta_stride : 0U;
         ubwc_regs[2] = ubwc_mode;
         ubwc_regs[3] = 0U; /* UBWC_STATS_CTRL (lossless) */
-        ubwc_regs[4] = 0U; /* UBWC_CTRL_2 (lossless) */
+        ubwc_regs[4] = ctrl2;
         ubwc_regs[5] = 0U; /* LOSSY_TH0 */
         ubwc_regs[6] = 0U; /* LOSSY_TH1 */
         ubwc_regs[7] = 0U; /* LOSSY_VAR */
@@ -1589,19 +1627,19 @@ int qcom_cam_ife780_emit_wm_config(QcomCamCdmBuf *buf, const QcomCamIfe780WmCfg 
     rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_MMU_PREF_CFG, pref_regs, 2U);
     if (rc != 0) return rc;
 
-    /* Independent addr_cfg (+0x70) and debug_status_cfg (+0x84 = 0x0B00, vfe780_bus_hw_info w[26]).
-     * For WM[1] (which aliases 0x0E70), skip +0x70 so WM[0]'s 0x0E70 isn't touched! */
+    /* Independent addr_cfg (+0x70); for WM[1] (which aliases 0x0E70), skip +0x70 so WM[0]'s 0x0E70 isn't touched! */
     if (cfg->wm_id != (uint8_t)IFE780_WM_VIDEO_FULL_C) {
         uint32_t addr_lo = (uint32_t)low_byte;
         rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_ADDR_CFG, &addr_lo, 1U);
         if (rc != 0) return rc;
     }
-    uint32_t dbg = 0x0B00U;
-    rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_DEBUG_STATUS_CFG, &dbg, 1U);
-    if (rc != 0) return rc;
 
-    /* Finally enable WM_CFG (+0x00) */
-    return qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_CFG, &wm_cfg, 1U);
+    /* Enable WM_CFG (+0x00) then enable constraint-error detection (+0x84 = 0x0B00),
+     * matching cam_vfe_bus_ver3_start_wm (lines 1478..1484). */
+    rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_CFG, &wm_cfg, 1U);
+    if (rc != 0) return rc;
+    uint32_t dbg = 0x0B00U;
+    return qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_DEBUG_STATUS_CFG, &dbg, 1U);
 }
 
 int qcom_cam_ife780_emit_display_full_iosurface(QcomCamCdmBuf *buf,
@@ -1684,7 +1722,7 @@ int qcom_cam_ife780_emit_video_full_ubwc_tp10(QcomCamCdmBuf *buf,
     wm_y.height         = height;
     wm_y.h_init         = h_init;
     wm_y.stride         = lay.y_data_stride;
-    wm_y.frame_bytes    = lay.y_data_size;
+    wm_y.frame_bytes    = lay.y_data_size + lay.y_meta_size; /* cam_vfe_bus_ver3.c:3607-3611 */
     wm_y.meta_stride    = lay.y_meta_stride;
     wm_y.meta_scanlines = lay.y_meta_scanlines;
     rc = qcom_cam_ife780_emit_wm_config(buf, &wm_y);
@@ -1703,7 +1741,7 @@ int qcom_cam_ife780_emit_video_full_ubwc_tp10(QcomCamCdmBuf *buf,
     wm_c.height            = height / 2U;
     wm_c.h_init            = h_initc;
     wm_c.stride            = lay.uv_data_stride;
-    wm_c.frame_bytes       = lay.uv_data_size;
+    wm_c.frame_bytes       = lay.uv_data_size + lay.uv_meta_size; /* cam_vfe_bus_ver3.c:3607-3611 */
     wm_c.meta_stride       = lay.uv_meta_stride;
     wm_c.meta_scanlines    = lay.uv_meta_scanlines;
     wm_c.paired_y_low_byte = 0U;
