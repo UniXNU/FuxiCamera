@@ -523,7 +523,9 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
          * RT-CDM section as a sequential spec-standard BL and wait for inline GEN_IRQ
          * completion (~50 us each) so every hardware block is individually verified. */
         uint32_t grp_masks[IFE780_COMP_GROUP_COUNT] = { 0U, 0U, 0U, 0U, 0U };
-        uint32_t irq_mask0 = IFE780_BUS_IRQ0_RUP_DONE | IFE780_BUS_IRQ0_OVERFLOW | IFE780_BUS_IRQ0_VIOLATION;
+        /* Exact Titan 780 VFE BUS_IRQ_MASK_0 (camera.ko .data+0x308d4): IPP RUP_DONE + ERR_MASK (0xD0000001).
+         * COMP_GRP 0..11 BUF_DONE IRQs are routed via CSID780_BUF_DONE_IRQ_MASK (0x0090)! */
+        uint32_t irq_mask0 = IFE780_BUS_IRQ0_RUP_DONE | IFE780_BUS_IRQ0_ERR_MASK;
         int rc = 0;
 
         if (staged_init) {
@@ -578,7 +580,6 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
                                                            is_sec ? NULL : &hw->tp10_layout);
             if (rc != 0) return rc;
             grp_masks[IFE780_COMP_GRP_VIDEO_FULL] = (1U << IFE780_WM_VIDEO_FULL_Y) | (1U << IFE780_WM_VIDEO_FULL_C);
-            irq_mask0 |= IFE780_BUS_IRQ0_COMP_GRP(IFE780_COMP_GRP_VIDEO_FULL);
         } else {
             if (!disp_target || disp_target->y_iova == 0ULL || disp_target->uv_iova == 0ULL) return -3;
             rc = qcom_cam_ife780_emit_display_full_iosurface(&cbuf,
@@ -587,7 +588,6 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
                                                              out_w, out_h, sgeom);
             if (rc != 0) return rc;
             grp_masks[IFE780_COMP_GRP_DISPLAY_FULL] = (1U << IFE780_WM_DISPLAY_FULL_Y) | (1U << IFE780_WM_DISPLAY_FULL_C);
-            irq_mask0 |= IFE780_BUS_IRQ0_COMP_GRP(IFE780_COMP_GRP_DISPLAY_FULL);
         }
 
         if (pcfg.enable_fd_out) {
@@ -595,7 +595,6 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
                                             IFE780_FD_DEFAULT_W, IFE780_FD_DEFAULT_H, m->max_fps);
             if (rc == 0) {
                 grp_masks[IFE780_COMP_GRP_FD] = (1U << IFE780_WM_FD_Y);
-                irq_mask0 |= IFE780_BUS_IRQ0_COMP_GRP(IFE780_COMP_GRP_FD);
             }
         }
 
@@ -711,7 +710,6 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             (void)qcom_cam_ife780_emit_ltm_stats(&cbuf, in_w, in_h, lut_bank,
                                                  hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_LTM_DC);
             grp_masks[IFE780_COMP_GRP_STATS_3A] |= (1U << IFE780_WM_LTM_STATS);
-            irq_mask0 |= IFE780_BUS_IRQ0_COMP_GRP(IFE780_COMP_GRP_STATS_3A);
         }
 
         rc = qcom_cam_ife780_emit_comp_groups(&cbuf, grp_masks, irq_mask0, 0U);
@@ -2054,10 +2052,24 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
         }
 
         const uint32_t core_cnt = hw->route.is_dual_ife ? 2U : 1U;
+        /* Exact Titan 780 CSID780_BUF_DONE_IRQ_MASK (0x0090) bits for hardwired Full-IFE comp_grps
+         * (verified verbatim in camera.ko vfe780_bus_hw_info WM[0..26].comp_grp & cam_vfe_bus_ver3_start_vfe_out):
+         *   0=VIDEO_FULL, 1=DISPLAY_FULL, 2=FD, 3=LTM, 4=BE0, 6=AWB_BG, 7=CAF, 9=RS16. */
+        const uint32_t pri_bd_mask =
+            ((hw->exec_path == QCOM_CAM_HW_PATH_A_IFE_IPE)
+                 ? CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_VIDEO_FULL)
+                 : CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_DISPLAY_FULL)) |
+            CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_FD) |
+            CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_LTM_RAW) |
+            CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_STATS_BE0) |
+            CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_STATS_BG) |
+            CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_STATS_CAF) |
+            CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_STATS_RS);
         pipe_trace(p, 32U, core_cnt, hw->route.primary.vfe_region);
         for (uint32_t c = 0U; c < core_cnt; c++) {
             const QcomCamIfe780CoreDesc *core = (c == 0U) ? &hw->route.primary : &hw->route.secondary;
-            (void)qcom_cam_csid_reset_ex(&p->ops, core->csid_region, 0, 1, 0, 0U, 0U, &s->rst_done, &s->csid_ver);
+            const uint32_t csid_bd = (c == 0U) ? pri_bd_mask : 0U;
+            (void)qcom_cam_csid_reset_ex(&p->ops, core->csid_region, 0, 1, 0, 0U, csid_bd, &s->rst_done, &s->csid_ver);
 
             QcomCamCsidPxlConfig pxl;
             pipe_zero(&pxl, sizeof(pxl));
@@ -2587,6 +2599,58 @@ int qcom_cam_pipeline_submit_bps_still(QcomCamPipeline *p, uint32_t idx,
  * Hard ISRs (100% Lock-Free — ZERO IOLock or SMMU Lock!)
  * ============================================================================ */
 
+static uint32_t pipeline_pick_free_tp10_slot(const QcomCamStreamHwState *hw, uint32_t base_slot,
+                                             uint32_t extra_busy_mask);
+
+static uint32_t pipeline_dispatch_ife_comp_done(QcomCamPipeline *p, QcomCamStreamState *s,
+                                                uint32_t comp_mask, int is_titan780_csid_bd)
+{
+    QcomCamStreamHwState *hw = &s->hw;
+    uint32_t ev_bits = 0U;
+    if ((comp_mask & (1U << IFE780_COMP_GRP_VIDEO_FULL)) != 0U) {
+        __atomic_add_fetch(&p->ife_vid_cnt, 1U, __ATOMIC_RELAXED);
+        hw->tp10_ready_slot = hw->tp10_hw_slot;
+        if (__atomic_exchange_n(&hw->tp10_next_armed, 0U, __ATOMIC_ACQ_REL) != 0U) {
+            hw->tp10_hw_slot = hw->tp10_armed_slot;
+            __atomic_store_n(&hw->ife_rearm_needed, 0U, __ATOMIC_RELEASE);
+        } else if (hw->bufs.tp10_slots > 0U) {
+            hw->tp10_hw_slot = pipeline_pick_free_tp10_slot(hw, hw->tp10_hw_slot,
+                                                            (1U << hw->tp10_ready_slot));
+            __atomic_store_n(&hw->ife_rearm_needed, 1U, __ATOMIC_RELEASE);
+        }
+        hw->ife_frames++;
+        s->hw_frames++;
+        ev_bits |= QCOM_CAM_HWEVT_IFE_VIDEO;
+    }
+    if ((comp_mask & (1U << IFE780_COMP_GRP_DISPLAY_FULL)) != 0U) {
+        __atomic_add_fetch(&p->ife_disp_cnt, 1U, __ATOMIC_RELAXED);
+        hw->ife_frames++;
+        s->hw_frames++;
+        ev_bits |= QCOM_CAM_HWEVT_IFE_DISP;
+    }
+    if ((comp_mask & (1U << IFE780_COMP_GRP_FD)) != 0U) {
+        ev_bits |= QCOM_CAM_HWEVT_IFE_FD;
+    }
+    const uint32_t stats_mask = is_titan780_csid_bd
+                                    ? ((1U << IFE780_COMP_GRP_LTM_RAW) |
+                                       (1U << IFE780_COMP_GRP_STATS_BE0) |
+                                       (1U << IFE780_COMP_GRP_STATS_BG) |
+                                       (1U << IFE780_COMP_GRP_STATS_CAF) |
+                                       (1U << IFE780_COMP_GRP_STATS_RS))
+                                    : (1U << IFE780_COMP_GRP_STATS_3A);
+    if ((comp_mask & stats_mask) != 0U) {
+        ev_bits |= QCOM_CAM_HWEVT_IFE_STATS;
+    }
+    const uint32_t pdaf_bit = is_titan780_csid_bd ? (1U << IFE780_COMP_GRP_PDAF) : (1U << 4U);
+    if ((comp_mask & pdaf_bit) != 0U) {
+        ev_bits |= QCOM_CAM_HWEVT_IFE_PDAF;
+    }
+    if (ev_bits != 0U) {
+        __atomic_or_fetch(&hw->pending_events, ev_bits, __ATOMIC_RELEASE);
+    }
+    return ev_bits;
+}
+
 int qcom_cam_pipeline_hw_csid_isr(QcomCamPipeline *p, uint32_t csid_region, uint32_t *out_stream_mask)
 {
     if (out_stream_mask) *out_stream_mask = 0U;
@@ -2632,6 +2696,14 @@ int qcom_cam_pipeline_hw_csid_isr(QcomCamPipeline *p, uint32_t csid_region, uint
             }
             __atomic_or_fetch(&hw->pending_events, QCOM_CAM_HWEVT_CSID_SOF, __ATOMIC_RELEASE);
             if (out_stream_mask) *out_stream_mask |= (1U << i);
+        }
+
+        /* Titan 780 Full-IFE BUS_WR comp_grp 0..11 BUF_DONE IRQs arrive in CSID780_BUF_DONE_IRQ_STATUS (0x008C)
+         * (verified verbatim in camera.ko cam_vfe_bus_ver3_acquire_vfe_out 0xaec24 & cam_ife_csid_ver2_start 0x83b48)! */
+        if (is_pri && !is_lite && (ev.buf_done_status & 0x0FFFU) != 0U) {
+            if (pipeline_dispatch_ife_comp_done(p, s, ev.buf_done_status & 0x0FFFU, 1) != 0U) {
+                if (out_stream_mask) *out_stream_mask |= (1U << i);
+            }
         }
 
         if (is_pri && !is_lite && s->pd_active && (ev.buf_done_rdi_mask & 2U) != 0U) {
@@ -2710,7 +2782,7 @@ int qcom_cam_pipeline_hw_vfe_isr(QcomCamPipeline *p, uint32_t vfe_region, uint32
         if (!qcom_cam_ife780_handle_bus_irq(&p->ops, vfe_region, &bev)) continue;
 
         __atomic_store_n(&p->last_vfe_st0, bev.status0, __ATOMIC_RELAXED);
-        if ((bev.status0 & (IFE780_BUS_IRQ0_OVERFLOW | IFE780_BUS_IRQ0_VIOLATION)) != 0U) {
+        if ((bev.status0 & IFE780_BUS_IRQ0_ERR_MASK) != 0U) {
             __atomic_add_fetch(&p->vfe_ovf_cnt, 1U, __ATOMIC_RELAXED);
         }
         s->isr_count++;
@@ -2719,42 +2791,8 @@ int qcom_cam_pipeline_hw_vfe_isr(QcomCamPipeline *p, uint32_t vfe_region, uint32
             return 1;
         }
 
-        uint32_t ev_bits = 0U;
-        if ((bev.comp_group_mask & (1U << IFE780_COMP_GRP_VIDEO_FULL)) != 0U) {
-            __atomic_add_fetch(&p->ife_vid_cnt, 1U, __ATOMIC_RELAXED);
-            hw->tp10_ready_slot = hw->tp10_hw_slot;
-            if (__atomic_exchange_n(&hw->tp10_next_armed, 0U, __ATOMIC_ACQ_REL) != 0U) {
-                /* Frame N+1 TP10 slot was already pre-armed on Frame N CSID_SOF! */
-                hw->tp10_hw_slot = hw->tp10_armed_slot;
-                __atomic_store_n(&hw->ife_rearm_needed, 0U, __ATOMIC_RELEASE);
-            } else if (hw->bufs.tp10_slots > 0U) {
-                /* Fallback when CSID_SOF did not precede VFE_ISR (e.g. direct-ISR test): pick free slot now. */
-                hw->tp10_hw_slot = pipeline_pick_free_tp10_slot(hw, hw->tp10_hw_slot,
-                                                                (1U << hw->tp10_ready_slot));
-                __atomic_store_n(&hw->ife_rearm_needed, 1U, __ATOMIC_RELEASE);
-            }
-            hw->ife_frames++;
-            s->hw_frames++;
-            ev_bits |= QCOM_CAM_HWEVT_IFE_VIDEO;
-        }
-        if ((bev.comp_group_mask & (1U << IFE780_COMP_GRP_DISPLAY_FULL)) != 0U) {
-            __atomic_add_fetch(&p->ife_disp_cnt, 1U, __ATOMIC_RELAXED);
-            hw->ife_frames++;
-            s->hw_frames++;
-            ev_bits |= QCOM_CAM_HWEVT_IFE_DISP;
-        }
-        if ((bev.comp_group_mask & (1U << IFE780_COMP_GRP_FD)) != 0U) {
-            ev_bits |= QCOM_CAM_HWEVT_IFE_FD;
-        }
-        if ((bev.comp_group_mask & (1U << IFE780_COMP_GRP_STATS_3A)) != 0U) {
-            ev_bits |= QCOM_CAM_HWEVT_IFE_STATS;
-        }
-        if ((bev.comp_group_mask & (1U << IFE780_COMP_GRP_PDAF)) != 0U) {
-            ev_bits |= QCOM_CAM_HWEVT_IFE_PDAF;
-        }
-
-        if (ev_bits != 0U) {
-            __atomic_or_fetch(&hw->pending_events, ev_bits, __ATOMIC_RELEASE);
+        if (bev.comp_group_mask != 0U) {
+            (void)pipeline_dispatch_ife_comp_done(p, s, bev.comp_group_mask, 0);
         }
         if (out_stream_idx) *out_stream_idx = i;
         return 1;
@@ -3127,9 +3165,12 @@ void qcom_cam_pipeline_snapshot_hw_fault(QcomCamPipeline *p, int include_vfe_cdm
         if (hw->hw_active && !hw->route.is_lite &&
             (hw->route.primary.vfe_region == QCOM_CAM_REG_VFE0 ||
              (hw->route.is_dual_ife && hw->route.secondary.vfe_region == QCOM_CAM_REG_VFE0))) {
-            hf->vfe_bus_st0    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_IRQ_STATUS_0);
-            hf->vfe_bus_st1    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_IRQ_STATUS_1);
-            hf->vfe_core_cfg0  = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_CORE_CFG_0);
+            hf->vfe_bus_st0     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_IRQ_STATUS_0);
+            hf->vfe_bus_st1     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_IRQ_STATUS_1);
+            hf->vfe_img_sz_viol = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_IMAGE_SIZE_VIOLATION);
+            hf->vfe_bus_ovf     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_OVERFLOW_STATUS);
+            hf->vfe_cons_viol   = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_BUS_CONS_VIOLATION_STATUS);
+            hf->vfe_core_cfg0   = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_CORE_CFG_0);
             hf->vfe_top_st0    = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_TOP_IRQ_STATUS_0);
             hf->vfe_hw_ver     = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_VFE0, IFE780_HW_VERSION);
             hf->camcc_ife0_bcr   = p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_CAMCC, CAMCC_IFE_0_BCR);
