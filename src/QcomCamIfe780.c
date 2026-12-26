@@ -1226,35 +1226,43 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
         if (rc != 0) return rc;
 
         /* 5. IFEDemuxBLS141 (0x3B60, 0x3B68..0x3B94) & IFEBLS121 (0x4B60, 0x4B68..0x4B7C) */
-        QcomCamIfe780BlsCompiled bls;
-        qcom_cam_ife780_compile_bls12(cfg->sensor_id, cfg->analog_gain_q8, &bls);
+        if (cfg->minimal_passthrough) {
+            uint32_t z0 = 0U;
+            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_DEMUXBLS14_CFG, &z0, 1U);
+            if (rc != 0) return rc;
+            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_BLS121_CFG, &z0, 1U);
+            if (rc != 0) return rc;
+        } else {
+            QcomCamIfe780BlsCompiled bls;
+            qcom_cam_ife780_compile_bls12(cfg->sensor_id, cfg->analog_gain_q8, &bls);
 
-        uint32_t dbls_cfg = 1U | ((bayer_hw & 0x7U) << 20);
-        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_DEMUXBLS14_CFG, &dbls_cfg, 1U);
-        if (rc != 0) return rc;
+            uint32_t dbls_cfg = 1U | ((bayer_hw & 0x7U) << 20);
+            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_DEMUXBLS14_CFG, &dbls_cfg, 1U);
+            if (rc != 0) return rc;
 
-        uint32_t dbls_regs[12];
-        dbls_regs[0]  = 0x3FFF0000U;
-        dbls_regs[1]  = 0U;
-        dbls_regs[2]  = 0x04000400U; /* ch0/ch1 unity */
-        dbls_regs[3]  = 0x04000400U; /* ch2/ch3 unity */
-        /* 14-bit offsets left-aligned in bits[31:18] (bfi #18, #14) */
-        dbls_regs[4]  = (((uint32_t)bls.bl10[0] << 4) & 0x3FFFU) << 18;
-        dbls_regs[5]  = (((uint32_t)bls.bl10[1] << 4) & 0x3FFFU) << 18;
-        dbls_regs[6]  = (((uint32_t)bls.bl10[2] << 4) & 0x3FFFU) << 18;
-        dbls_regs[7]  = (((uint32_t)bls.bl10[3] << 4) & 0x3FFFU) << 18;
-        dbls_regs[8]  = 0U;
-        dbls_regs[9]  = 0U;
-        dbls_regs[10] = 0U;
-        dbls_regs[11] = 0U;
-        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_DEMUXBLS14_CFG + 0x08U, dbls_regs, 12U);
-        if (rc != 0) return rc;
+            uint32_t dbls_regs[12];
+            dbls_regs[0]  = 0x3FFF0000U;
+            dbls_regs[1]  = 0U;
+            dbls_regs[2]  = 0x04000400U; /* ch0/ch1 unity */
+            dbls_regs[3]  = 0x04000400U; /* ch2/ch3 unity */
+            /* 14-bit offsets left-aligned in bits[31:18] (bfi #18, #14) */
+            dbls_regs[4]  = (((uint32_t)bls.bl10[0] << 4) & 0x3FFFU) << 18;
+            dbls_regs[5]  = (((uint32_t)bls.bl10[1] << 4) & 0x3FFFU) << 18;
+            dbls_regs[6]  = (((uint32_t)bls.bl10[2] << 4) & 0x3FFFU) << 18;
+            dbls_regs[7]  = (((uint32_t)bls.bl10[3] << 4) & 0x3FFFU) << 18;
+            dbls_regs[8]  = 0U;
+            dbls_regs[9]  = 0U;
+            dbls_regs[10] = 0U;
+            dbls_regs[11] = 0U;
+            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_DEMUXBLS14_CFG + 0x08U, dbls_regs, 12U);
+            if (rc != 0) return rc;
 
-        uint32_t bls12_en = 1U;
-        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_BLS121_CFG, &bls12_en, 1U);
-        if (rc != 0) return rc;
-        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_BLS121_CFG + 0x08U, bls.regs, 6U);
-        if (rc != 0) return rc;
+            uint32_t bls12_en = 1U;
+            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_BLS121_CFG, &bls12_en, 1U);
+            if (rc != 0) return rc;
+            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_BLS121_CFG + 0x08U, bls.regs, 6U);
+            if (rc != 0) return rc;
+        }
 
         /* 6. IFELSC421Titan780 (0x4358..0x4360 x3, 0x4368..0x43B8 x21; 0x4364 unmapped).
          *    Verified verbatim against Xiaomi 13 libisphwsetting.so IFELSC421Titan780 (0x29d40..0x2a928)
@@ -1330,18 +1338,24 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
         }
 
         /* 7. IFEWB211 (0x4560, 0x4568..0x4594 — exact G, B, R channel order!) */
-        QcomCamIfe780WbCompiled wb;
-        if (cfg->wb_r_q10 != 0U && cfg->wb_b_q10 != 0U) {
-            qcom_cam_ife780_compile_wb211(cfg->wb_g_q10 ? cfg->wb_g_q10 : 1024U,
-                                          cfg->wb_b_q10, cfg->wb_r_q10, &wb);
+        if (cfg->minimal_passthrough) {
+            uint32_t wb_off = 0U;
+            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_WB211_CFG, &wb_off, 1U);
+            if (rc != 0) return rc;
         } else {
-            qcom_cam_ife780_compile_wb211_d50(cfg->sensor_id, &wb);
+            QcomCamIfe780WbCompiled wb;
+            if (cfg->wb_r_q10 != 0U && cfg->wb_b_q10 != 0U) {
+                qcom_cam_ife780_compile_wb211(cfg->wb_g_q10 ? cfg->wb_g_q10 : 1024U,
+                                              cfg->wb_b_q10, cfg->wb_r_q10, &wb);
+            } else {
+                qcom_cam_ife780_compile_wb211_d50(cfg->sensor_id, &wb);
+            }
+            uint32_t wb_en = 1U;
+            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_WB211_CFG, &wb_en, 1U);
+            if (rc != 0) return rc;
+            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_WB211_CFG + 0x08U, wb.regs, 12U);
+            if (rc != 0) return rc;
         }
-        uint32_t wb_en = 1U;
-        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_WB211_CFG, &wb_en, 1U);
-        if (rc != 0) return rc;
-        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_WB211_CFG + 0x08U, wb.regs, 12U);
-        if (rc != 0) return rc;
 
         /* 8. IFEDemosaic361 (0x5660, 0x5668..0x5674 — MANDATORY Bayer -> RGB) */
         uint32_t dem_cfg = 0x0000B401U; /* EN|dir_g|dir_rb|dyn_g|luma_chroma_enhance */
@@ -1356,19 +1370,25 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
         if (rc != 0) return rc;
 
         /* 9. IFECC141 / CC131 (0x5860, 0x5868..0x588C — G,B,R order + Display P3 + OV32C Q_FACTOR=2!) */
-        const int is_p3 = (cfg->color_space == IFE780_CS_DISPLAY_P3_FULL ||
-                           cfg->color_space == IFE780_CS_DISPLAY_P3_VIDEO) ? 1 : 0;
-        QcomCamIfe780CcCompiled cc;
-        if (cfg->custom_ccm_valid) {
-            qcom_cam_ife780_compile_cc141(cfg->custom_ccm_q10, is_p3, &cc);
+        if (cfg->minimal_passthrough) {
+            uint32_t cc_off = 0U;
+            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_CC141_CFG, &cc_off, 1U);
+            if (rc != 0) return rc;
         } else {
-            qcom_cam_ife780_compile_cc141_sensor(cfg->sensor_id, cfg->cct_k, is_p3, &cc);
+            const int is_p3 = (cfg->color_space == IFE780_CS_DISPLAY_P3_FULL ||
+                               cfg->color_space == IFE780_CS_DISPLAY_P3_VIDEO) ? 1 : 0;
+            QcomCamIfe780CcCompiled cc;
+            if (cfg->custom_ccm_valid) {
+                qcom_cam_ife780_compile_cc141(cfg->custom_ccm_q10, is_p3, &cc);
+            } else {
+                qcom_cam_ife780_compile_cc141_sensor(cfg->sensor_id, cfg->cct_k, is_p3, &cc);
+            }
+            uint32_t cc_en = 1U;
+            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_CC141_CFG, &cc_en, 1U);
+            if (rc != 0) return rc;
+            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_CC141_CFG + 0x08U, cc.regs, 10U);
+            if (rc != 0) return rc;
         }
-        uint32_t cc_en = 1U;
-        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_CC141_CFG, &cc_en, 1U);
-        if (rc != 0) return rc;
-        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_CC141_CFG + 0x08U, cc.regs, 10U);
-        if (rc != 0) return rc;
 
         /* 10. IFEGamma151 header (0x5F58..0x5F60) BEFORE DMI uploads (exact camera.qcom.so 0xefa520 order!) */
         uint32_t gam_hdr[3];

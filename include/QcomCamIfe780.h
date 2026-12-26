@@ -543,7 +543,7 @@ typedef struct QcomCamIfe780PipeCfg {
     uint8_t                 vid_is_10bit;       /* 1 = TP10 (Path A), 0 = 8-bit NV12 */
     uint8_t                 fd_fps_src;         /* 30 or 60 (for 15 Hz framedrop) */
     uint8_t                 skip_dmi_luts;      /* 1 on per-frame updates: keep init LUT bank, skip DMI upload */
-    uint8_t                 pad;
+    uint8_t                 minimal_passthrough;/* TMP_CAMDBG: bypass DemuxBLS/BLS/LSC/WB/CC/Gamma for HW bisect */
     uint32_t                fd_out_w;           /* 0 -> 640 */
     uint32_t                fd_out_h;           /* 0 -> 480 */
     /* 32-bit CDM SMMU IOVAs of packed DMI LUTs (non-zero triggers RT-CDM DMI load) */

@@ -21,6 +21,11 @@
 #include <kern/sched_prim.h>
 #include <kern/clock.h>
 #include <string.h>
+#if defined(QCOM_CAM_HOST_STUB)
+#include <stdio.h>
+#else
+extern "C" int snprintf(char *, size_t, const char *, ...);
+#endif
 
 #include "QcomCameraDarwin.h"
 
@@ -2675,5 +2680,284 @@ extern "C" int qcom_camera_get_stream_telemetry(uint32_t idx, QcomCameraStreamTe
     out->gain_g_q8      = s.last_metrics.gain_g_q8;
     out->gain_b_q8      = s.last_metrics.gain_b_q8;
     IOLockUnlock(gCam.streamLock[idx]);
+    return 0;
+}
+
+/* TMP_CAMDBG: temporary live SSH MMIO/PERF/bisection helper (removed after bring-up) */
+namespace {
+
+uint32_t dbgParseU32(const char *s, bool *ok)
+{
+    if (ok) *ok = false;
+    if (!s || !*s) return 0u;
+    uint32_t base = 10u;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        base = 16u;
+        s += 2;
+    }
+    if (!*s) return 0u;
+    uint32_t v = 0u;
+    while (*s) {
+        const char c = *s++;
+        uint32_t d = 0u;
+        if (c >= '0' && c <= '9') d = static_cast<uint32_t>(c - '0');
+        else if (base == 16u && c >= 'a' && c <= 'f') d = static_cast<uint32_t>(10 + (c - 'a'));
+        else if (base == 16u && c >= 'A' && c <= 'F') d = static_cast<uint32_t>(10 + (c - 'A'));
+        else return 0u;
+        v = v * base + d;
+    }
+    if (ok) *ok = true;
+    return v;
+}
+
+int dbgLookupRegion(const char *name)
+{
+    if (!name) return -1;
+    if (strcmp(name, "vfe0") == 0)    return static_cast<int>(QCOM_CAM_REG_VFE0);
+    if (strcmp(name, "vfe1") == 0)    return static_cast<int>(QCOM_CAM_REG_VFE1);
+    if (strcmp(name, "csid0") == 0)   return static_cast<int>(QCOM_CAM_REG_CSID0);
+    if (strcmp(name, "csid1") == 0)   return static_cast<int>(QCOM_CAM_REG_CSID1);
+    if (strcmp(name, "csidw") == 0)   return static_cast<int>(QCOM_CAM_REG_CSID_WRAPPER);
+    if (strcmp(name, "cdm0") == 0)    return static_cast<int>(QCOM_CAM_REG_RT_CDM0);
+    if (strcmp(name, "cdm1") == 0)    return static_cast<int>(QCOM_CAM_REG_RT_CDM1);
+    if (strcmp(name, "camnoc") == 0)  return static_cast<int>(QCOM_CAM_REG_CAMNOC);
+    if (strcmp(name, "cpas") == 0)    return static_cast<int>(QCOM_CAM_REG_CPAS_TOP);
+    if (strcmp(name, "icp") == 0)     return static_cast<int>(QCOM_CAM_REG_ICP_CSR);
+    if (strcmp(name, "camcc") == 0)   return static_cast<int>(QCOM_CAM_REG_CAMCC);
+    if (strcmp(name, "csiphy2") == 0) return static_cast<int>(QCOM_CAM_REG_CSIPHY2);
+    return -1;
+}
+
+} // namespace
+
+extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
+{
+    if (!out || cap < 32u) return -1;
+    out[0] = '\0';
+    if (!gCam.initialized) {
+        snprintf(out, cap, "err: not initialized\n");
+        return 0;
+    }
+    char buf[160];
+    size_t clen = cmd ? strlen(cmd) : 0u;
+    if (clen >= sizeof(buf)) clen = sizeof(buf) - 1u;
+    memcpy(buf, cmd ? cmd : "", clen);
+    buf[clen] = '\0';
+
+    char *tok[8]{};
+    int nt = 0;
+    char *p = buf;
+    while (*p && nt < 8) {
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+        if (!*p) break;
+        tok[nt++] = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') p++;
+        if (*p) *p++ = '\0';
+    }
+    if (nt == 0) {
+        snprintf(out, cap, "pwr=%d dbg=0x%x perf0=0x%x perf1=0x%x sof=%u d=%u v=%u\n",
+                 __atomic_load_n(&gCam.hwPowered, __ATOMIC_ACQUIRE),
+                 __atomic_load_n(&gCam.pipe.dbg_flags, __ATOMIC_ACQUIRE),
+                 __atomic_load_n(&gCam.pipe.dbg_perf0, __ATOMIC_ACQUIRE),
+                 __atomic_load_n(&gCam.pipe.dbg_perf1, __ATOMIC_ACQUIRE),
+                 __atomic_load_n(&gCam.pipe.csid_sof_cnt, __ATOMIC_RELAXED),
+                 __atomic_load_n(&gCam.pipe.ife_disp_cnt, __ATOMIC_RELAXED),
+                 __atomic_load_n(&gCam.pipe.ife_vid_cnt, __ATOMIC_RELAXED));
+        return 0;
+    }
+
+    if (strcmp(tok[0], "cfg") == 0) {
+        if (nt >= 2) {
+            bool ok = false;
+            const uint32_t v = dbgParseU32(tok[1], &ok);
+            if (!ok) { snprintf(out, cap, "err: bad hex\n"); return 0; }
+            __atomic_store_n(&gCam.pipe.dbg_flags, v, __ATOMIC_RELEASE);
+        }
+        snprintf(out, cap, "dbg_flags=0x%x\n", __atomic_load_n(&gCam.pipe.dbg_flags, __ATOMIC_ACQUIRE));
+        return 0;
+    }
+
+    if (strcmp(tok[0], "perf") == 0) {
+        if (nt >= 2) {
+            bool ok0 = false;
+            const uint32_t v0 = dbgParseU32(tok[1], &ok0);
+            if (ok0) __atomic_store_n(&gCam.pipe.dbg_perf0, v0, __ATOMIC_RELEASE);
+        }
+        if (nt >= 3) {
+            bool ok1 = false;
+            const uint32_t v1 = dbgParseU32(tok[2], &ok1);
+            if (ok1) __atomic_store_n(&gCam.pipe.dbg_perf1, v1, __ATOMIC_RELEASE);
+        }
+        const uint32_t p0 = __atomic_load_n(&gCam.pipe.dbg_perf0, __ATOMIC_ACQUIRE);
+        const uint32_t p1 = __atomic_load_n(&gCam.pipe.dbg_perf1, __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&gCam.hwPowered, __ATOMIC_ACQUIRE)) {
+            if (nt >= 2) mmioWr32(&gCam, QCOM_CAM_REG_VFE0, 0x0100u, p0);
+            if (nt >= 3) mmioWr32(&gCam, QCOM_CAM_REG_VFE0, 0x0118u, p1);
+            snprintf(out, cap,
+                     "p0: cfg=%#x pix=%u line=%u stall=%u alw=%u st=%#x\n"
+                     "p1: cfg=%#x pix=%u line=%u stall=%u alw=%u st=%#x\n",
+                     mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0100u),
+                     mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0104u),
+                     mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0108u),
+                     mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x010Cu),
+                     mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0110u),
+                     mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0114u),
+                     mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0118u),
+                     mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x011Cu),
+                     mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0120u),
+                     mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0124u),
+                     mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0128u),
+                     mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x012Cu));
+        } else {
+            snprintf(out, cap, "pwr=0 perf0=%#x perf1=%#x\n", p0, p1);
+        }
+        return 0;
+    }
+
+    if (strcmp(tok[0], "mem") == 0 && nt >= 3) {
+        const DmaBuf *db = nullptr;
+        if (strcmp(tok[1], "stats") == 0) db = &gCam.hwWork[0].stats;
+        else if (strcmp(tok[1], "tp10") == 0) db = &gCam.hwWork[0].tp10[0];
+        if (!db || !db->va || db->bytes < 4u) {
+            snprintf(out, cap, "err: buf not allocated\n");
+            return 0;
+        }
+        bool ok = false;
+        const uint32_t off = dbgParseU32(tok[2], &ok) & ~3u;
+        uint32_t cnt = 8u;
+        if (nt >= 4) {
+            bool okc = false;
+            const uint32_t c = dbgParseU32(tok[3], &okc);
+            if (okc && c >= 1u && c <= 32u) cnt = c;
+        }
+        if (!ok || off >= db->bytes) {
+            snprintf(out, cap, "err: off %#x >= %zu\n", off, db->bytes);
+            return 0;
+        }
+        if (off + cnt * 4u > db->bytes) cnt = static_cast<uint32_t>((db->bytes - off) / 4u);
+        dcacheCleanInv(db->va + off, cnt * 4u);
+        uint32_t pos = 0u;
+        pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%s+%#x (iova=%#llx):",
+                                              tok[1], off, static_cast<unsigned long long>(db->iova + off)));
+        const uint32_t *w = reinterpret_cast<const uint32_t *>(db->va + off);
+        for (uint32_t i = 0u; i < cnt && pos + 16u < cap; i++) {
+            pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%s%08x",
+                                                  (i % 4u == 0u) ? "\n  " : " ", w[i]));
+        }
+        if (pos + 2u < cap) { out[pos++] = '\n'; out[pos] = '\0'; }
+        return 0;
+    }
+
+    if (!__atomic_load_n(&gCam.hwPowered, __ATOMIC_ACQUIRE)) {
+        snprintf(out, cap, "err: hwPowered=0 (open Camera first)\n");
+        return 0;
+    }
+
+    if (strcmp(tok[0], "r") == 0 && nt >= 3) {
+        const int rgn = dbgLookupRegion(tok[1]);
+        bool ok = false;
+        const uint32_t off = dbgParseU32(tok[2], &ok) & ~3u;
+        uint32_t cnt = 1u;
+        if (nt >= 4) {
+            bool okc = false;
+            const uint32_t c = dbgParseU32(tok[3], &okc);
+            if (okc && c >= 1u && c <= 32u) cnt = c;
+        }
+        if (rgn < 0 || !ok || off + cnt * 4u > gCam.reg[rgn].sz) {
+            snprintf(out, cap, "err: bad rgn/off\n");
+            return 0;
+        }
+        uint32_t pos = 0u;
+        for (uint32_t i = 0u; i < cnt && pos + 24u < cap; i++) {
+            const uint32_t o = off + i * 4u;
+            const uint32_t v = mmioRd32(&gCam, static_cast<uint32_t>(rgn), o);
+            pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%s%#06x=%08x",
+                                                  (i % 4u == 0u) ? (i ? "\n" : "") : " ", o, v));
+        }
+        if (pos + 2u < cap) { out[pos++] = '\n'; out[pos] = '\0'; }
+        return 0;
+    }
+
+    if (strcmp(tok[0], "w") == 0 && nt >= 4) {
+        const int rgn = dbgLookupRegion(tok[1]);
+        bool oko = false, okv = false;
+        const uint32_t off = dbgParseU32(tok[2], &oko) & ~3u;
+        const uint32_t val = dbgParseU32(tok[3], &okv);
+        if (rgn < 0 || !oko || !okv || off + 4u > gCam.reg[rgn].sz) {
+            snprintf(out, cap, "err: bad rgn/off/val\n");
+            return 0;
+        }
+        mmioWr32(&gCam, static_cast<uint32_t>(rgn), off, val);
+        const uint32_t rb = mmioRd32(&gCam, static_cast<uint32_t>(rgn), off);
+        snprintf(out, cap, "wr %s+%#x <- %#x (rb=%#x)\n", tok[1], off, val, rb);
+        return 0;
+    }
+
+    if (strcmp(tok[0], "rup") == 0) {
+        const uint32_t s0 = __atomic_load_n(&gCam.pipe.csid_sof_cnt, __ATOMIC_RELAXED);
+        const uint32_t v0 = __atomic_load_n(&gCam.pipe.ife_vid_cnt, __ATOMIC_RELAXED);
+        const uint32_t d0 = __atomic_load_n(&gCam.pipe.ife_disp_cnt, __ATOMIC_RELAXED);
+        mmioWr32(&gCam, QCOM_CAM_REG_CSID0, CSID780_RUP_AUP_CMD, CSID780_RUP_AUP_IPP);
+        opsMsleep(&gCam, 120u);
+        const uint32_t s1 = __atomic_load_n(&gCam.pipe.csid_sof_cnt, __ATOMIC_RELAXED);
+        const uint32_t v1 = __atomic_load_n(&gCam.pipe.ife_vid_cnt, __ATOMIC_RELAXED);
+        const uint32_t d1 = __atomic_load_n(&gCam.pipe.ife_disp_cnt, __ATOMIC_RELAXED);
+        snprintf(out, cap, "rup: sof %u->%u disp %u->%u vid %u->%u csid0_rup=%#x ipp_st=%#x bd=%#x\n",
+                 s0, s1, d0, d1, v0, v1,
+                 mmioRd32(&gCam, QCOM_CAM_REG_CSID0, CSID780_RUP_AUP_CMD),
+                 mmioRd32(&gCam, QCOM_CAM_REG_CSID0, CSID780_IPP_IRQ_STATUS),
+                 mmioRd32(&gCam, QCOM_CAM_REG_CSID0, CSID780_BUF_DONE_IRQ_STATUS));
+        return 0;
+    }
+
+    if (strcmp(tok[0], "sweep") == 0) {
+        uint32_t pos = 0u;
+        pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos,
+            "sof=%u d=%u v=%u dbg=%#x\n"
+            "csid0: rup=%#x cfg0=%#x ctrl=%#x cfg1=%#x d0=%#x d1=%#x halt=%#x fm=%#x/%#x/%#x\n"
+            "vfe0: c0=%#x ds=%#x/%#x fc=%#x/%#x viol=%#x bst=%#x/%#x berr=%#x/%#x/%#x\n",
+            __atomic_load_n(&gCam.pipe.csid_sof_cnt, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.ife_disp_cnt, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.ife_vid_cnt, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_flags, __ATOMIC_ACQUIRE),
+            mmioRd32(&gCam, QCOM_CAM_REG_CSID0, 0x0018u),
+            mmioRd32(&gCam, QCOM_CAM_REG_CSID0, 0x0300u),
+            mmioRd32(&gCam, QCOM_CAM_REG_CSID0, 0x0304u),
+            mmioRd32(&gCam, QCOM_CAM_REG_CSID0, 0x0310u),
+            mmioRd32(&gCam, QCOM_CAM_REG_CSID0, 0x0344u),
+            mmioRd32(&gCam, QCOM_CAM_REG_CSID0, 0x0340u),
+            mmioRd32(&gCam, QCOM_CAM_REG_CSID0, 0x0348u),
+            mmioRd32(&gCam, QCOM_CAM_REG_CSID0, 0x038Cu),
+            mmioRd32(&gCam, QCOM_CAM_REG_CSID0, 0x0390u),
+            mmioRd32(&gCam, QCOM_CAM_REG_CSID0, 0x0394u),
+            mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0024u),
+            mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0054u),
+            mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0058u),
+            mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x005Cu),
+            mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0060u),
+            mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0064u),
+            mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0C28u),
+            mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0C2Cu),
+            mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0C64u),
+            mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0C68u),
+            mmioRd32(&gCam, QCOM_CAM_REG_VFE0, 0x0C70u)));
+        uint8_t wms[10];
+        wms[0] = 0u;  wms[1] = 1u;  wms[2] = 4u;  wms[3] = 5u;  wms[4] = 8u;
+        wms[5] = 10u; wms[6] = 11u; wms[7] = 14u; wms[8] = 18u; wms[9] = 19u;
+        for (uint32_t k = 0u; k < 10u && pos + 64u < cap; k++) {
+            const uint32_t b = IFE780_WM_BASE(wms[k]);
+            pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos,
+                "wm%u: cfg=%#x addr=%#x as0=%#x d0=%#x d1=%#x\n",
+                wms[k],
+                mmioRd32(&gCam, QCOM_CAM_REG_VFE0, b + 0x00u),
+                mmioRd32(&gCam, QCOM_CAM_REG_VFE0, b + 0x04u),
+                mmioRd32(&gCam, QCOM_CAM_REG_VFE0, b + 0x74u),
+                mmioRd32(&gCam, QCOM_CAM_REG_VFE0, b + 0x88u),
+                mmioRd32(&gCam, QCOM_CAM_REG_VFE0, b + 0x8Cu)));
+        }
+        return 0;
+    }
+
+    snprintf(out, cap, "usage: r|w|cfg|perf|mem|rup|sweep\n");
     return 0;
 }
