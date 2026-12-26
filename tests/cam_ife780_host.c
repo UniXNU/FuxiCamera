@@ -569,6 +569,9 @@ static void test_all_4_sensors_cdm_pipeline(void)
         cfg_l.enable_disp_out = 1U;
         cfg_l.disp_out_w      = 3840U;
         cfg_l.disp_out_h      = 2160U;
+        cfg_l.enable_fd_out   = 1U;
+        cfg_l.fd_out_w        = 640U;
+        cfg_l.fd_out_h        = 480U;
         cfg_l.dual_ife_stripe = 1U;
         cfg_l.stripe_geom     = &sp.left;
 
@@ -594,6 +597,13 @@ static void test_all_4_sensors_cdm_pipeline(void)
                (((uint32_t)sp.right.mnds_y_pixel_offset << 16) | ((uint32_t)sp.right.stripe_in_w - 1U)));
         assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_DISP_CROP + 0x04U) ==
                (((uint32_t)sp.right.out_crop_first_y << 16) | (uint32_t)sp.right.out_crop_last_y));
+        /* Dual-IFE FD_MNDS_Y MUST use striped FD geometry (NEVER full in_w on a half-width stripe!) */
+        QcomCamIfe780StripePlan fd_sp;
+        assert(qcom_cam_ife780_compute_stripes(8192U, 6144U, 640U, 480U, 0, 1, &fd_sp) == 0);
+        assert((mock_ife_rd(st_dual, 0U, IFE780_PATH_FD_MNDS_Y + 0x08U) >> 16) == (fd_sp.left.stripe_in_w - 1U));
+        assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_FD_MNDS_Y + 0x10U) == fd_sp.right.mnds_y_phase_init);
+        assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_FD_CROP + 0x04U) ==
+               (((uint32_t)fd_sp.right.out_crop_first_y << 16) | (uint32_t)fd_sp.right.out_crop_last_y));
         assert(mock_ife_rd(st_dual, 0U, IFE780_MOD_LSC421_BASE + 0x68U) == 0xBFU);
         assert(mock_ife_rd(st_dual, 1U, IFE780_MOD_LSC421_BASE + 0x68U) == 0xBFU);
         assert((mock_ife_rd(st_dual, 1U, IFE780_MOD_LSC421_BASE + 0x60U) & (1U << 2)) == 0U);

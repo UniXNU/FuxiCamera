@@ -24,8 +24,17 @@ extern "C" {
 #define CSID780_RUP_AUP_PPP           0x00040004U /* RUP bit[2] | AUP bit[18] */
 #define CSID780_RUP_AUP_RDI(rdi)      ((1U << 4 | 1U << 20) << (rdi))
 
-#define CSID780_WRAPPER_IO_PATH_CFG0(k) (0x0000U + 0x0004U * (k))
-#define CSID780_WRAPPER_OUTPUT_IFE_EN   0x00000101U /* OUTPUT_IFE_EN (0x100) | INTERNAL_CSID (1) */
+#define CSID780_WRAPPER_IO_PATH_CFG0(k)   (0x0000U + 0x0004U * (k))
+#define CSID780_WRAPPER_OUTPUT_IFE_EN     0x00000101U /* OUTPUT_IFE_EN (0x100) | INTERNAL_CSID (1) */
+/* Exact Titan 780 CSID_WRAPPER DUAL_SYNC_CFG (0x0ACB6000 + 0x0C + 4*hw_idx), verified verbatim
+ * from Xiaomi 13 camera.ko cam_ife_csid_ver2_init_hw (0x82fd0..0x83018) & top_reg_info (.data+0x238c0):
+ *   Single-IFE:                     0x00000000
+ *   Dual-IFE Master (CSID0->CSID1): 0x00000201 (((1 + 1) << 8) | SYNC_EN)
+ *   Dual-IFE Slave  (CSID1->CSID0): 0x00000103 (((0 + 1) << 8) | SYNC_EN | SYNC_SLAVE) */
+#define CSID780_WRAPPER_DUAL_SYNC_CFG(k)  (0x000CU + 0x0004U * (k))
+#define CSID780_WRAPPER_DUAL_SYNC_EN      (1U << 0)
+#define CSID780_WRAPPER_DUAL_SYNC_SLAVE   (1U << 1)
+#define CSID780_WRAPPER_DUAL_SYNC_CORE(c) (((uint32_t)(c) + 1U) << 8)
 
 #define CSID780_TOP_IRQ_STATUS        0x007CU
 #define CSID780_TOP_IRQ_RESET_DONE    (1U << 0)
@@ -207,6 +216,7 @@ typedef struct QcomCamCsidPxlConfig {
     uint8_t  ts_stb_eof;     /* 0 = latch 19.2 MHz QTimer on SOF (default), 1 = EOF */
     uint8_t  bayer_hw;       /* Titan 780 CAMIF_FRAME_CFG bits[26:24]: 0=RGGB,1=GRBG,2=BGGR,3=GBRG */
     uint8_t  dual_sync_mode; /* 0 = single-IFE, 1 = dual-IFE master (0x8->0x9), 2 = dual-IFE slave (0xC) */
+    uint8_t  dual_core_idx;  /* Peer CSID/IFE hw_idx (0..2) when dual_sync_mode != 0 */
     uint16_t first_pixel;
     uint16_t last_pixel;
     uint16_t first_line;
@@ -249,6 +259,8 @@ typedef struct QcomCamCsidIrqEvent {
 } QcomCamCsidIrqEvent;
 
 /* Full CSID0/1/2 IPP/PPP + 19.2 MHz QTimer SOF/EOF APIs */
+void     qcom_cam_csid_set_wrapper_cfg(const QcomCamOps *ops, uint8_t csid_hw_idx,
+                                       uint8_t dual_sync_mode, uint8_t dual_core_idx);
 int      qcom_cam_csid_reset_ex(const QcomCamOps *ops, uint32_t region, int is_lite,
                                 int enable_ipp, int enable_ppp, uint32_t rdi_mask,
                                 uint32_t buf_done_mask, volatile int32_t *external_rst_done,

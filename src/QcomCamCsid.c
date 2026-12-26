@@ -89,17 +89,38 @@ int qcom_cam_csid_reset_multi(const QcomCamOps *ops, uint32_t region, int is_lit
     return qcom_cam_csid_reset_ex(ops, region, is_lite, 0, 0, rdi_mask, 0U, external_rst_done, out_version);
 }
 
+void qcom_cam_csid_set_wrapper_cfg(const QcomCamOps *ops, uint8_t csid_hw_idx,
+                                   uint8_t dual_sync_mode, uint8_t dual_core_idx)
+{
+    if (!ops || csid_hw_idx >= 3U) return;
+    uint32_t sync_val = 0U;
+    if (dual_sync_mode == 1U || dual_sync_mode == 2U) {
+        const uint8_t peer = (dual_core_idx < 3U && dual_core_idx != csid_hw_idx)
+                                 ? dual_core_idx
+                                 : ((csid_hw_idx == 0U) ? 1U : 0U);
+        sync_val = CSID780_WRAPPER_DUAL_SYNC_CORE(peer) | CSID780_WRAPPER_DUAL_SYNC_EN;
+        if (dual_sync_mode == 2U) {
+            sync_val |= CSID780_WRAPPER_DUAL_SYNC_SLAVE;
+        }
+    }
+    if (ops->hw_lock) ops->hw_lock(ops->ctx);
+    ops->wr32(ops->ctx, QCOM_CAM_REG_CSID_WRAPPER,
+              CSID780_WRAPPER_IO_PATH_CFG0(csid_hw_idx),
+              CSID780_WRAPPER_OUTPUT_IFE_EN);
+    ops->wr32(ops->ctx, QCOM_CAM_REG_CSID_WRAPPER,
+              CSID780_WRAPPER_DUAL_SYNC_CFG(csid_hw_idx),
+              sync_val);
+    if (ops->hw_unlock) ops->hw_unlock(ops->ctx);
+}
+
 int qcom_cam_csid_configure_pxl(const QcomCamOps *ops, uint32_t region, uint8_t csid_hw_idx,
                                 const QcomCamCsidPxlConfig *cfg, int configure_rx, int enable)
 {
     if (!ops || !cfg || csid_hw_idx >= 3U) return -1;
 
-    /* Full CSID0/1/2 MUST route internal CSID output to IFE0/1/2 via CSID_WRAPPER + 4*idx = 0x101 */
-    if (ops->hw_lock) ops->hw_lock(ops->ctx);
-    ops->wr32(ops->ctx, QCOM_CAM_REG_CSID_WRAPPER,
-              CSID780_WRAPPER_IO_PATH_CFG0(csid_hw_idx),
-              CSID780_WRAPPER_OUTPUT_IFE_EN);
-    if (ops->hw_unlock) ops->hw_unlock(ops->ctx);
+    /* Full CSID0/1/2 MUST route internal CSID output to IFE0/1/2 via CSID_WRAPPER IO_PATH_CFG0 (0x101)
+     * and program DUAL_SYNC_CFG (0x0201 Master / 0x0103 Slave / 0x0000 Single) per cam_ife_csid_ver2_init_hw! */
+    qcom_cam_csid_set_wrapper_cfg(ops, csid_hw_idx, cfg->dual_sync_mode, cfg->dual_core_idx);
 
     const uint32_t base = cfg->is_ppp ? CSID780_PPP_BASE : CSID780_IPP_BASE;
     const uint32_t h_crop = ((uint32_t)cfg->last_pixel << 16) | (uint32_t)cfg->first_pixel;
@@ -223,13 +244,9 @@ void qcom_cam_csid_configure_multi(const QcomCamOps *ops, uint32_t region, uint8
 {
     if (!ops || !rdi_cfgs || rdi_cnt == 0U || rdi_cnt > 4U) return;
 
-    /* Full CSID0/1/2 MUST route internal CSID output to VFE via CSID_WRAPPER (0x0ACB6000 + 4*idx) = 0x101 */
+    /* Full CSID0/1/2 MUST route internal CSID output to VFE via CSID_WRAPPER (0x101) & clear DUAL_SYNC_CFG */
     if (!is_lite) {
-        if (ops->hw_lock) ops->hw_lock(ops->ctx);
-        ops->wr32(ops->ctx, QCOM_CAM_REG_CSID_WRAPPER,
-                  CSID780_WRAPPER_IO_PATH_CFG0(csid_hw_idx),
-                  CSID780_WRAPPER_OUTPUT_IFE_EN);
-        if (ops->hw_unlock) ops->hw_unlock(ops->ctx);
+        qcom_cam_csid_set_wrapper_cfg(ops, csid_hw_idx, 0U, 0U);
     }
 
     int need_vc_mode = 0;
