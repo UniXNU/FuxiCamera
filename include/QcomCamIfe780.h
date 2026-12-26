@@ -542,7 +542,8 @@ typedef struct QcomCamIfe780PipeCfg {
     uint32_t                vid_out_h;
     uint8_t                 vid_is_10bit;       /* 1 = TP10 (Path A), 0 = 8-bit NV12 */
     uint8_t                 fd_fps_src;         /* 30 or 60 (for 15 Hz framedrop) */
-    uint8_t                 pad[2];
+    uint8_t                 skip_dmi_luts;      /* 1 on per-frame updates: keep init LUT bank, skip DMI upload */
+    uint8_t                 pad;
     uint32_t                fd_out_w;           /* 0 -> 640 */
     uint32_t                fd_out_h;           /* 0 -> 480 */
     /* 32-bit CDM SMMU IOVAs of packed DMI LUTs (non-zero triggers RT-CDM DMI load) */
@@ -789,6 +790,9 @@ int      qcom_cam_ife780_emit_bhist_stats(QcomCamCdmBuf *buf, int is_bhist0, uin
                                           uint32_t lut_bank, uint64_t dma_iova);
 int      qcom_cam_ife780_emit_ihist_stats(QcomCamCdmBuf *buf, uint32_t in_w, uint32_t in_h,
                                           uint32_t lut_bank, uint64_t dma_iova);
+int      qcom_cam_ife780_emit_ihist_stats_ex(QcomCamCdmBuf *buf, uint32_t in_w, uint32_t in_h,
+                                             uint32_t lut_bank, uint32_t dmi_zero_iova,
+                                             uint64_t dma_iova);
 int      qcom_cam_ife780_emit_ltm_stats(QcomCamCdmBuf *buf, uint32_t in_w, uint32_t in_h,
                                         uint32_t lut_bank, uint64_t dma_iova);
 

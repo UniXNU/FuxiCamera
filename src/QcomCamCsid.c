@@ -132,9 +132,13 @@ int qcom_cam_csid_configure_pxl(const QcomCamOps *ops, uint32_t region, uint8_t 
     ops->wr32(ops->ctx, region, CSID780_PXL_CFG0(base), cfg0);
 
     const uint32_t cfg1 = CSID780_PXL_CFG1_PXL_EN |
+                          CSID780_PXL_CFG1_FMT_MEAS_EN |
                           (cfg->h_crop_en ? CSID780_PXL_CFG1_H_CROP_EN : 0U) |
                           (cfg->v_crop_en ? CSID780_PXL_CFG1_V_CROP_EN : 0U);
     ops->wr32(ops->ctx, region, CSID780_PXL_CFG1(base), cfg1);
+    /* Enable CSID780 HBI/VBI + active pixel/line format measurement (verbatim cam_ife_csid_hw_ver2.c:3816,3840;
+     * use 0xC only so ERROR_PIX_COUNT/ERROR_LINE_COUNT never trips when cfg1==0). */
+    ops->wr32(ops->ctx, region, CSID780_PXL_FMT_MEAS_CFG0(base), CSID780_PXL_FMT_MEAS_CFG0_EN);
 
     if (enable) {
         cfg0 |= CSID780_PXL_CFG0_EN;
