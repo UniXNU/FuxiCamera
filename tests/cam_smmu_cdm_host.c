@@ -616,6 +616,20 @@ static void test_cdm21_engine_and_builder(void)
     }
     assert(qcom_cam_cdm_buf_bytes(&cbuf) == 17U * 4U);
 
+    /* Verify RT-CDM rt-wrapper-base subtraction (camera.ko cam_vfe_top_ver4_mux_get_base / cam_ife_csid_get_base) */
+    assert(QCOM_CAM_RT_CDM_BASE_IFE0       == 0x000000U);
+    assert(QCOM_CAM_RT_CDM_BASE_IFE1       == 0x00F000U);
+    assert(QCOM_CAM_RT_CDM_BASE_IFE2       == 0x01E000U);
+    assert(QCOM_CAM_RT_CDM_BASE_SFE0       == 0x03C000U);
+    assert(QCOM_CAM_RT_CDM_BASE_SFE1       == 0x044000U);
+    assert(QCOM_CAM_RT_CDM_BASE_CSID0      == 0x055000U);
+    assert(QCOM_CAM_RT_CDM_BASE_CSID1      == 0x057000U);
+    assert(QCOM_CAM_RT_CDM_BASE_CSID2      == 0x059000U);
+    assert(QCOM_CAM_RT_CDM_BASE_IFE_LITE0  == 0x000000U);
+    assert(QCOM_CAM_RT_CDM_BASE_IFE_LITE1  == 0x004000U);
+    assert(QCOM_CAM_RT_CDM_BASE_CSID_LITE0 == 0x000000U);
+    assert(QCOM_CAM_RT_CDM_BASE_CSID_LITE1 == 0x004000U);
+
     /* Bit-exact verification of every CDM 2.1 opcode */
     uint32_t pkt[128];
     qcom_cam_cdm_buf_init(&cbuf, pkt, 128U);

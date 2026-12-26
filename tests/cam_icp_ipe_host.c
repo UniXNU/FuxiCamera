@@ -984,16 +984,16 @@ static void test_bps680_and_sfe780(void)
 
     qcom_cam_cdm_buf_init(&cbuf, cdm_words, 256U);
     assert(qcom_cam_sfe_emit_shdr_cdm(&cbuf, &sfe) == 0);
-    /* First word MUST be CHANGE_BASE(0x09E000)! */
-    assert(cdm_words[0] == ((QCOM_CAM_CDM_OP_CHANGE_BASE << 24) | QCOM_CAM_CDM_BASE_SFE0));
+    /* First word MUST be RT-CDM CHANGE_BASE(SFE0 = 0x03C000)! */
+    assert(cdm_words[0] == ((QCOM_CAM_CDM_OP_CHANGE_BASE << 24) | QCOM_CAM_RT_CDM_BASE_SFE0));
 
-    /* 3-exposure on SFE1 -> CHANGE_BASE(0x0A6000) */
+    /* 3-exposure on SFE1 -> RT-CDM CHANGE_BASE(SFE1 = 0x044000) */
     sfe.sfe_idx         = 1U;
     sfe.mode            = QCOM_CAM_SFE_MODE_SHDR_3EXP;
     sfe.exp_ratio_lm_q8 = 512U;
     qcom_cam_cdm_buf_init(&cbuf, cdm_words, 256U);
     assert(qcom_cam_sfe_emit_shdr_cdm(&cbuf, &sfe) == 0);
-    assert(cdm_words[0] == ((QCOM_CAM_CDM_OP_CHANGE_BASE << 24) | QCOM_CAM_CDM_BASE_SFE1));
+    assert(cdm_words[0] == ((QCOM_CAM_CDM_OP_CHANGE_BASE << 24) | QCOM_CAM_RT_CDM_BASE_SFE1));
 
     printf("[PASS] test_bps680_and_sfe780\n");
 }
