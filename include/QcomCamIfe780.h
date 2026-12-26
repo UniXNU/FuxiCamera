@@ -444,6 +444,8 @@ typedef struct QcomCamIfe780StripeGeom {
     uint16_t out_crop_last_y;     /* Post-MNDS CROP_H lastPixel for Y */
     uint16_t out_crop_first_c;    /* Post-MNDS CROP_H firstPixel for C */
     uint16_t out_crop_last_c;     /* Post-MNDS CROP_H lastPixel for C */
+    uint16_t mnds_out_w;          /* Exact pre-crop MNDS23 output width (feeds DS4/DSX pre-crop!) */
+    uint16_t pad_geom;
     uint16_t lsc_h_start_subgrid; /* IFELSC421 INIT_POS[10:0] */
     uint16_t lsc_grid_idx;        /* Initial 17x13 mesh column index */
     uint16_t stats_h_offset;      /* Non-overlapping global stats H start (local to stripe) */
@@ -567,10 +569,14 @@ typedef struct QcomCamIfe780PipeCfg {
     uint32_t                gamma_b_iova;
     /* Optional custom CCM override (if custom_ccm_valid == 1) */
     uint8_t                 custom_ccm_valid;
-    uint8_t                 pad2[3];
+    uint8_t                 enable_vid_ds;      /* 1 = emit VID DSX (0xA060) + DS16 (0xA860) matching official firmware */
+    uint8_t                 enable_disp_ds;     /* 1 = emit DISP DS4 (0x8860) + DS16 (0x9060) matching official firmware */
+    uint8_t                 enable_fd_chroma;   /* 1 = emit FD chroma MNDS/RNDCLAMP (0x7A60/0x7E60) matching official firmware */
     int16_t                 custom_ccm_q10[9];
-    /* Optional stripe geometry override for Dual-IFE */
+    /* Optional stripe geometry overrides for Dual-IFE (primary/VID, DISP, FD sharing same CSID window) */
     const QcomCamIfe780StripeGeom *stripe_geom;
+    const QcomCamIfe780StripeGeom *disp_stripe_geom;
+    const QcomCamIfe780StripeGeom *fd_stripe_geom;
 } QcomCamIfe780PipeCfg;
 
 /* =========================================================================
@@ -730,6 +736,9 @@ int      qcom_cam_ife780_compute_stripes(uint32_t in_w, uint32_t in_h,
                                          uint32_t out_w, uint32_t out_h,
                                          int is_ubwc, int enable_bpcabf,
                                          QcomCamIfe780StripePlan *out_plan);
+int      qcom_cam_ife780_derive_sub_stripe(const QcomCamIfe780StripePlan *master_plan,
+                                           uint32_t out_w, uint32_t out_h, int is_ubwc,
+                                           QcomCamIfe780StripePlan *out_sub);
 int      qcom_cam_ife780_calc_ubwc_planes(QcomCamIfe780SurfaceFmt fmt, uint32_t width, uint32_t height,
                                           uint32_t linear_stride_align, QcomCamIfe780UbwcLayout *out);
 
@@ -783,11 +792,27 @@ int      qcom_cam_ife780_emit_video_full_ubwc_tp10(QcomCamCdmBuf *buf,
                                                    uint64_t base_iova, uint32_t width, uint32_t height,
                                                    const QcomCamIfe780StripeGeom *opt_stripe,
                                                    QcomCamIfe780UbwcLayout *out_layout);
+int      qcom_cam_ife780_emit_video_full_linear_nv12(QcomCamCdmBuf *buf,
+                                                     uint64_t y_iova, uint32_t y_stride,
+                                                     uint64_t uv_iova, uint32_t uv_stride,
+                                                     uint32_t width, uint32_t height,
+                                                     const QcomCamIfe780StripeGeom *opt_stripe);
+int      qcom_cam_ife780_emit_vid_ds_wms(QcomCamCdmBuf *buf,
+                                         uint64_t ds4_iova, uint64_t ds16_iova,
+                                         uint32_t full_w, uint32_t full_h,
+                                         const QcomCamIfe780StripeGeom *opt_stripe);
+int      qcom_cam_ife780_emit_disp_ds_wms(QcomCamCdmBuf *buf,
+                                          uint64_t ds4_iova, uint64_t ds16_iova,
+                                          uint32_t full_w, uint32_t full_h,
+                                          const QcomCamIfe780StripeGeom *opt_stripe);
 int      qcom_cam_ife780_emit_fd_y8(QcomCamCdmBuf *buf, uint64_t y_iova,
                                     uint32_t width, uint32_t height, uint32_t src_fps);
 int      qcom_cam_ife780_emit_fd_y8_ex(QcomCamCdmBuf *buf, uint64_t y_iova,
                                        uint32_t width, uint32_t height, uint32_t src_fps,
                                        const QcomCamIfe780StripeGeom *opt_stripe);
+int      qcom_cam_ife780_emit_fd_nv12_ex(QcomCamCdmBuf *buf, uint64_t y_iova, uint64_t uv_iova,
+                                         uint32_t width, uint32_t height, uint32_t src_fps,
+                                         const QcomCamIfe780StripeGeom *opt_stripe);
 int      qcom_cam_ife780_emit_comp_groups(QcomCamCdmBuf *buf,
                                           const uint32_t group_wm_masks[IFE780_COMP_GROUP_COUNT],
                                           uint32_t irq_mask0, uint32_t irq_mask1);
