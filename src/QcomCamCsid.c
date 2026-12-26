@@ -101,19 +101,6 @@ int qcom_cam_csid_configure_pxl(const QcomCamOps *ops, uint32_t region, uint8_t 
               CSID780_WRAPPER_OUTPUT_IFE_EN);
     if (ops->hw_unlock) ops->hw_unlock(ops->ctx);
 
-    if (configure_rx) {
-        const uint8_t lanes = (cfg->lane_cnt > 0U && cfg->lane_cnt <= 4U) ? cfg->lane_cnt : 4U;
-        const uint32_t rx_cfg0 = (uint32_t)(lanes - 1U) |
-                                 ((uint32_t)cfg->lane_assign << 4) |
-                                 ((uint32_t)(cfg->csiphy_id + CSID780_PHY_SEL_BASE_IDX) << 20) |
-                                 (cfg->is_cphy ? CSID780_RX_CFG0_PHY_MODE_CPHY : 0U);
-        ops->wr32(ops->ctx, region, CSID780_RX_CFG0, rx_cfg0);
-        /* D-PHY enables ECC correction; C-PHY does not use D-PHY ECC (ife780_ipp_spec.md Table 1.4). */
-        uint32_t rx_cfg1 = cfg->is_cphy ? 0U : CSID780_RX_CFG1_ECC_EN;
-        if (cfg->vc > 3U) rx_cfg1 |= CSID780_RX_CFG1_VC_MODE;
-        ops->wr32(ops->ctx, region, CSID780_RX_CFG1, rx_cfg1);
-    }
-
     const uint32_t base = cfg->is_ppp ? CSID780_PPP_BASE : CSID780_IPP_BASE;
     const uint32_t h_crop = ((uint32_t)cfg->last_pixel << 16) | (uint32_t)cfg->first_pixel;
     const uint32_t v_crop = ((uint32_t)cfg->last_line  << 16) | (uint32_t)cfg->first_line;
@@ -121,9 +108,6 @@ int qcom_cam_csid_configure_pxl(const QcomCamOps *ops, uint32_t region, uint8_t 
                                 ? (uint32_t)(cfg->last_line - cfg->first_line + 1U)
                                 : 0U;
     const uint32_t epoch0 = (cfg->epoch0_line != 0U) ? (uint32_t)cfg->epoch0_line : (height / 2U);
-    const uint32_t epoch1 = (cfg->epoch1_line != 0U)
-                                ? (uint32_t)cfg->epoch1_line
-                                : ((height > 32U) ? (height - 32U) : ((height > 1U) ? (height - 1U) : 0U));
 
     if (cfg->h_crop_en) {
         ops->wr32(ops->ctx, region, CSID780_PXL_H_CROP(base), h_crop);
@@ -131,36 +115,55 @@ int qcom_cam_csid_configure_pxl(const QcomCamOps *ops, uint32_t region, uint8_t 
     if (cfg->v_crop_en) {
         ops->wr32(ops->ctx, region, CSID780_PXL_V_CROP(base), v_crop);
     }
-    /* Verified verbatim from camera.ko cam_ife_csid_ver2_init_config_pxl_path (0x89a64..0x89bb8):
-     *   - CFG1 (+0x310/+0xB10): always sets bit 14 (CSID780_PXL_CFG1_PXL_EN = 0x4000),
-     *     plus FMT_MEAS_EN (bit 8) and optional H/V crop enables (bits 12/13).
-     *   - ERR_REC_CFG0 (+0x318/+0xB18): 0x9 (ipp_reg_info+0x1c0 | +0x1c4).
-     *   - EPOCH_IRQ_CFG (+0x334/+0xB34): single 32-bit reg = (epoch0 << 16) | epoch1.
-     *   - FRM_DROP (+0x374/+0x378) & IRQ_SUB (+0x37C/+0x380): keep all frames / IRQs.
-     *   - FMT_MEAS_CFG0 (+0x384/+0xB84): 0xC (cmn_reg_info+0x244).
-     *   - Never write CAMIF_FRM_CFG (+0x330/+0xB30) in normal streaming! */
-    const uint32_t cfg1 = CSID780_PXL_CFG1_PXL_EN |
-                          CSID780_PXL_CFG1_FMT_MEAS_EN |
-                          (cfg->h_crop_en ? CSID780_PXL_CFG1_H_CROP_EN : 0U) |
-                          (cfg->v_crop_en ? CSID780_PXL_CFG1_V_CROP_EN : 0U);
-    ops->wr32(ops->ctx, region, CSID780_PXL_CFG1(base), cfg1);
-    ops->wr32(ops->ctx, region, CSID780_PXL_ERR_REC_CFG0(base), CSID780_PXL_ERR_REC_CFG0_DEF);
-    ops->wr32(ops->ctx, region, CSID780_PXL_FRM_DROP_PAT(base), 0xFFFFFFFFU);
-    ops->wr32(ops->ctx, region, CSID780_PXL_FRM_DROP_PER(base), 0U);
-    ops->wr32(ops->ctx, region, CSID780_PXL_IRQ_SUB_PAT(base), 0xFFFFFFFFU);
-    ops->wr32(ops->ctx, region, CSID780_PXL_IRQ_SUB_PER(base), 0U);
-    ops->wr32(ops->ctx, region, CSID780_PXL_EPOCH_IRQ_CFG(base),
-              ((epoch0 & 0xFFFFU) << 16) | (epoch1 & 0xFFFFU));
-    ops->wr32(ops->ctx, region, CSID780_PXL_FMT_MEAS_CFG0(base), CSID780_PXL_FMT_MEAS_CFG0_EN);
-
+    /* Exact SM8550 camera.ko cam_ife_csid_ver2_start sequence (cam_ife_csid_hw_ver2.c):
+     *   1. CFG0 (without EN bit 31)
+     *   2. CFG1 = PXL_EN (bit 14) | optional H/V crop (never set FMT_MEAS_EN in normal streaming)
+     *   3. CFG0 |= EN (bit 31)
+     *   4. ERR_REC_CFG0 = 0x9, EPOCH_IRQ_CFG = epoch0 << 16 (leave FRM_DROP/IRQ_SUB/FMT_MEAS at reset!)
+     *   5. PXL_CTRL = 0 (HALT)
+     *   6. RUP_AUP_CMD = IPP/PPP RUP|AUP (BEFORE RX_CFG0/1 and BEFORE PXL_CTRL = RESUME_FRAME!)
+     *   7. RX_CFG0, RX_CFG1 = MISR_EN | ECC_EN (| VC_MODE if vc > 3), RX_IRQ_MASK
+     *   8. PXL_CTRL = RESUME_FRAME_BOUNDARY (1) */
     uint32_t cfg0 = CSID780_PXL_CFG0_TS_EN |
                     (cfg->ts_stb_eof ? CSID780_PXL_CFG0_TS_STB_EOF : CSID780_PXL_CFG0_TS_STB_SOF) |
                     (((uint32_t)cfg->decode_format & 0xFU) << 12) |
                     (((uint32_t)cfg->data_type & 0x3FU) << 16) |
                     (((uint32_t)cfg->vc & 0x1FU) << 22);
-    ops->wr32(ops->ctx, region, CSID780_PXL_CTRL(base), 0U);
-    if (enable) cfg0 |= CSID780_PXL_CFG0_EN;
     ops->wr32(ops->ctx, region, CSID780_PXL_CFG0(base), cfg0);
+
+    const uint32_t cfg1 = CSID780_PXL_CFG1_PXL_EN |
+                          (cfg->h_crop_en ? CSID780_PXL_CFG1_H_CROP_EN : 0U) |
+                          (cfg->v_crop_en ? CSID780_PXL_CFG1_V_CROP_EN : 0U);
+    ops->wr32(ops->ctx, region, CSID780_PXL_CFG1(base), cfg1);
+
+    if (enable) {
+        cfg0 |= CSID780_PXL_CFG0_EN;
+        ops->wr32(ops->ctx, region, CSID780_PXL_CFG0(base), cfg0);
+    }
+    ops->wr32(ops->ctx, region, CSID780_PXL_ERR_REC_CFG0(base), CSID780_PXL_ERR_REC_CFG0_DEF);
+    ops->wr32(ops->ctx, region, CSID780_PXL_EPOCH_IRQ_CFG(base), (epoch0 & 0xFFFFU) << 16);
+    ops->wr32(ops->ctx, region, CSID780_PXL_CTRL(base), 0U);
+
+    if (enable) {
+        ops->wr32(ops->ctx, region, CSID780_RUP_AUP_CMD,
+                  cfg->is_ppp ? CSID780_RUP_AUP_PPP : CSID780_RUP_AUP_IPP);
+    }
+
+    if (configure_rx) {
+        const uint8_t lanes = (cfg->lane_cnt > 0U && cfg->lane_cnt <= 4U) ? cfg->lane_cnt : 4U;
+        const uint32_t rx_cfg0 = (uint32_t)(lanes - 1U) |
+                                 ((uint32_t)cfg->lane_assign << 4) |
+                                 ((uint32_t)(cfg->csiphy_id + CSID780_PHY_SEL_BASE_IDX) << 20) |
+                                 (cfg->is_cphy ? CSID780_RX_CFG0_PHY_MODE_CPHY : 0U);
+        ops->wr32(ops->ctx, region, CSID780_RX_CFG0, rx_cfg0);
+        uint32_t rx_cfg1 = CSID780_RX_CFG1_MISR_EN | CSID780_RX_CFG1_ECC_EN;
+        if (cfg->vc > 3U) rx_cfg1 |= CSID780_RX_CFG1_VC_MODE;
+        ops->wr32(ops->ctx, region, CSID780_RX_CFG1, rx_cfg1);
+        ops->wr32(ops->ctx, region, CSID780_RX_IRQ_CLEAR, 0x0FFFFFFFU);
+        ops->wr32(ops->ctx, region, CSID780_IRQ_CMD, CSID780_IRQ_CMD_CLEAR);
+        ops->wr32(ops->ctx, region, CSID780_RX_IRQ_MASK, CSID780_RX_IRQ_ERR_MASK);
+    }
+
     if (enable) {
         ops->wr32(ops->ctx, region, CSID780_PXL_CTRL(base), CSID780_PXL_CTRL_RESUME_FRAME);
     }

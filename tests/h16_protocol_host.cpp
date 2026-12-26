@@ -495,21 +495,25 @@ int main()
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_MULTICAM_SESSION_DESTROY, 0U, cmd, 8U) == FUXI_H16_RC_SUCCESS);
     assert(ctrl->multicam_active == 0U);
 
-    /* V57AP 0x0126 (SetMetadataSectionEnabled -> reply u32 mask at +0x10) */
+    /* V57AP 0x0126 (SetMetadataSectionEnabled -> reply u32 updated META_BUF_SIZE at +0x10;
+     * H16ISP.mediacapture 0x24ebb590c..0x24ebb5920 overwrites cached 0x010d +0x68 with this size!) */
     memset(cmd, 0, 32U);
     cmd[0x0CU] = 5U; /* section 5 */
     cmd[0x0EU] = 1U; /* enable */
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_META_SECTION_SET, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
     assert(ctrl->last_cmd_unhandled == 0U);
-    assert(mockGetLe32(cmd + 0x10U) == (1U << 5));
+    assert(mockGetLe32(cmd + 0x10U) == FUXI_H16_META_BUF_SIZE);
+    assert(ctrl->ch[0].meta_section_mask == (1U << 5));
     cmd[0x0CU] = 2U;
     cmd[0x0EU] = 1U;
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_META_SECTION_SET, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
-    assert(mockGetLe32(cmd + 0x10U) == ((1U << 5) | (1U << 2)));
+    assert(mockGetLe32(cmd + 0x10U) == FUXI_H16_META_BUF_SIZE);
+    assert(ctrl->ch[0].meta_section_mask == ((1U << 5) | (1U << 2)));
     cmd[0x0CU] = 5U;
     cmd[0x0EU] = 0U;
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_META_SECTION_SET, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
-    assert(mockGetLe32(cmd + 0x10U) == (1U << 2));
+    assert(mockGetLe32(cmd + 0x10U) == FUXI_H16_META_BUF_SIZE);
+    assert(ctrl->ch[0].meta_section_mask == (1U << 2));
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_META_SECTION_SET, 0U, cmd, 16U) == FUXI_H16_RC_BAD_ARGUMENT);
 
     /* V57AP 0x013b (EnableSBS), 0x0157, 0x0165, 0x0166, 0x0a3b, 0x1005, 0x3408 */
