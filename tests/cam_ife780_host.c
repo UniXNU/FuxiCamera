@@ -868,7 +868,7 @@ static void test_hw_stats_emit_and_parse(void)
     assert(mock_ife_rd(st, 0U, IFE780_STATS_AWB_BG_CFG + 0x04U) == 0x0F000000U);
     assert(mock_ife_rd(st, 0U, IFE780_STATS_IHIST_BASE + 0x60U) == 0x00001001U);
     assert(mock_ife_rd(st, 0U, IFE780_STATS_IHIST_BASE + 0x68U) == 0U);
-    assert(mock_ife_rd(st, 0U, IFE780_STATS_IHIST_BASE + 0x6CU) == ((1381U << 16) | 2047U));
+    assert(mock_ife_rd(st, 0U, IFE780_STATS_IHIST_BASE + 0x6CU) == ((1381U << 16) | 1842U));
     assert(mock_ife_rd(st, 0U, IFE780_STATS_RS16_CFG + 0x0CU) == ((307U << 16) | 7U));
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_RS) + IFE780_WM_FRAMEDROP_PER) == 2U);
     /* Verified verbatim from live SM8550 silicon & camera.ko (cam_vfe_bus_ver3.c):

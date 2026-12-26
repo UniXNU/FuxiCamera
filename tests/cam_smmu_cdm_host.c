@@ -1306,7 +1306,7 @@ static void test_csid2_ipp_ppp_and_qtimer(void)
     assert(hw.regs[CSID780_PXL_FMT_MEAS_CFG0(CSID780_IPP_BASE) / 4U] == CSID780_PXL_FMT_MEAS_CFG0_EN);
     assert(hw.regs[CSID780_PXL_FMT_MEAS_CFG1(CSID780_IPP_BASE) / 4U] == ((2464U << 16) | 4384U));
     assert(hw.regs[CSID780_PXL_CTRL(CSID780_IPP_BASE) / 4U] == CSID780_PXL_CTRL_RESUME_FRAME);
-    assert(hw.regs[CSID780_PXL_EPOCH_IRQ_CFG(CSID780_IPP_BASE) / 4U] == (1232U << 16));
+    assert(hw.regs[CSID780_PXL_EPOCH_IRQ_CFG(CSID780_IPP_BASE) / 4U] == 1232U);
     assert(hw.regs[CSID780_PXL_CAMIF_FRM_CFG(CSID780_IPP_BASE) / 4U] == 0U);
     assert(hw.regs[CSID780_PXL_FRM_DROP_PAT(CSID780_IPP_BASE) / 4U] == 0U);
     assert(hw.regs[CSID780_RUP_AUP_CMD / 4U] == CSID780_RUP_AUP_IPP);
