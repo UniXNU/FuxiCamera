@@ -104,9 +104,14 @@ int qcom_cam_csid_configure_pxl(const QcomCamOps *ops, uint32_t region, uint8_t 
     const uint32_t base = cfg->is_ppp ? CSID780_PPP_BASE : CSID780_IPP_BASE;
     const uint32_t h_crop = ((uint32_t)cfg->last_pixel << 16) | (uint32_t)cfg->first_pixel;
     const uint32_t v_crop = ((uint32_t)cfg->last_line  << 16) | (uint32_t)cfg->first_line;
+    const uint32_t width  = (cfg->last_pixel >= cfg->first_pixel)
+                                ? (uint32_t)(cfg->last_pixel - cfg->first_pixel + 1U)
+                                : 0U;
     const uint32_t height = (cfg->last_line >= cfg->first_line)
                                 ? (uint32_t)(cfg->last_line - cfg->first_line + 1U)
                                 : 0U;
+    const uint32_t full_w = (cfg->full_width  != 0U) ? (uint32_t)cfg->full_width  : width;
+    const uint32_t full_h = (cfg->full_height != 0U) ? (uint32_t)cfg->full_height : height;
     const uint32_t epoch0 = (cfg->epoch0_line != 0U) ? (uint32_t)cfg->epoch0_line : (height / 2U);
 
     if (cfg->h_crop_en) {
@@ -115,15 +120,16 @@ int qcom_cam_csid_configure_pxl(const QcomCamOps *ops, uint32_t region, uint8_t 
     if (cfg->v_crop_en) {
         ops->wr32(ops->ctx, region, CSID780_PXL_V_CROP(base), v_crop);
     }
-    /* Exact SM8550 camera.ko cam_ife_csid_ver2_start sequence (cam_ife_csid_hw_ver2.c):
+    /* Exact SM8550 camera.ko cam_ife_csid_ver2_start & live Xiaomi 13 CSID sequence:
      *   1. CFG0 (without EN bit 31)
-     *   2. CFG1 = PXL_EN (bit 14) | optional H/V crop (never set FMT_MEAS_EN in normal streaming)
+     *   2. CFG1 = PXL_EN (bit 14) | optional H/V crop + DROP_H_EN (bit 16 -> 0x17000!)
      *   3. CFG0 |= EN (bit 31)
-     *   4. ERR_REC_CFG0 = 0x9, EPOCH_IRQ_CFG = epoch0 << 16 (leave FRM_DROP/IRQ_SUB/FMT_MEAS at reset!)
-     *   5. PXL_CTRL = 0 (HALT)
-     *   6. RUP_AUP_CMD = IPP/PPP RUP|AUP (BEFORE RX_CFG0/1 and BEFORE PXL_CTRL = RESUME_FRAME!)
-     *   7. RX_CFG0, RX_CFG1 = MISR_EN | ECC_EN (| VC_MODE if vc > 3), RX_IRQ_MASK
-     *   8. PXL_CTRL = RESUME_FRAME_BOUNDARY (1) */
+     *   4. ERR_REC_CFG0 = 0x9, CAMIF_FRM_CFG = bayer_hw<<24, EPOCH_IRQ_CFG = epoch0<<16,
+     *      IRQ_SUB_PAT = 1, IRQ_SUB_PER = 0, FMT_MEAS_CFG0 = 0x1F, FMT_MEAS_CFG1 = (full_h<<16)|full_w
+     *   5. PXL_CTRL = 0 (single) / 0x08 (dual master) / 0x0C (dual slave)
+     *   6. RUP_AUP_CMD = IPP/PPP RUP|AUP (for single & dual master; skipped on dual slave!)
+     *   7. RX_CFG0, RX_CFG1 = MISR_EN | ECC_EN (0x41 on ALL cameras including C-PHY!), RX_IRQ_MASK
+     *   8. PXL_CTRL |= RESUME_FRAME_BOUNDARY (0x1 single, 0x9 dual master; skipped on dual slave!) */
     uint32_t cfg0 = CSID780_PXL_CFG0_TS_EN |
                     (cfg->ts_stb_eof ? CSID780_PXL_CFG0_TS_STB_EOF : CSID780_PXL_CFG0_TS_STB_SOF) |
                     (((uint32_t)cfg->decode_format & 0xFU) << 12) |
@@ -132,7 +138,7 @@ int qcom_cam_csid_configure_pxl(const QcomCamOps *ops, uint32_t region, uint8_t 
     ops->wr32(ops->ctx, region, CSID780_PXL_CFG0(base), cfg0);
 
     const uint32_t cfg1 = CSID780_PXL_CFG1_PXL_EN |
-                          (cfg->h_crop_en ? CSID780_PXL_CFG1_H_CROP_EN : 0U) |
+                          (cfg->h_crop_en ? (CSID780_PXL_CFG1_H_CROP_EN | CSID780_PXL_CFG1_DROP_H_EN) : 0U) |
                           (cfg->v_crop_en ? CSID780_PXL_CFG1_V_CROP_EN : 0U);
     ops->wr32(ops->ctx, region, CSID780_PXL_CFG1(base), cfg1);
 
@@ -141,12 +147,23 @@ int qcom_cam_csid_configure_pxl(const QcomCamOps *ops, uint32_t region, uint8_t 
         ops->wr32(ops->ctx, region, CSID780_PXL_CFG0(base), cfg0);
     }
     ops->wr32(ops->ctx, region, CSID780_PXL_ERR_REC_CFG0(base), CSID780_PXL_ERR_REC_CFG0_DEF);
-    /* Exact Xiaomi 13 camera.qcom.so (0xee9114..0xee9128): program Bayer pattern in CAMIF_FRAME_CFG[26:24] */
+    /* Exact Xiaomi 13 CSID CDM (CMD[5]/CMD[6]): CAMIF_FRAME_CFG, IRQ_SUB, FMT_MEAS */
     ops->wr32(ops->ctx, region, CSID780_PXL_CAMIF_FRM_CFG(base), ((uint32_t)(cfg->bayer_hw & 0x7U)) << 24);
     ops->wr32(ops->ctx, region, CSID780_PXL_EPOCH_IRQ_CFG(base), (epoch0 & 0xFFFFU) << 16);
-    ops->wr32(ops->ctx, region, CSID780_PXL_CTRL(base), 0U);
+    ops->wr32(ops->ctx, region, CSID780_PXL_IRQ_SUB_PAT(base), 1U);
+    ops->wr32(ops->ctx, region, CSID780_PXL_IRQ_SUB_PER(base), 0U);
+    if (full_w != 0U && full_h != 0U) {
+        ops->wr32(ops->ctx, region, CSID780_PXL_FMT_MEAS_CFG0(base), CSID780_PXL_FMT_MEAS_CFG0_EN);
+        ops->wr32(ops->ctx, region, CSID780_PXL_FMT_MEAS_CFG1(base),
+                  ((full_h & 0xFFFFU) << 16) | (full_w & 0xFFFFU));
+    }
 
-    if (enable) {
+    uint32_t ctrl_base = 0U;
+    if (cfg->dual_sync_mode == 1U)      ctrl_base = CSID780_PXL_CTRL_SYNC_MASTER; /* 0x08 */
+    else if (cfg->dual_sync_mode == 2U) ctrl_base = CSID780_PXL_CTRL_SYNC_SLAVE;  /* 0x0C */
+    ops->wr32(ops->ctx, region, CSID780_PXL_CTRL(base), ctrl_base);
+
+    if (enable && cfg->dual_sync_mode != 2U) {
         ops->wr32(ops->ctx, region, CSID780_RUP_AUP_CMD,
                   cfg->is_ppp ? CSID780_RUP_AUP_PPP : CSID780_RUP_AUP_IPP);
     }
@@ -166,8 +183,8 @@ int qcom_cam_csid_configure_pxl(const QcomCamOps *ops, uint32_t region, uint8_t 
         ops->wr32(ops->ctx, region, CSID780_RX_IRQ_MASK, CSID780_RX_IRQ_ERR_MASK);
     }
 
-    if (enable) {
-        ops->wr32(ops->ctx, region, CSID780_PXL_CTRL(base), CSID780_PXL_CTRL_RESUME_FRAME);
+    if (enable && cfg->dual_sync_mode != 2U) {
+        ops->wr32(ops->ctx, region, CSID780_PXL_CTRL(base), ctrl_base | CSID780_PXL_CTRL_RESUME_FRAME);
     }
     return 0;
 }

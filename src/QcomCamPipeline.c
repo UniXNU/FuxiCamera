@@ -451,9 +451,15 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
     const uint32_t in_h = m->raw_height;
     const int is_path_a = (hw->exec_path == QCOM_CAM_HW_PATH_A_IFE_IPE) ? 1 : 0;
 
+    const uint32_t dbgf   = __atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE);
     uint32_t out_w = in_w;
     uint32_t out_h = in_h;
-    if (!is_path_a && disp_target && disp_target->width >= 64U && disp_target->height >= 64U) {
+    if (is_path_a) {
+        if ((dbgf & QCOM_CAM_DBG_VID_1080P) != 0U && in_w >= 1920U && in_h >= 1080U) {
+            out_w = 1920U;
+            out_h = 1080U;
+        }
+    } else if (disp_target && disp_target->width >= 64U && disp_target->height >= 64U) {
         out_w = (disp_target->width <= in_w) ? disp_target->width : in_w;
         out_h = (disp_target->height <= in_h) ? disp_target->height : in_h;
     }
@@ -463,7 +469,10 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         (void)qcom_cam_ife780_compute_stripes(in_w, in_h, out_w, out_h, is_path_a, 1, &hw->stripe_plan);
     }
 
-    for (uint32_t st = 0U; st < stripe_cnt; st++) {
+    /* Official Xiaomi 13 Dual-IFE CDM order: submit Secondary (Right/Slave) BEFORE Primary (Left/Master)
+     * so Primary's final atomic CSID_RUP_AUP_CMD latches both master & slave IFEs at the exact same VSYNC! */
+    for (uint32_t step = 0U; step < stripe_cnt; step++) {
+        const uint32_t st = (stripe_cnt - 1U) - step;
         const int is_sec = (st == 1U) ? 1 : 0;
         uint32_t *words = is_sec ? hw->bufs.cdm_sec_va[bank] : hw->bufs.cdm_va[bank];
         uint32_t  iova  = is_sec ? hw->bufs.cdm_sec_iova[bank] : hw->bufs.cdm_iova[bank];
@@ -490,7 +499,6 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         pcfg.wb_r_q10         = s->awb.gain_r_q12 >> 2;
         pcfg.wb_g_q10         = s->awb.gain_g_q12 >> 2;
         pcfg.wb_b_q10         = s->awb.gain_b_q12 >> 2;
-        const uint32_t dbgf   = __atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE);
         const int minimal_ife = ((dbgf & QCOM_CAM_DBG_MINIMAL_IFE) != 0U) ? 1 : 0;
         const int no_stats    = ((dbgf & QCOM_CAM_DBG_NO_STATS) != 0U) ? 1 : 0;
         pcfg.frame_seq           = hw->cdm_seq;
@@ -762,10 +770,8 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         }
 
         /* Atomic CSID_RUP_AUP_CMD = 0x00010001 on per-frame updates (is_initial == 0).
-         * On initial bringup (is_initial == 1), CSID_IPP_CFG0/1 is configured immediately after CDM
-         * by qcom_cam_csid_configure_pxl(), which writes CSID780_RUP_AUP_CMD right after enabling IPP
-         * (avoiding CSID_IPP ILLEGAL_PROGRAMMING bit 0 from pulsing RUP/AUP while IPP_CFG0 == 0). */
-        if (!is_initial) {
+         * On Dual-IFE, Master CSID drives Slave sync so only Primary (!is_sec) emits CSID_RUP_AUP! */
+        if (!is_initial && !is_sec) {
             rc = qcom_cam_cdm_emit_csid_rup(&cbuf, core->csid_cam_base, CSID780_RUP_AUP_IPP);
             if (rc != 0) return rc;
         }
@@ -2149,7 +2155,12 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
             if (pc1 != 0U) p->ops.wr32(p->ops.ctx, hw->route.primary.vfe_region, 0x0118U, pc1);
         }
 
-        for (uint32_t c = 0U; c < core_cnt; c++) {
+        /* Exact live Xiaomi 13 SM8550 Dual-IFE CSID start sequence (cam_ife_csid_ver2_start):
+         *   - Always program H_CROP, V_CROP, DROP_H_EN (CFG1 = 0x17000) & FMT_MEAS_CFG0/1 on BOTH Single & Dual IFE
+         *   - On Dual-IFE: configure Slave (c=1, dual_sync_mode=2, CTRL=0x0C, no RUP_AUP, no RESUME) FIRST,
+         *     then configure Master (c=0, dual_sync_mode=1, CTRL=0x08 -> RUP_AUP -> RX -> CTRL=0x09) SECOND! */
+        for (uint32_t step = 0U; step < core_cnt; step++) {
+            const uint32_t c = (core_cnt - 1U) - step;
             const QcomCamIfe780CoreDesc *core = (c == 0U) ? &hw->route.primary : &hw->route.secondary;
             QcomCamCsidPxlConfig pxl;
             pipe_zero(&pxl, sizeof(pxl));
@@ -2162,11 +2173,21 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
             pxl.is_cphy       = d->is_cphy;
             pxl.ts_stb_eof    = 0U; /* Latch 19.2 MHz QTimer on SOF */
             pxl.bayer_hw      = (uint8_t)qcom_cam_ife780_bayer_hw_phase(d->bayer_fmt);
+            pxl.h_crop_en     = 1U;
+            pxl.v_crop_en     = 1U;
+            pxl.first_line    = 0U;
+            pxl.last_line     = (uint16_t)(m->raw_height - 1U);
+            pxl.full_width    = (uint16_t)m->raw_width;
+            pxl.full_height   = (uint16_t)m->raw_height;
             if (hw->route.is_dual_ife) {
                 const QcomCamIfe780StripeGeom *sg = (c == 0U) ? &hw->stripe_plan.left : &hw->stripe_plan.right;
-                pxl.h_crop_en   = 1U;
-                pxl.first_pixel = sg->csid_first_px;
-                pxl.last_pixel  = sg->csid_last_px;
+                pxl.dual_sync_mode = (c == 0U) ? 1U : 2U; /* Master=1 (0x8->0x9), Slave=2 (0xC) */
+                pxl.first_pixel    = sg->csid_first_px;
+                pxl.last_pixel     = sg->csid_last_px;
+            } else {
+                pxl.dual_sync_mode = 0U;
+                pxl.first_pixel    = 0U;
+                pxl.last_pixel     = (uint16_t)(m->raw_width - 1U);
             }
             pxl.epoch0_line = (uint16_t)(m->raw_height / 2U);
             (void)qcom_cam_csid_configure_pxl(&p->ops, core->csid_region, core->ife_idx, &pxl, 1, 1);

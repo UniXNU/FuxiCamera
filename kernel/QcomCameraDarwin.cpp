@@ -1044,7 +1044,9 @@ bool allocAndAttachHwWorkspace(uint32_t idx, const QcomCamSensorModeDesc *m)
 
     /* 2. Ping-pong RT-CDM 2.1 command buffers (CB_CDM, Normal NC/WC + NC-OS, 32-bit)
      *    Matching CPU WC and SMMU NC-OS prevents stale D-cache reads before BL_FIFO_STORE. */
-    const bool need_dual = (m->raw_width > IFE780_SINGLE_LINE_BUF_MAX);
+    const uint64_t mode_fps = m->max_fps ? m->max_fps : 30ull;
+    const uint64_t eff_rate = (((uint64_t)m->raw_width * (uint64_t)m->raw_height * mode_fps) * 115ull) / 100ull;
+    const bool need_dual = (m->raw_width > IFE780_DUAL_TRIGGER_MAX_W || eff_rate > IFE780_MAX_CLK_HZ);
     for (uint32_t b = 0u; b < QCOM_CAM_CDM_PING_PONG; b++) {
         if (!allocMappedDmaBuf(w.cdm[b], kCdmBufBytes, QCOM_CAM_SMMU_CB_MASK_CDM,
                                QCOM_CAM_SMMU_POOL_CDM_IO, QCOM_CAM_SMMU_MEM_NC_OS,

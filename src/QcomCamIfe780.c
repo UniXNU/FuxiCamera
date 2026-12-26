@@ -127,9 +127,9 @@ typedef struct Ife780Cst12Preset {
 } Ife780Cst12Preset;
 
 static const Ife780Cst12Preset kIfe780Cst12Table[IFE780_CS_COUNT] QCOM_CAM_RO_DATA = {
-    /* IFE780_CS_BT601_FULL ('420f') */
+    /* IFE780_CS_BT601_FULL ('420f'): verbatim live Xiaomi 13 SM8550 CST12 values */
     {
-        { {  306,  601,  117 }, { -173, -339,  512 }, {  512, -429,  -83 } },
+        { {  306,  601,  117 }, { -172, -338,  510 }, {  510, -427,  -83 } },
         { 0, 2048, 2048 },
         { 0U, 0U, 0U },
         { 4095U, 4095U, 4095U }
@@ -375,18 +375,16 @@ int qcom_cam_ife780_router_alloc(QcomCamIfe780Router *router, QcomCamSensorId se
                               ((uint32_t)d->lane_assign << 4) |
                               ((uint32_t)out_route->phy_sel << 20) |
                               (d->is_cphy ? CSID780_RX_CFG0_PHY_MODE_CPHY : 0U);
-    uint32_t rx_cfg1 = d->is_cphy ? 0U : CSID780_RX_CFG1_ECC_EN;
+    uint32_t rx_cfg1 = CSID780_RX_CFG1_MISR_EN | CSID780_RX_CFG1_ECC_EN;
     if (mode->pd_vc > 3U) rx_cfg1 |= CSID780_RX_CFG1_VC_MODE;
     out_route->csid_rx_cfg1 = rx_cfg1;
 
-    /* Dual-IFE trigger: line buffer > 4608 px OR sustained IFE pixel rate (with 15% blanking
-     * margin, matching ife780_ipp_spec.md Table 6.1: 1080p240 = 572 Mpix/s < 785 MHz) > 785 MHz.
-     * Note: mode->op_pixel_clk_hz is the CSI-2 C-PHY/D-PHY burst link clock (1.988 GHz on IMX800),
-     * NOT the IFE pipeline rate! */
+    /* Dual-IFE trigger: line buffer > 4000 px (IMX800 4096x3072 -> Dual-IFE; OV13B10 4000x3000,
+     * S5K3K1 3648x2736, OV32C 3264x2448 -> Single-IFE) OR sustained IFE pixel rate > 785 MHz. */
     const uint64_t fps = (uint64_t)(mode->max_fps ? mode->max_fps : 30U);
     const uint64_t eff_rate = (((uint64_t)mode->raw_width * (uint64_t)mode->raw_height * fps) * 115ULL) / 100ULL;
     const int need_dual = (prefer_full_ife &&
-                           (mode->raw_width > IFE780_SINGLE_LINE_BUF_MAX ||
+                           (mode->raw_width > IFE780_DUAL_TRIGGER_MAX_W ||
                             eff_rate > IFE780_MAX_CLK_HZ)) ? 1 : 0;
 
     if (need_dual) {
@@ -507,31 +505,39 @@ int qcom_cam_ife780_compute_stripes(uint32_t in_w, uint32_t in_h,
     out_plan->out_h   = (uint16_t)out_h;
     out_plan->is_ubwc = is_ubwc ? 1U : 0U;
 
-    const int need_dual = (in_w > IFE780_SINGLE_LINE_BUF_MAX || out_w > IFE780_SINGLE_OUT_MAX_W) ? 1 : 0;
+    const int need_dual = (in_w > IFE780_DUAL_TRIGGER_MAX_W || out_w > IFE780_SINGLE_OUT_MAX_W) ? 1 : 0;
     if (!need_dual) {
-        out_plan->is_dual              = 0U;
-        out_plan->overlap_px           = 0U;
-        out_plan->split_in_x           = (uint16_t)in_w;
-        out_plan->split_out_x          = (uint16_t)out_w;
-        out_plan->left.csid_first_px   = 0U;
-        out_plan->left.csid_last_px    = (uint16_t)(in_w - 1U);
-        out_plan->left.stripe_in_w     = (uint16_t)in_w;
-        out_plan->left.out_w           = (uint16_t)out_w;
+        out_plan->is_dual                = 0U;
+        out_plan->overlap_px             = 0U;
+        out_plan->split_in_x             = (uint16_t)in_w;
+        out_plan->split_out_x            = (uint16_t)out_w;
+        out_plan->left.csid_first_px     = 0U;
+        out_plan->left.csid_last_px      = (uint16_t)(in_w - 1U);
+        out_plan->left.stripe_in_w       = (uint16_t)in_w;
+        out_plan->left.out_w             = (uint16_t)out_w;
         out_plan->left.mnds_y_phase_init = ife780_mnds_aa_phase_init(in_w, out_w);
         out_plan->left.mnds_c_phase_init = ife780_mnds_aa_phase_init(in_w, out_w / 2U);
-        out_plan->left.stats_h_offset  = 0U;
-        out_plan->left.stats_h_width   = (uint16_t)in_w;
+        out_plan->left.out_crop_first_y  = 0U;
+        out_plan->left.out_crop_last_y   = (uint16_t)(out_w - 1U);
+        out_plan->left.out_crop_first_c  = 0U;
+        out_plan->left.out_crop_last_c   = (uint16_t)((out_w / 2U) - 1U);
+        out_plan->left.stats_h_offset    = 0U;
+        out_plan->left.stats_h_width     = (uint16_t)in_w;
         return 0;
     }
 
     const uint32_t overlap = enable_bpcabf ? IFE780_DUAL_OVERLAP_FULL : IFE780_DUAL_OVERLAP_MIN;
-    const uint32_t split_in = (in_w / 2U) & ~31U;
-    const uint32_t out_align = is_ubwc ? 64U : 16U;
-    uint32_t split_out = (out_w / 2U) & ~(out_align - 1U);
-    if (split_out == 0U) split_out = (out_w / 2U) & ~1U;
+    /* UBWC_TP10 requires 48-px tile / 256-B meta alignment -> lcm(48, 64) = 192 px!
+     * Linear NV12 requires 64-px alignment. Pick nearest aligned split to out_w / 2. */
+    const uint32_t out_align = is_ubwc ? 192U : 64U;
+    uint32_t split_out = (((out_w / 2U) + (out_align / 2U)) / out_align) * out_align;
+    if (split_out == 0U || split_out >= out_w) {
+        split_out = (out_w / 2U) & ~1U;
+    }
+    const uint32_t split_in = ((uint32_t)(((uint64_t)split_out * (uint64_t)in_w) / (uint64_t)out_w)) & ~1U;
 
-    const uint32_t left_last   = split_in + overlap - 1U;
-    const uint32_t right_first = (split_in - overlap) & ~1U; /* Strictly even: preserves Bayer CFA! */
+    const uint32_t left_last   = ((split_in + overlap) < in_w) ? (split_in + overlap - 1U) : (in_w - 1U);
+    const uint32_t right_first = (split_in > overlap) ? ((split_in - overlap) & ~1U) : 0U; /* Strictly even: Bayer CFA! */
     const uint32_t left_in_w   = left_last + 1U;
     const uint32_t right_in_w  = in_w - right_first;
 
@@ -544,44 +550,66 @@ int qcom_cam_ife780_compute_stripes(uint32_t in_w, uint32_t in_h,
     out_plan->split_in_x  = (uint16_t)split_in;
     out_plan->split_out_x = (uint16_t)split_out;
 
-    /* Left Stripe (IFE0 / CSID0) */
-    out_plan->left.csid_first_px     = 0U;
-    out_plan->left.csid_last_px      = (uint16_t)left_last;
-    out_plan->left.stripe_in_w       = (uint16_t)left_in_w;
-    out_plan->left.out_w             = (uint16_t)split_out;
-    out_plan->left.wm_h_init_y       = 0U;
-    out_plan->left.wm_h_init_uv      = 0U;
+    /* Left Stripe (Primary IFE/CSID) */
+    out_plan->left.csid_first_px       = 0U;
+    out_plan->left.csid_last_px        = (uint16_t)left_last;
+    out_plan->left.stripe_in_w         = (uint16_t)left_in_w;
+    out_plan->left.out_w               = (uint16_t)split_out;
+    out_plan->left.wm_h_init_y         = 0U;
+    out_plan->left.wm_h_init_uv        = 0U;
     out_plan->left.mnds_y_pixel_offset = 0U;
     out_plan->left.mnds_c_pixel_offset = 0U;
-    out_plan->left.mnds_y_phase_init = ife780_mnds_aa_phase_init(in_w, out_w);
-    out_plan->left.mnds_c_phase_init = ife780_mnds_aa_phase_init(in_w, out_w / 2U);
+    out_plan->left.mnds_y_phase_init   = ife780_mnds_aa_phase_init(in_w, out_w);
+    out_plan->left.mnds_c_phase_init   = ife780_mnds_aa_phase_init(in_w, out_w / 2U);
+    out_plan->left.out_crop_first_y    = 0U;
+    out_plan->left.out_crop_last_y     = (uint16_t)(split_out - 1U);
+    out_plan->left.out_crop_first_c    = 0U;
+    out_plan->left.out_crop_last_c     = (uint16_t)((split_out / 2U) - 1U);
     out_plan->left.lsc_h_start_subgrid = 0U;
-    out_plan->left.lsc_grid_idx      = 0U;
-    out_plan->left.stats_h_offset    = 0U;
-    out_plan->left.stats_h_width     = (uint16_t)split_in;
+    out_plan->left.lsc_grid_idx        = 0U;
+    out_plan->left.stats_h_offset      = 0U;
+    out_plan->left.stats_h_width       = (uint16_t)split_in;
 
-    /* Right Stripe (IFE1 / CSID1) with exact MNDS23 Q21 phase & LSC421 grid continuity */
+    /* Right Stripe (Secondary IFE/CSID): exact official Xiaomi 13 CamX overlap stripping in post-MNDS CROP_H! */
+    const uint32_t right_out_w = out_w - split_out;
     out_plan->right.csid_first_px = (uint16_t)right_first;
     out_plan->right.csid_last_px  = (uint16_t)(in_w - 1U);
     out_plan->right.stripe_in_w   = (uint16_t)right_in_w;
-    out_plan->right.out_w         = (uint16_t)(out_w - split_out);
+    out_plan->right.out_w         = (uint16_t)right_out_w;
     out_plan->right.wm_h_init_y   = (uint16_t)split_out;
     out_plan->right.wm_h_init_uv  = (uint16_t)split_out;
 
-    const uint64_t step_y_q21 = (((uint64_t)in_w << 21) + (uint64_t)(out_w >> 1)) / (uint64_t)out_w;
-    const uint64_t x_y_q21    = (uint64_t)split_out * step_y_q21;
-    const uint32_t x_y_floor  = (uint32_t)(x_y_q21 >> 21);
-    out_plan->right.mnds_y_pixel_offset = (x_y_floor >= right_first)
-                                              ? (uint16_t)(x_y_floor - right_first) : 0U;
-    out_plan->right.mnds_y_phase_init   = (uint32_t)(x_y_q21 & 0x1FFFFFULL);
-
     const uint32_t out_c_w    = out_w / 2U;
+    const uint32_t split_c    = split_out / 2U;
+    const uint64_t step_y_q21 = (((uint64_t)in_w << 21) + (uint64_t)(out_w >> 1)) / (uint64_t)out_w;
     const uint64_t step_c_q21 = (((uint64_t)in_w << 21) + (uint64_t)(out_c_w >> 1)) / (uint64_t)out_c_w;
-    const uint64_t x_c_q21    = (uint64_t)(split_out / 2U) * step_c_q21;
-    const uint32_t x_c_floor  = (uint32_t)(x_c_q21 >> 21);
-    out_plan->right.mnds_c_pixel_offset = (x_c_floor >= right_first)
-                                              ? (uint16_t)(x_c_floor - right_first) : 0U;
+
+    const uint32_t min_in_x   = right_first + 2U;
+    const uint32_t avail_in   = (split_in > min_in_x) ? (split_in - min_in_x) : 0U;
+    uint32_t crop_c = (uint32_t)(((uint64_t)avail_in * (uint64_t)out_c_w) / (uint64_t)in_w);
+    if (crop_c > split_c) crop_c = split_c;
+    while (crop_c > 0U) {
+        const uint64_t xy = (uint64_t)(split_out - crop_c * 2U) * step_y_q21;
+        const uint64_t xc = (uint64_t)(split_c - crop_c) * step_c_q21;
+        if ((xy >> 21) >= (uint64_t)right_first && (xc >> 21) >= (uint64_t)right_first) {
+            break;
+        }
+        crop_c--;
+    }
+    const uint32_t crop_y = crop_c * 2U;
+    const uint64_t x_y_q21 = (uint64_t)(split_out - crop_y) * step_y_q21;
+    const uint64_t x_c_q21 = (uint64_t)(split_c - crop_c) * step_c_q21;
+    const uint32_t x_y_fl  = (uint32_t)(x_y_q21 >> 21);
+    const uint32_t x_c_fl  = (uint32_t)(x_c_q21 >> 21);
+
+    out_plan->right.mnds_y_pixel_offset = (x_y_fl >= right_first) ? (uint16_t)(x_y_fl - right_first) : 0U;
+    out_plan->right.mnds_y_phase_init   = (uint32_t)(x_y_q21 & 0x1FFFFFULL);
+    out_plan->right.mnds_c_pixel_offset = (x_c_fl >= right_first) ? (uint16_t)(x_c_fl - right_first) : 0U;
     out_plan->right.mnds_c_phase_init   = (uint32_t)(x_c_q21 & 0x1FFFFFULL);
+    out_plan->right.out_crop_first_y    = (uint16_t)crop_y;
+    out_plan->right.out_crop_last_y     = (uint16_t)(crop_y + right_out_w - 1U);
+    out_plan->right.out_crop_first_c    = (uint16_t)crop_c;
+    out_plan->right.out_crop_last_c     = (uint16_t)(crop_c + (right_out_w / 2U) - 1U);
 
     /* Exact Xiaomi 13 camera.qcom.so (0x10736d0 / 0x1070170) LSC421 Bayer-quad start position for right stripe */
     const uint32_t right_quad_x = right_first >> 1;
@@ -590,7 +618,7 @@ int qcom_cam_ife780_compute_stripes(uint32_t in_w, uint32_t in_h,
     out_plan->right.lsc_grid_idx        = (uint16_t)(right_quad_x / lsc_blk_q);
     out_plan->right.lsc_h_start_subgrid = (uint16_t)right_quad_x;
 
-    /* Non-overlapping stats span across IFE0 + IFE1 */
+    /* Non-overlapping stats span across Primary + Secondary IFEs */
     out_plan->right.stats_h_offset = (uint16_t)(split_in - right_first);
     out_plan->right.stats_h_width  = (uint16_t)(in_w - split_in);
     return 0;
@@ -697,27 +725,32 @@ void qcom_cam_ife780_compile_bls12(QcomCamSensorId sensor_id, uint32_t analog_ga
     const uint32_t again = analog_gain_q8 ? analog_gain_q8 : 256U;
     qcom_cam_isp_black_level_for_gain(sensor_id, again, out->bl10);
 
-    /* Convert 10-bit ADU to Titan 780 18-bit domain (<< 8) and compute Q11 reciprocal scale:
-     * scale_q11 = floor(2048 * 262144 / (262144 - max_off18)), verified BLS12Setting 0xfa8be0.
-     *   OV32C BL10=2  -> off18=0x0200, scale_q11=0x0804 (2052)
-     *   IMX800 BL10=64 -> off18=0x4000, scale_q11=0x0888 (2184) */
+    /* Exact live Xiaomi 13 SM8550 BLS121 (0x4B68..0x4B7C) & DemuxBLS141 clamp:
+     *   - 14-bit threshold_max = (0x4000 - (max_bl10 << 4)) << 14
+     *       BL10=64 (IMX800/OV13B10/S5K3K1) -> 0x3C00 << 14 = 0x0F000000
+     *       BL10=2  (OV32C)                 -> 0x3FE0 << 14 = 0x0FF80000
+     *   - scale_q11 = floor(2048 * 16384 / (16384 - max_bl14))
+     *   - 0x4B70..0x4B7C offsets = 0 because IFEDemuxBLS141 (0x3B78..0x3B84) already subtracts BL! */
+    uint32_t max_bl10  = 0U;
     uint32_t max_off18 = 0U;
     for (uint32_t c = 0U; c < 4U; c++) {
         out->off18[c] = ((uint32_t)out->bl10[c] << 8) & 0x3FFFFU;
         if (out->off18[c] > max_off18) max_off18 = out->off18[c];
+        if ((uint32_t)out->bl10[c] > max_bl10) max_bl10 = (uint32_t)out->bl10[c];
     }
-    const uint32_t denom = (max_off18 < 262144U) ? (262144U - max_off18) : 1U;
+    const uint32_t max_bl14  = (max_bl10 << 4) & 0x3FFFU;
+    const uint32_t thresh14  = (0x4000U > max_bl14) ? (0x4000U - max_bl14) : 0x3FFFU;
+    const uint32_t denom     = (max_off18 < 262144U) ? (262144U - max_off18) : 1U;
     uint32_t scale_q11 = (uint32_t)((2048ULL * 262144ULL) / (uint64_t)denom);
     scale_q11 = ife780_clamp_u32(scale_q11, 2048U, 0x1FFFEU);
     out->scale_q11 = scale_q11;
 
-    const uint32_t thresh_max = (0x3FFFFU > max_off18) ? (0x3FFFFU - max_off18) : 0x3FFFFU;
-    out->regs[0] = (thresh_max & 0x3FFFFU) << 14;       /* 0x4B68 THRESHOLD_MAX */
+    out->regs[0] = (thresh14 & 0x3FFFFU) << 14;         /* 0x4B68 THRESHOLD_MAX (0x0F000000 / 0x0FF80000) */
     out->regs[1] = scale_q11 & 0x1FFFFU;                /* 0x4B6C SCALE_FACTOR */
-    out->regs[2] = (out->off18[0] & 0x3FFFFU) << 14;    /* 0x4B70 R offset */
-    out->regs[3] = (out->off18[1] & 0x3FFFFU) << 14;    /* 0x4B74 Gr offset */
-    out->regs[4] = (out->off18[2] & 0x3FFFFU) << 14;    /* 0x4B78 Gb offset */
-    out->regs[5] = (out->off18[3] & 0x3FFFFU) << 14;    /* 0x4B7C B offset */
+    out->regs[2] = 0U;                                  /* 0x4B70 R offset (0: DemuxBLS141 already subtracted) */
+    out->regs[3] = 0U;                                  /* 0x4B74 Gr offset */
+    out->regs[4] = 0U;                                  /* 0x4B78 Gb offset */
+    out->regs[5] = 0U;                                  /* 0x4B7C B offset */
 }
 
 void qcom_cam_ife780_compile_wb211(uint32_t g_q10, uint32_t b_q10, uint32_t r_q10,
@@ -732,21 +765,21 @@ void qcom_cam_ife780_compile_wb211(uint32_t g_q10, uint32_t b_q10, uint32_t r_q1
     out->b_q10 = (uint16_t)b;
     out->r_q10 = (uint16_t)r;
 
-    /* Exact binary-verified G, B, R channel order (IFEWB201Titan680 0xf11680 & BPSWB211 0x240d0):
-     * 0x4568 = G, 0x456C = B, 0x4570 = R, packed into bits[31:17] (15-bit unsigned Q10). */
+    /* Exact binary- & silicon-verified G, B, R channel order & ceilings (live Xiaomi 13 SM8550):
+     *   0x4568 = G, 0x456C = B, 0x4570 = R, packed into bits[31:17] (15-bit unsigned Q10)
+     *   0x4574..0x4588 = 0x0F000000, 0x458C = 0x00101010, 0x4590 = 0x7FFFE000, 0x4594 = 0x0000030C. */
     out->regs[0]  = (g & 0x7FFFU) << 17;  /* 0x4568 GAIN_G */
     out->regs[1]  = (b & 0x7FFFU) << 17;  /* 0x456C GAIN_B */
     out->regs[2]  = (r & 0x7FFFU) << 17;  /* 0x4570 GAIN_R */
-    /* 0x4574..0x4588: 6 highlight ceiling thresholds (0x3FFFF << 14 = 0xFFFFC000) */
-    out->regs[3]  = 0xFFFFC000U;
-    out->regs[4]  = 0xFFFFC000U;
-    out->regs[5]  = 0xFFFFC000U;
-    out->regs[6]  = 0xFFFFC000U;
-    out->regs[7]  = 0xFFFFC000U;
-    out->regs[8]  = 0xFFFFC000U;
-    out->regs[9]  = 0U; /* 0x458C SHIFT_CFG (0 = Q10) */
-    out->regs[10] = 0U; /* 0x4590 OFFSET */
-    out->regs[11] = 0U; /* 0x4594 RECIP_CFG */
+    out->regs[3]  = 0x0F000000U;          /* 0x4574..0x4588 highlight ceilings */
+    out->regs[4]  = 0x0F000000U;
+    out->regs[5]  = 0x0F000000U;
+    out->regs[6]  = 0x0F000000U;
+    out->regs[7]  = 0x0F000000U;
+    out->regs[8]  = 0x0F000000U;
+    out->regs[9]  = 0x00101010U;          /* 0x458C */
+    out->regs[10] = 0x7FFFE000U;          /* 0x4590 */
+    out->regs[11] = 0x0000030CU;          /* 0x4594 */
 }
 
 void qcom_cam_ife780_compile_wb211_d50(QcomCamSensorId sensor_id, QcomCamIfe780WbCompiled *out)
@@ -947,12 +980,20 @@ int qcom_cam_ife780_cst12_regs(QcomCamIfe780ColorSpace cs, uint32_t out_regs[18]
 {
     if (!out_regs || (uint32_t)cs >= (uint32_t)IFE780_CS_COUNT) return -1;
     const Ife780Cst12Preset *p = &kIfe780Cst12Table[cs];
+    /* Exact live Xiaomi 13 SM8550 IFECST12 layout (0x6168..0x61AC):
+     *   Titan 780 hardware channel order is (G, B, R), NOT (R, G, B), and post_off is at +0x08 (regs[2])!
+     *     regs[0] (+0x00): [12:0]=coeff_G, [28:16]=coeff_B
+     *     regs[1] (+0x04): [12:0]=coeff_R
+     *     regs[2] (+0x08): post_offset << 19  (0x00000000 for Y full, 0x40000000 for Cb/Cr +512)
+     *     regs[3] (+0x0C): pre_offset (0)
+     *     regs[4] (+0x10): clamp_min << 20
+     *     regs[5] (+0x14): clamp_max << 20 */
     for (uint32_t c = 0U; c < 3U; c++) {
         const uint32_t base = c * 6U;
-        out_regs[base + 0U] = ife780_pack_s13(p->m[c][0]) | (ife780_pack_s13(p->m[c][1]) << 16);
-        out_regs[base + 1U] = ife780_pack_s13(p->m[c][2]);
-        out_regs[base + 2U] = 0U; /* pre_offset = 0 */
-        out_regs[base + 3U] = ife780_pack_s13(p->post_off[c]) << 19;
+        out_regs[base + 0U] = ife780_pack_s13(p->m[c][1]) | (ife780_pack_s13(p->m[c][2]) << 16); /* G, B */
+        out_regs[base + 1U] = ife780_pack_s13(p->m[c][0]);                                      /* R */
+        out_regs[base + 2U] = ife780_pack_s13(p->post_off[c]) << 19;                            /* post_off */
+        out_regs[base + 3U] = 0U;                                                               /* pre_off */
         out_regs[base + 4U] = ((uint32_t)p->clamp_min[c] & 0xFFFU) << 20;
         out_regs[base + 5U] = ((uint32_t)p->clamp_max[c] & 0xFFFU) << 20;
     }
@@ -1002,61 +1043,68 @@ static uint32_t ife780_mnds_aa_weight(uint32_t in_dim, uint32_t out_dim)
     return (w > 15U) ? 15U : w;
 }
 
+static int ife780_emit_mnds23_ex(QcomCamCdmBuf *buf, uint32_t mnds_base,
+                                 uint32_t stripe_in_w, uint32_t in_h,
+                                 uint32_t step_in_w, uint32_t step_out_w, uint32_t out_h,
+                                 uint32_t pre_first_x, uint32_t h_phase_init_override,
+                                 int use_phase_override, int enable_pre_crop)
+{
+    if (!buf || stripe_in_w == 0U || in_h == 0U || step_in_w == 0U || step_out_w == 0U || out_h == 0U) return -1;
+    if (step_out_w > step_in_w || out_h > in_h || pre_first_x >= stripe_in_w) return -2;
+
+    /* Exact live Xiaomi 13 SM8550 MNDS23 10-reg layout (verified across all 4 cameras & 14 modes):
+     *   +0x00 MODULE_CFG:   bit[0]=EN (1), bit[8]=PRE_CROP_EN (1 on dual-IFE, 0 on single-IFE)
+     *   +0x04 CONFIG:       bit[9]=H_EN (1), bit[10]=V_EN (1) (= 0x600)
+     *   +0x08 IN_SIZE:      [29:16]=(mnds_in_w-1), [13:0]=(in_h-1)
+     *   +0x0C H_PHASE_STEP: [31:30]=h_reso, [28:0]=Q21 step (full_in_w / full_out_w)
+     *   +0x10 H_PHASE_INIT: [28:0]=Q21 phase init
+     *   +0x14 V_PHASE_STEP: [31:30]=v_reso, [28:0]=Q21 step (in_h / out_h)
+     *   +0x18 V_PHASE_INIT: [28:0]=Q21 phase init (0 for chroma when ratio >= 2!)
+     *   +0x1C PRE_CROP_V:   [29:16]=0, [13:0]=(in_h-1)
+     *   +0x20 PRE_CROP_H:   [29:16]=pre_first_x, [13:0]=(stripe_in_w-1)
+     *   +0x24 AA_WEIGHT:    [19:16]=aa_h, [3:0]=aa_v */
+    const uint32_t pre_crop_en = (enable_pre_crop || pre_first_x != 0U) ? 1U : 0U;
+    const uint32_t mnds_in_w   = stripe_in_w - pre_first_x;
+    const uint32_t mod_cfg     = 1U | (pre_crop_en << 8);
+    const uint32_t cfg_reg     = (1U << 9) | (1U << 10);
+
+    const uint32_t h_reso = ife780_mnds_interp_reso(step_in_w, step_out_w);
+    const uint32_t v_reso = ife780_mnds_interp_reso(in_h, out_h);
+    const uint32_t h_step_q21 = (uint32_t)((((uint64_t)step_in_w << 21) + (uint64_t)(step_out_w >> 1)) / (uint64_t)step_out_w);
+    const uint32_t v_step_q21 = (uint32_t)((((uint64_t)in_h << 21) + (uint64_t)(out_h >> 1)) / (uint64_t)out_h);
+
+    const uint32_t h_phase = use_phase_override
+                                 ? (h_phase_init_override & 0x1FFFFFFFU)
+                                 : ife780_mnds_aa_phase_init(step_in_w, step_out_w);
+    const uint32_t v_phase = ife780_mnds_aa_phase_init(in_h, out_h);
+
+    const uint32_t aa_h = ife780_mnds_aa_weight(step_in_w, step_out_w);
+    const uint32_t aa_v = ife780_mnds_aa_weight(in_h, out_h);
+
+    uint32_t regs[10];
+    regs[0] = mod_cfg;
+    regs[1] = cfg_reg;
+    regs[2] = (((mnds_in_w - 1U) & 0x3FFFU) << 16) | ((in_h - 1U) & 0x3FFFU);
+    regs[3] = (h_reso << 30) | (h_step_q21 & 0x1FFFFFFFU);
+    regs[4] = h_phase;
+    regs[5] = (v_reso << 30) | (v_step_q21 & 0x1FFFFFFFU);
+    regs[6] = v_phase;
+    regs[7] = (in_h - 1U) & 0x3FFFU; /* PRE_CROP_V: first_y=0, last_y=in_h-1 */
+    regs[8] = ((pre_first_x & 0x3FFFU) << 16) | ((stripe_in_w - 1U) & 0x3FFFU); /* PRE_CROP_H */
+    regs[9] = ((aa_h & 0xFU) << 16) | (aa_v & 0xFU);
+    return qcom_cam_cdm_emit_reg_cont(buf, mnds_base, regs, 10U);
+}
+
 int qcom_cam_ife780_emit_mnds23(QcomCamCdmBuf *buf, uint32_t mnds_base,
                                 uint32_t in_w, uint32_t in_h,
                                 uint32_t out_w, uint32_t out_h,
                                 uint32_t h_pixel_offset, uint32_t h_phase_init_override,
                                 int use_phase_override, int is_chroma)
 {
-    if (!buf || in_w == 0U || in_h == 0U || out_w == 0U || out_h == 0U) return -1;
-    if (out_w > in_w || out_h > in_h) return -2;
-
-    /* Exact Xiaomi 13 camera.qcom.so camxifemnds23titan680.cpp (0xf04c68..0xf05d60) 10-reg layout:
-     *   +0x00 MODULE_CFG:   bit[0]=EN (ALWAYS 1 for active output paths even at 1:1 per 0xf04e30 & 0xf05d24,
-     *                       live-verified on SM8550: MNDS_Y OFF -> 0x0c70=1, MNDS_Y ON -> 0x0c70=0),
-     *                       bit[8]=PRE_CROP_EN
-     *   +0x04 CONFIG:       bit[9]=H_EN (1), bit[10]=V_EN (1)
-     *   +0x08 IN_SIZE:      [29:16]=(in_w-1), [13:0]=(in_h-1)  (verified 0xf04dd0, 0xf05008, 0xf05cd8!)
-     *   +0x0C H_PHASE_STEP: [31:30]=h_reso, [28:0]=Q21 step (in_w / out_w)
-     *   +0x10 H_PHASE_INIT: [28:0]=Q21 phase init
-     *   +0x14 V_PHASE_STEP: [31:30]=v_reso, [28:0]=Q21 step (in_h / out_h)
-     *   +0x18 V_PHASE_INIT: [28:0]=Q21 phase init
-     *   +0x1C PRE_CROP_V:   [29:16]=first_y, [13:0]=last_y (0 when pre_crop disabled)
-     *   +0x20 PRE_CROP_H:   [29:16]=first_x, [13:0]=last_x
-     *   +0x24 AA_WEIGHT:    [19:16]=aa_h, [3:0]=aa_v */
-    const uint32_t pre_crop_en = (h_pixel_offset != 0U) ? 1U : 0U;
-    const uint32_t mod_cfg = 1U | (pre_crop_en << 8);
-    const uint32_t cfg_reg = (1U << 9) | (1U << 10);
-
-    const uint32_t h_reso = ife780_mnds_interp_reso(in_w, out_w);
-    const uint32_t v_reso = ife780_mnds_interp_reso(in_h, out_h);
-    const uint32_t h_step_q21 = (uint32_t)((((uint64_t)in_w << 21) + (uint64_t)(out_w >> 1)) / (uint64_t)out_w);
-    const uint32_t v_step_q21 = (uint32_t)((((uint64_t)in_h << 21) + (uint64_t)(out_h >> 1)) / (uint64_t)out_h);
-
-    const uint32_t h_phase = use_phase_override
-                                 ? (h_phase_init_override & 0x1FFFFFFFU)
-                                 : ife780_mnds_aa_phase_init(in_w, out_w);
-    uint32_t v_phase = ife780_mnds_aa_phase_init(in_h, out_h);
-    if (is_chroma && v_phase == 0U) {
-        /* 0.25-line vertical cositing offset in Q21 for MPEG-2/BT.709 4:2:0 chroma */
-        v_phase = (1U << 19);
-    }
-
-    const uint32_t aa_h = ife780_mnds_aa_weight(in_w, out_w);
-    const uint32_t aa_v = ife780_mnds_aa_weight(in_h, out_h);
-
-    uint32_t regs[10];
-    regs[0] = mod_cfg;
-    regs[1] = cfg_reg;
-    regs[2] = (((in_w - 1U) & 0x3FFFU) << 16) | ((in_h - 1U) & 0x3FFFU);
-    regs[3] = (h_reso << 30) | (h_step_q21 & 0x1FFFFFFFU);
-    regs[4] = h_phase;
-    regs[5] = (v_reso << 30) | (v_step_q21 & 0x1FFFFFFFU);
-    regs[6] = v_phase;
-    regs[7] = h_pixel_offset & 0x3FFFU;
-    regs[8] = 0U;
-    regs[9] = ((aa_h & 0xFU) << 16) | (aa_v & 0xFU);
-    return qcom_cam_cdm_emit_reg_cont(buf, mnds_base, regs, 10U);
+    (void)is_chroma;
+    return ife780_emit_mnds23_ex(buf, mnds_base, in_w, in_h, in_w, out_w, out_h,
+                                 h_pixel_offset, h_phase_init_override, use_phase_override,
+                                 (h_pixel_offset != 0U) ? 1 : 0);
 }
 
 static int ife780_emit_output_path(QcomCamCdmBuf *buf,
@@ -1067,21 +1115,22 @@ static int ife780_emit_output_path(QcomCamCdmBuf *buf,
                                    int enable_chroma, int is_10bit,
                                    const QcomCamIfe780StripeGeom *stripe)
 {
-    const uint32_t eff_in_w   = stripe ? (uint32_t)stripe->stripe_in_w : in_w;
-    const uint32_t eff_out_w  = stripe ? (uint32_t)stripe->out_w : out_w;
-    const uint32_t h_off_y    = stripe ? (uint32_t)stripe->mnds_y_pixel_offset : 0U;
-    const uint32_t h_off_c    = stripe ? (uint32_t)stripe->mnds_c_pixel_offset : 0U;
-    const int      use_ov     = (stripe != NULL) ? 1 : 0;
+    const uint32_t stripe_in_w = stripe ? (uint32_t)stripe->stripe_in_w : in_w;
+    const uint32_t eff_out_w   = stripe ? (uint32_t)stripe->out_w : out_w;
+    const uint32_t h_off_y     = stripe ? (uint32_t)stripe->mnds_y_pixel_offset : 0U;
+    const uint32_t h_off_c     = stripe ? (uint32_t)stripe->mnds_c_pixel_offset : 0U;
+    const int      is_dual     = (stripe != NULL) ? 1 : 0;
 
-    int rc = qcom_cam_ife780_emit_mnds23(buf, mnds_y_base, eff_in_w, in_h, eff_out_w, out_h,
-                                         h_off_y, stripe ? stripe->mnds_y_phase_init : 0U, use_ov, 0);
+    int rc = ife780_emit_mnds23_ex(buf, mnds_y_base, stripe_in_w, in_h, in_w, out_w, out_h,
+                                   h_off_y, stripe ? stripe->mnds_y_phase_init : 0U, is_dual, is_dual);
     if (rc != 0) return rc;
 
-    const uint32_t out_cw = (eff_out_w >= 2U) ? (eff_out_w / 2U) : 1U;
-    const uint32_t out_ch = (out_h >= 2U) ? (out_h / 2U) : 1U;
+    const uint32_t full_cw = (out_w >= 2U) ? (out_w / 2U) : 1U;
+    const uint32_t out_cw  = (eff_out_w >= 2U) ? (eff_out_w / 2U) : 1U;
+    const uint32_t out_ch  = (out_h >= 2U) ? (out_h / 2U) : 1U;
     if (enable_chroma) {
-        rc = qcom_cam_ife780_emit_mnds23(buf, mnds_c_base, eff_in_w, in_h, out_cw, out_ch,
-                                         h_off_c, stripe ? stripe->mnds_c_phase_init : 0U, use_ov, 1);
+        rc = ife780_emit_mnds23_ex(buf, mnds_c_base, stripe_in_w, in_h, in_w, full_cw, out_ch,
+                                   h_off_c, stripe ? stripe->mnds_c_phase_init : 0U, is_dual, is_dual);
         if (rc != 0) return rc;
     } else {
         uint32_t zero = 0U;
@@ -1089,21 +1138,17 @@ static int ife780_emit_output_path(QcomCamCdmBuf *buf,
         if (rc != 0) return rc;
     }
 
-    /* Exact Xiaomi 13 camera.qcom.so IFERoundClamp12Titan680 (0xf0a038/0xf0b8a8..0xf0b984)
-     * & IFECrop12Titan680 (0xeefd18/0xef0070..0xef0118 + camxifecrop10.cpp 0x9b0d14 + 0x9c4964):
-     *   Luma Y  (rnd_base):         +0x00 CFG=0x00000E01 (EN|bits[11:10]|CROP_EN bit 9),
-     *                               +0x08 CROP_V (firstLine<<16|lastLine), +0x0C CROP_H (firstPixel<<16|lastPixel),
-     *                               +0x10 RNDCLAMP (10 regs)
-     *   Chroma C (rnd_base+0x200):  +0x00 CFG=0x00003E01 (EN|bits[13:10]|CROP_EN bit 9),
-     *                               +0x08 CROP_V (firstLine<<16|lastLine), +0x0C CROP_H (firstPixel<<16|lastPixel),
-     *                               +0x10 RNDCLAMP (10 regs) */
     uint32_t rc_y_cfg = 0x00000E01U;
     rc = qcom_cam_cdm_emit_reg_cont(buf, rnd_base, &rc_y_cfg, 1U);
     if (rc != 0) return rc;
 
+    const uint32_t cy_first = stripe ? (uint32_t)stripe->out_crop_first_y : 0U;
+    const uint32_t cy_last  = (stripe && stripe->out_crop_last_y >= stripe->out_crop_first_y)
+                                  ? (uint32_t)stripe->out_crop_last_y
+                                  : (eff_out_w - 1U);
     uint32_t crop_y[2];
-    crop_y[0] = (out_h - 1U) & 0x3FFFU;     /* +0x08 CROP_V: firstLine=0  in [29:16], lastLine  in [13:0] */
-    crop_y[1] = (eff_out_w - 1U) & 0x3FFFU; /* +0x0C CROP_H: firstPixel=0 in [29:16], lastPixel in [13:0] */
+    crop_y[0] = (out_h - 1U) & 0x3FFFU; /* +0x08 CROP_V */
+    crop_y[1] = ((cy_first & 0x3FFFU) << 16) | (cy_last & 0x3FFFU); /* +0x0C CROP_H */
     rc = qcom_cam_cdm_emit_reg_cont(buf, crop_base, crop_y, 2U);
     if (rc != 0) return rc;
 
@@ -1121,9 +1166,13 @@ static int ife780_emit_output_path(QcomCamCdmBuf *buf,
         rc = qcom_cam_cdm_emit_reg_cont(buf, rnd_c_base, &rc_c_cfg, 1U);
         if (rc != 0) return rc;
 
+        const uint32_t cc_first = stripe ? (uint32_t)stripe->out_crop_first_c : 0U;
+        const uint32_t cc_last  = (stripe && stripe->out_crop_last_c >= stripe->out_crop_first_c)
+                                      ? (uint32_t)stripe->out_crop_last_c
+                                      : (out_cw - 1U);
         uint32_t crop_c[2];
-        crop_c[0] = (out_ch - 1U) & 0x3FFFU; /* +0x08 CROP_V: firstLine=0  in [29:16], lastLine  in [13:0] */
-        crop_c[1] = (out_cw - 1U) & 0x3FFFU; /* +0x0C CROP_H: firstPixel=0 in [29:16], lastPixel in [13:0] */
+        crop_c[0] = (out_ch - 1U) & 0x3FFFU; /* +0x08 CROP_V */
+        crop_c[1] = ((cc_first & 0x3FFFU) << 16) | (cc_last & 0x3FFFU); /* +0x0C CROP_H */
         rc = qcom_cam_cdm_emit_reg_cont(buf, crop_c_base, crop_c, 2U);
         if (rc != 0) return rc;
 
@@ -1172,16 +1221,13 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
         }
 
         /* 3. IFE TOP core configuration (0x0024..0x002C) + SFE_HDR_MUX (0x6560 = 0 direct CSID)
-         *    Verified verbatim in Xiaomi 13 camera.qcom.so IFEPipelineTitan780::SetCommonConfig
-         *    (0xd095ac..0xd09790) & live SM8550 silicon:
-         *      bit 0 = 0 (live CSID IPP; 1 is offline Fetch Engine!)
-         *      bits[3:2] = 0 (INPUT_TYPE = BAYER; 1 = YUV422 — NEVER bayer_hw! Bayer pattern lives in CSID 0x330 & DemuxBLS141 0x3B60)
-         *      bit 4 = 0 (ihist_src_sel = default)
-         *      bits[9:8] = 0 (DSP_EN = disabled; NOT dual_ife!)
-         *      bits[16:13] = 0x1E000 (!vid_ds16_r2pd | !vid_ds4_r2pd | !disp_ds16_r2pd | !disp_ds4_r2pd) */
+         *    Verified verbatim on live Xiaomi 13 SM8550 silicon across all 4 cameras & 14 modes:
+         *      0x0024 CORE_CFG_0   = 0x00000000 (live CSID Bayer)
+         *      0x0028 CORE_CFG_1   = 0x00000011
+         *      0x002C THROTTLE_CFG = 0x00000000 */
         uint32_t top_regs[3];
         top_regs[0] = IFE780_CORE_CFG0_NON_R2PD_MASK | IFE780_CORE_CFG0_INPUT_BAYER;
-        top_regs[1] = 0U; /* CORE_CFG_1 */
+        top_regs[1] = IFE780_CORE_CFG1_LIVE_DEF;
         top_regs[2] = 0U; /* THROTTLE_CFG = 0 (unthrottled) */
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_CORE_CFG_0, top_regs, 3U);
         if (rc != 0) return rc;
@@ -1228,25 +1274,32 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
         } else {
             QcomCamIfe780BlsCompiled bls;
             qcom_cam_ife780_compile_bls12(cfg->sensor_id, cfg->analog_gain_q8, &bls);
+            (void)bayer_hw;
 
-            uint32_t dbls_cfg = 1U | ((bayer_hw & 0x7U) << 20);
+            /* Exact live Xiaomi 13 SM8550 IFEDemuxBLS141 (0x3B60..0x3B94) across all 4 cameras:
+             *   0x3B60 = 0x00100001 (fixed; NEVER shift bayer_hw into bits[22:20]!)
+             *   0x3B68 = 0x000000CA, 0x3B6C = 0x0000009C
+             *   0x3B70..0x3B74 = 0x04040404 (0x04000400 on OV32C)
+             *   0x3B78..0x3B84 = (bl10 << 4) << 18 (14-bit BL offset)
+             *   0x3B88..0x3B94 = bls.regs[0] (0x0F000000 / 0x0FF80000 — 14-bit clamp max; 0 clamps all pixels to black!) */
+            uint32_t dbls_cfg = 0x00100001U;
             rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_DEMUXBLS14_CFG, &dbls_cfg, 1U);
             if (rc != 0) return rc;
 
+            const uint32_t dbls_gain = (cfg->sensor_id == QCOM_CAM_FRONT) ? 0x04000400U : 0x04040404U;
             uint32_t dbls_regs[12];
-            dbls_regs[0]  = 0x3FFF0000U;
-            dbls_regs[1]  = 0U;
-            dbls_regs[2]  = 0x04000400U; /* ch0/ch1 unity */
-            dbls_regs[3]  = 0x04000400U; /* ch2/ch3 unity */
-            /* 14-bit offsets left-aligned in bits[31:18] (bfi #18, #14) */
+            dbls_regs[0]  = 0x000000CAU;
+            dbls_regs[1]  = 0x0000009CU;
+            dbls_regs[2]  = dbls_gain;
+            dbls_regs[3]  = dbls_gain;
             dbls_regs[4]  = (((uint32_t)bls.bl10[0] << 4) & 0x3FFFU) << 18;
             dbls_regs[5]  = (((uint32_t)bls.bl10[1] << 4) & 0x3FFFU) << 18;
             dbls_regs[6]  = (((uint32_t)bls.bl10[2] << 4) & 0x3FFFU) << 18;
             dbls_regs[7]  = (((uint32_t)bls.bl10[3] << 4) & 0x3FFFU) << 18;
-            dbls_regs[8]  = 0U;
-            dbls_regs[9]  = 0U;
-            dbls_regs[10] = 0U;
-            dbls_regs[11] = 0U;
+            dbls_regs[8]  = bls.regs[0];
+            dbls_regs[9]  = bls.regs[0];
+            dbls_regs[10] = bls.regs[0];
+            dbls_regs[11] = bls.regs[0];
             rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_DEMUXBLS14_CFG + 0x08U, dbls_regs, 12U);
             if (rc != 0) return rc;
 
@@ -1350,16 +1403,15 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
             if (rc != 0) return rc;
         }
 
-        /* 8. IFEDemosaic361 (0x5660, 0x5668..0x5674 — MANDATORY Bayer -> RGB)
-         *    NEVER set bit 10 (0x0400 = cositedRGB) which halves horizontal width on Titan 780 silicon! */
-        uint32_t dem_cfg = 0x0000B001U; /* EN|dir_g|dir_rb|dyn_g|luma_chroma_enhance (cositedRGB=0) */
+        /* 8. IFEDemosaic361 (0x5660, 0x5668..0x5674 — exact live Xiaomi 13 SM8550 values across all 4 cameras) */
+        uint32_t dem_cfg = 0x00004001U;
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_DEMOSAIC361_CFG, &dem_cfg, 1U);
         if (rc != 0) return rc;
         uint32_t dem_regs[4];
-        dem_regs[0] = 0x40U;        /* 0x5668 a_l (8-bit, camera.qcom.so 0xef2864 strb) */
-        dem_regs[1] = 0x10U;        /* 0x566C b_l (8-bit, camera.qcom.so 0xef2870 strb) */
-        dem_regs[2] = (128U << 17); /* 0x5670 lambda weight (bfi #17, #15) */
-        dem_regs[3] = 64U;          /* 0x5674 dir_thresh (bfxil #0, #10) */
+        dem_regs[0] = 0x00000000U; /* 0x5668 */
+        dem_regs[1] = 0x00000080U; /* 0x566C */
+        dem_regs[2] = 0x01000000U; /* 0x5670 */
+        dem_regs[3] = 0x00000066U; /* 0x5674 */
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_DEMOSAIC361_CFG + 0x08U, dem_regs, 4U);
         if (rc != 0) return rc;
 
@@ -1601,30 +1653,40 @@ int qcom_cam_ife780_emit_wm_config(QcomCamCdmBuf *buf, const QcomCamIfe780WmCfg 
     rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_IRQ_SUB_PER, drop_regs, 4U);
     if (rc != 0) return rc;
 
-    /* UBWC 4.0 registers (+0x40..+0x5C) for UBWC-capable clients (WM0,1,4,5).
-     * Verified verbatim against camera.ko cam_vfe_bus_ver3.c:3246,3891 & camera.qcom.so 0x7cb160..0x7cb1a8:
-     *   +0x40 UBWC_META_ADDR = meta_iova >> 8
-     *   +0x44 UBWC_META_CFG  = meta_stride ONLY (= sb_cols * 1024; NEVER pack meta_scanlines<<16!)
-     *   +0x48 UBWC_MODE_CFG  = mode_config_0
-     *   +0x4C UBWC_STATS_CTRL = 0 (lossless)
-     *   +0x50 UBWC_CTRL_2    = (partial_right << 23) | (partial_left << 16) from GetUBWCPartialTileInfo */
+    /* UBWC 4.0 registers (+0x40..+0x5C & +0x1C BW_LIMITER) for UBWC-capable clients (WM0,1,4,5).
+     * Verified verbatim against live Xiaomi 13 camera.ko cam_vfe_bus_ver3_config_ubwc_regs:
+     *   +0x40 UBWC_META_ADDR  = meta_iova >> 8
+     *   +0x44 UBWC_META_CFG   = meta_stride ONLY (= sb_cols * 1024)
+     *   +0x48 UBWC_MODE_CFG   = 0x23 (TP10 Y) / 0x33 (TP10 UV)
+     *   +0x4C UBWC_STATS_CTRL = 0
+     *   +0x50 UBWC_CTRL_2     = partial_tile | 0x12 (wide) / 0x02 (<=640)
+     *   +0x54 LOSSY_TH0       = 0x08440000
+     *   +0x58 LOSSY_TH1       = 0x00060608
+     *   +0x5C LOSSY_VAR       = 0
+     *   +0x1C BW_LIMITER      = 0x13 (Y) / 0x27 (UV) */
     if (is_ubwc_capable) {
+        const uint32_t ubwc_base_ctrl2 = (cfg->stride >= 2048U || cfg->width >= 1024U) ? 0x12U : 0x02U;
         const uint32_t ctrl2 = is_ubwc
                                    ? (cfg->ubwc_ctrl_2
                                           ? cfg->ubwc_ctrl_2
-                                          : ife780_calc_ubwc_ctrl2(cfg->fmt, cfg->h_init, cfg->width))
+                                          : (ife780_calc_ubwc_ctrl2(cfg->fmt, cfg->h_init, cfg->width) | ubwc_base_ctrl2))
                                    : 0U;
         uint32_t ubwc_regs[8];
         ubwc_regs[0] = is_ubwc ? (uint32_t)(cfg->meta_iova >> 8) : 0U;
         ubwc_regs[1] = is_ubwc ? cfg->meta_stride : 0U;
         ubwc_regs[2] = ubwc_mode;
-        ubwc_regs[3] = 0U; /* UBWC_STATS_CTRL (lossless) */
+        ubwc_regs[3] = 0U; /* UBWC_STATS_CTRL */
         ubwc_regs[4] = ctrl2;
-        ubwc_regs[5] = 0U; /* LOSSY_TH0 */
-        ubwc_regs[6] = 0U; /* LOSSY_TH1 */
+        ubwc_regs[5] = is_ubwc ? 0x08440000U : 0U; /* LOSSY_TH0 */
+        ubwc_regs[6] = is_ubwc ? 0x00060608U : 0U; /* LOSSY_TH1 */
         ubwc_regs[7] = 0U; /* LOSSY_VAR */
         rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_UBWC_META_ADDR, ubwc_regs, 8U);
         if (rc != 0) return rc;
+        if (is_ubwc) {
+            uint32_t bw_lim = cfg->is_chroma_plane ? 0x27U : 0x13U;
+            rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_BW_LIMITER, &bw_lim, 1U);
+            if (rc != 0) return rc;
+        }
     }
 
     /* SMMU prefetch (+0x60..+0x64 ONLY per cam_vfe_bus_ver3_start_wm 1468..1471;
