@@ -450,11 +450,13 @@ static void test_all_4_sensors_cdm_pipeline(void)
             mock_cdm_replay(st, &buf);
 
             const uint32_t idx = route.primary.ife_idx;
-            /* Verify safe bypass cleared unused modules on frame 0 */
+            /* Verify safe bypass cleared unused modules on frame 0 (COMPDECOMP20 0x4160 is preserved at silicon reset 0x04) */
             if (fseq == 0U) {
-                assert(mock_ife_rd(st, idx, IFE780_MOD_COMPDECOMP20_CFG) == 0U);
                 assert(mock_ife_rd(st, idx, IFE780_MOD_GTM131_BASE + IFE780_DMI_OFF_MODULE_CFG) == 0U);
                 assert(mock_ife_rd(st, idx, IFE780_MOD_UVGAMMA101_BASE + IFE780_DMI_OFF_MODULE_CFG) == 0U);
+                assert(mock_ife_rd(st, idx, IFE780_MOD_DEMUX10_CFG) == 0U);
+                assert(mock_ife_rd(st, idx, IFE780_CORE_CFG_0) == IFE780_CORE_CFG0_NON_R2PD_MASK);
+                assert((mock_ife_rd(st, idx, IFE780_MOD_DEMOSAIC361_CFG) & 0x0400U) == 0U);
             }
             /* Verify BLS12 exact per-sensor pedestal & Q11 scale */
             assert(mock_ife_rd(st, idx, IFE780_MOD_BLS121_CFG) == 1U);
@@ -485,16 +487,16 @@ static void test_all_4_sensors_cdm_pipeline(void)
             assert(st->dmis[0].dmi_off == 0x4308U && st->dmis[0].sel == 1U && st->dmis[0].bytes == 884U);
             assert(st->dmis[3].dmi_off == 0x5F08U && st->dmis[3].sel == 1U && st->dmis[3].bytes == 1024U);
 
-            /* Verify FD chroma MNDS disabled (Y8 mono), DISP/FD downscalers active (H_EN|V_EN in +0x04,
-             * IN_SIZE=(in_w-1)<<16|(in_h-1) in +0x08 per camera.qcom.so 0xf04dd0/0xf05cd8!),
-             * VID 1:1 luma MNDS bypassed (+0x00=0) with 4:2:0 chroma MNDS active (+0x00=1),
+            /* Verify FD chroma MNDS disabled (Y8 mono), active DISP/VID/FD MNDS always enabled (even at 1:1
+             * per camera.qcom.so 0xf04e30 & 0xf05d24, with H_EN|V_EN in +0x04 and IN_SIZE=(in_w-1)<<16|(in_h-1) in +0x08),
              * and RoundClamp12 Y (+0x00=0xE01 with CROP_EN bit 9, +0x08=CROP_V, +0x0C=CROP_H, +0x28=max)
              * & Chroma C (+0x200=0x3E01, +0x208=CROP_V, +0x20C=CROP_H) configured! */
             const uint32_t exp_mnds_in = (((cfg.in_w - 1U) & 0x3FFFU) << 16) | ((cfg.in_h - 1U) & 0x3FFFU);
             assert((mock_ife_rd(st, idx, IFE780_PATH_DISP_MNDS_Y) & 1U) == 1U);
             assert(mock_ife_rd(st, idx, IFE780_PATH_DISP_MNDS_Y + 0x04U) == ((1U << 9) | (1U << 10)));
             assert(mock_ife_rd(st, idx, IFE780_PATH_DISP_MNDS_Y + 0x08U) == exp_mnds_in);
-            assert((mock_ife_rd(st, idx, IFE780_PATH_VID_MNDS_Y) & 1U) == 0U);
+            assert((mock_ife_rd(st, idx, IFE780_PATH_VID_MNDS_Y) & 1U) == 1U);
+            assert(mock_ife_rd(st, idx, IFE780_PATH_VID_MNDS_Y + 0x04U) == ((1U << 9) | (1U << 10)));
             assert((mock_ife_rd(st, idx, IFE780_PATH_VID_MNDS_C) & 1U) == 1U);
             assert(mock_ife_rd(st, idx, IFE780_PATH_VID_MNDS_C + 0x08U) == exp_mnds_in);
             assert(mock_ife_rd(st, idx, IFE780_PATH_VID_RNDCLAMP) == 0x00000E01U);

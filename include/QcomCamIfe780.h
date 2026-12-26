@@ -45,15 +45,18 @@ extern "C" {
  * ========================================================================= */
 #define IFE780_HW_VERSION                  0x0000U
 #define IFE780_HW_CAPABILITY               0x0004U
-#define IFE780_GLOBAL_RESET_CMD            0x000CU
-#define IFE780_GLOBAL_RESET_ALL            0x3FFFFFFFU
-#define IFE780_CORE_CGC_OVERRIDE_0         0x0010U
-#define IFE780_CORE_CGC_OVERRIDE_1         0x0014U
-#define IFE780_CORE_CGC_OVERRIDE_2         0x0018U
-#define IFE780_CORE_CGC_OVERRIDE_3         0x001CU
+#define IFE780_LENS_FEATURE                0x0008U
+#define IFE780_STATS_FEATURE               0x000CU
+#define IFE780_COLOR_FEATURE               0x0010U
+#define IFE780_ZOOM_FEATURE                0x0014U
+#define IFE780_CORE_CGC_OVERRIDE_0         0x0018U /* vfe780_top_common_reg.core_cgc_ovd_0 */
+#define IFE780_CORE_CGC_OVERRIDE_1         0x001CU /* vfe780_top_common_reg.core_cgc_ovd_1 */
+#define IFE780_AHB_CGC_OVERRIDE            0x0020U /* vfe780_top_common_reg.ahb_cgc_ovd */
 #define IFE780_CORE_CFG_0                  0x0024U
 #define IFE780_CORE_CFG_1                  0x0028U
 #define IFE780_THROTTLE_CFG                0x002CU
+#define IFE780_GLOBAL_RESET_CMD            0x0030U /* vfe780_top_common_reg.global_reset_cmd */
+#define IFE780_GLOBAL_RESET_ALL            0x3FFFFFFFU
 #define IFE780_TOP_IRQ_CMD                 0x0030U /* global_clear_offset = 0x30 (vfe780_top_irq_reg_info) */
 #define IFE780_TOP_IRQ_MASK_0              0x0034U
 #define IFE780_TOP_IRQ_MASK_1              0x0038U
@@ -79,9 +82,17 @@ extern "C" {
 #define IFE780_WAIT_TRIGGER                IFE780_IRQ_SUB_PATTERN_CFG
 #define IFE780_SFE_HDR_MUX_CFG             0x6560U /* 0x0 = direct CSID IPP (no SFE) */
 
-/* IFE_CORE_CFG_0 bitfields (IFEPipelineTitan780::SetCommonConfig 0xd095ac..0xd09790 & cam_vfe_top_ver4.c:21,594-611) */
+/* IFE_CORE_CFG_0 bitfields (IFEPipelineTitan780::SetCommonConfig 0xd095ac..0xd09790 & cam_vfe_top_ver4.c:21,594-611;
+ * verified on SM8550 silicon writable mask 0x0001FF1D):
+ *   bit[0]     = OFFLINE_EN (0 = live CSID, 1 = offline Fetch Engine)
+ *   bits[3:2]  = INPUT_TYPE (0 = BAYER, 1 = YUV422; NEVER bayer_hw!)
+ *   bit[4]     = IHIST_SRC_POST (0 = pre-tonemap, 1 = post)
+ *   bits[9:8]  = DSP_EN (0 = none)
+ *   bits[16:13]= NON_R2PD_MASK = 0x1E000 */
 #define IFE780_CORE_CFG0_OFFLINE_EN        (1U << 0)     /* 0=live CSID, 1=offline Fetch Engine */
-#define IFE780_CORE_CFG0_BAYER_SHIFT       2U            /* 0=RGGB, 1=GRBG, 2=BGGR, 3=GBRG */
+#define IFE780_CORE_CFG0_INPUT_TYPE_SHIFT  2U            /* 0=BAYER, 1=YUV422 (NOT bayer_hw!) */
+#define IFE780_CORE_CFG0_INPUT_BAYER       (0U << 2)
+#define IFE780_CORE_CFG0_INPUT_YUV422      (1U << 2)
 #define IFE780_CORE_CFG0_IHIST_SRC_POST    (1U << 4)     /* 0=pre-tonemap, 1=post */
 #define IFE780_CORE_CFG0_DSP_EN_SHIFT      8U            /* 0=none, 1=one-way, 3=round-trip (NOT dual_ife) */
 #define IFE780_CORE_CFG0_NON_R2PD_MASK     0x0001E000U   /* bits[16:13] = !vid_ds16/4_r2pd | !disp_ds16/4_r2pd */
@@ -106,10 +117,11 @@ extern "C" {
 #define IFE780_BUS_IRQ_CMD                 0x0C30U
 #define IFE780_BUS_COMP_GRP_CFG(g)         (0x0C34U + 4U * (g)) /* g = 0..4 (RO status/owrt on Titan 780) */
 #define IFE780_BUS_UBWC_STATIC_CFG         0x0C58U /* vfe780_bus_hw_info+0x28: 0x1036 for fuxi LPDDR5X */
-#define IFE780_BUS_VIOLATION_STATUS        0x0C60U
-#define IFE780_BUS_IMAGE_SIZE_VIOLATION    0x0C64U /* vfe780_bus_hw_info+0x34 (cam_vfe_bus_ver3_err_irq_top_half 0xb5ed8) */
-#define IFE780_BUS_OVERFLOW_STATUS         0x0C68U /* vfe780_bus_hw_info+0x38 */
-#define IFE780_BUS_CONS_VIOLATION_STATUS   0x0C70U /* vfe780_bus_hw_info+0x3c (cam_vfe_bus_ver3_err_irq_top_half 0xb5ef0) */
+#define IFE780_BUS_VIOLATION_STATUS        0x0C60U /* overflow_status_clear */
+#define IFE780_BUS_CCIF_VIOLATION_STATUS   0x0C64U /* vfe780_bus_hw_info.ccif_violation_status */
+#define IFE780_BUS_OVERFLOW_STATUS         0x0C68U /* vfe780_bus_hw_info.overflow_status */
+#define IFE780_BUS_IMAGE_SIZE_VIOLATION    0x0C70U /* vfe780_bus_hw_info.image_size_violation_status */
+#define IFE780_BUS_CONS_VIOLATION_STATUS   IFE780_BUS_CCIF_VIOLATION_STATUS
 #define IFE780_BUS_DEBUG_STATUS_TOP_CFG    0x0CD4U /* vfe780_bus_hw_info.common_reg.debug_status_top_cfg */
 #define IFE780_BUS_DEBUG_STATUS_TOP        0x0CD8U /* vfe780_bus_hw_info.common_reg.debug_status_top */
 #define IFE780_BUS_TEST_BUS_CTRL           0x0CDCU
@@ -190,21 +202,19 @@ extern "C" {
 #define IFE780_PACKER_PLAIN32_TP10         0x0BU /* PACKER_FMT_VER3_TP_10 */
 #define IFE780_PACKER_UBWC_TP10            0x0BU /* PACKER_FMT_VER3_TP_10 */
 
-/* Exact UBWC 4.0 mode_cfg (+0x48) from libcamximageformatutils.so GetUBWCModeConfig (0x17d60):
- *   bits[1:0]  = 0x3 (EN | lossless)
- *   bit[2]     = bankSpreadEnable (1)
- *   bit[3]     = highestBankEnable (1)
- *   bits[9:5]  = highestValueBit (16 -> 0x200 for fuxi LPDDR5X, 15 -> 0x1E0 for LPDDR5)
- *   bits[12:10]= format/plane: NV12 Y=0x000, NV12 UV=0x400, TP10 Y=0x800, TP10 UV=0xC00, 4R Y=0x1000, 4R UV=0x1400 */
+/* Exact Titan 780 BUS_WR UBWC_MODE_CFG (+0x48) from camera.qcom.so IFEPipelineTitan780::GetUBWCModeConfig
+ * (0xd0a4b0..0xd0a620) & live-verified on Xiaomi 13 SM8550 silicon (0x0c70=0, 0x0e8c=0, 0x0f8c=0):
+ *   bit[0]     = UBWC_EN (1)
+ *   bit[1]     = COMP_EN (1 = lossless compression)
+ *   bits[6:4]  = format/plane: NV12 Y=0x00, NV12 UV=0x10, TP10 Y=0x20, TP10 UV=0x30, 4R Y=0x40, 4R UV=0x50
+ *   (HBB=16 / LPDDR5X DDR parameters live in BUS_UBWC_STATIC_CFG 0x0C58 = 0x1036, NOT per-WM mode_cfg!) */
 #define IFE780_UBWC_MODE_LINEAR            0x0000U
-#define IFE780_UBWC_MODE_HBB15_BASE        0x01EFU
-#define IFE780_UBWC_MODE_HBB16_BASE        0x020FU
-#define IFE780_UBWC_MODE_NV12_Y            (0x0000U | IFE780_UBWC_MODE_HBB16_BASE)
-#define IFE780_UBWC_MODE_NV12_UV           (0x0400U | IFE780_UBWC_MODE_HBB16_BASE)
-#define IFE780_UBWC_MODE_TP10_Y            (0x0800U | IFE780_UBWC_MODE_HBB16_BASE)
-#define IFE780_UBWC_MODE_TP10_UV           (0x0C00U | IFE780_UBWC_MODE_HBB16_BASE)
-#define IFE780_UBWC_MODE_NV12_4R_Y         (0x1000U | IFE780_UBWC_MODE_HBB16_BASE)
-#define IFE780_UBWC_MODE_NV12_4R_UV        (0x1400U | IFE780_UBWC_MODE_HBB16_BASE)
+#define IFE780_UBWC_MODE_NV12_Y            0x0003U
+#define IFE780_UBWC_MODE_NV12_UV           0x0013U
+#define IFE780_UBWC_MODE_TP10_Y            0x0023U
+#define IFE780_UBWC_MODE_TP10_UV           0x0033U
+#define IFE780_UBWC_MODE_NV12_4R_Y         0x0043U
+#define IFE780_UBWC_MODE_NV12_4R_UV        0x0053U
 
 /* fuxi LPDDR5X (ddr_device_type == 9 -> HBB = 16) mandatory UBWC 4.0 static cfg */
 #define IFE780_UBWC_STATIC_CFG_HBB15       0x1026U
