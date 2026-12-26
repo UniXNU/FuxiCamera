@@ -71,13 +71,16 @@ extern "C" {
 #define CSID780_RDI_IRQ_MASK(i)       (0x00F0U + 0x10U * (i))
 #define CSID780_RDI_IRQ_CLEAR(i)      (0x00F4U + 0x10U * (i))
 
-#define CSID780_PATH_IRQ_SOF           (1U << 2)
-#define CSID780_PATH_IRQ_EOF           (1U << 3)
-#define CSID780_PATH_IRQ_EPOCH0        (1U << 4)
-#define CSID780_PATH_IRQ_EPOCH1        (1U << 5)
-#define CSID780_PATH_IRQ_FIFO_OVERFLOW (1U << 12)
-#define CSID780_PATH_IRQ_INPUT_EOF     (1U << 13)
-#define CSID780_PATH_IRQ_RUP_DONE      (1U << 23)
+/* Exact Titan 780 CSID IPP/PPP/RDI path IRQ bits verified verbatim from Xiaomi 13 camera.ko:
+ *   cam_ife_csid_780_path_irq_desc (.rodata+0x7ca00) & cam_ife_csid_780_ipp_reg_info (+0x1e0..+0x1f0) */
+#define CSID780_PATH_IRQ_FIFO_OVERFLOW (1U << 2)  /* 0x00000004 ERROR_FIFO_OVERFLOW */
+#define CSID780_PATH_IRQ_EOF           (1U << 3)  /* 0x00000008 CAMIF_EOF */
+#define CSID780_PATH_IRQ_SOF           (1U << 4)  /* 0x00000010 CAMIF_SOF */
+#define CSID780_PATH_IRQ_INPUT_EOF     (1U << 9)  /* 0x00000200 INFO_INPUT_EOF */
+#define CSID780_PATH_IRQ_INPUT_SOF     (1U << 12) /* 0x00001000 INFO_INPUT_SOF */
+#define CSID780_PATH_IRQ_EPOCH0        (1U << 21) /* 0x00200000 CAMIF_EPOCH0 */
+#define CSID780_PATH_IRQ_EPOCH1        (1U << 22) /* 0x00400000 CAMIF_EPOCH1 */
+#define CSID780_PATH_IRQ_RUP_DONE      (1U << 23) /* 0x00800000 RUP_DONE */
 #define CSID780_RDI_IRQ_RUP_DONE       CSID780_PATH_IRQ_RUP_DONE
 
 #define CSID780_RX_CFG0               0x0200U
@@ -87,25 +90,31 @@ extern "C" {
 #define CSID780_RX_CFG1_VC_MODE       (1U << 2)
 #define CSID780_RX_TOTAL_PKTS_RCVD    0x020CU
 
-/* Full CSID 780 IPP (+0x0300) and PPP (+0x0B00) pixel paths (camera.ko cam_ife_csid_780_{ipp,ppp}_reg_info) */
+/* Full CSID 780 IPP (+0x0300) and PPP (+0x0B00) pixel paths verified verbatim from Xiaomi 13 camera.ko:
+ *   cam_ife_csid_780_ipp_reg_info (.data+0x23490) & cam_ife_csid_780_ppp_reg_info (.data+0x236a8) */
 #define CSID780_IPP_BASE              0x0300U
 #define CSID780_PPP_BASE              0x0B00U
-#define CSID780_PXL_CFG0(b)           ((b) + 0x00U)
-#define CSID780_PXL_CTRL(b)           ((b) + 0x04U)
-#define CSID780_PXL_MULTI_VC_DT0(b)   ((b) + 0x08U)
-#define CSID780_PXL_MULTI_VC_DT1(b)   ((b) + 0x0CU)
-#define CSID780_PXL_CFG1(b)           ((b) + 0x10U)
-#define CSID780_PXL_H_CROP(b)         ((b) + 0x18U)
-#define CSID780_PXL_V_CROP(b)         ((b) + 0x1CU)
-#define CSID780_PXL_FRM_DROP_PAT(b)   ((b) + 0x30U)
-#define CSID780_PXL_FRM_DROP_PER(b)   ((b) + 0x34U)
-#define CSID780_PXL_IRQ_SUB_PAT(b)    ((b) + 0x38U)
-#define CSID780_PXL_IRQ_SUB_PER(b)    ((b) + 0x3CU)
-#define CSID780_PXL_EPOCH0_CFG(b)     ((b) + 0x48U)
-#define CSID780_PXL_EPOCH1_CFG(b)     ((b) + 0x4CU)
-#define CSID780_PXL_FMT_MEAS_CFG0(b)  ((b) + 0x5CU)
-#define CSID780_PXL_FMT_MEAS_H(b)     ((b) + 0x64U)
-#define CSID780_PXL_FMT_MEAS_V(b)     ((b) + 0x68U)
+#define CSID780_PXL_CFG0(b)           ((b) + 0x00U) /* +0x300 / +0xB00 */
+#define CSID780_PXL_CTRL(b)           ((b) + 0x04U) /* +0x304 / +0xB04 */
+#define CSID780_PXL_DEBUG_CLR_CMD(b)  ((b) + 0x08U) /* +0x308 / +0xB08 */
+#define CSID780_PXL_MULTI_VC_DT0(b)   ((b) + 0x0CU) /* +0x30C / +0xB0C */
+#define CSID780_PXL_CFG1(b)           ((b) + 0x10U) /* +0x310 / +0xB10 */
+#define CSID780_PXL_ERR_REC_CFG0(b)   ((b) + 0x18U) /* +0x318 / +0xB18 (init 0x9 per 0x89b74) */
+#define CSID780_PXL_ERR_REC_CFG1(b)   ((b) + 0x1CU) /* +0x31C / +0xB1C */
+#define CSID780_PXL_ERR_REC_CFG2(b)   ((b) + 0x20U) /* +0x320 / +0xB20 */
+#define CSID780_PXL_CAMIF_FRM_CFG(b)  ((b) + 0x30U) /* +0x330 / +0xB30 (leave 0 in normal streaming) */
+#define CSID780_PXL_EPOCH_IRQ_CFG(b)  ((b) + 0x34U) /* +0x334 / +0xB34: (epoch0 << 16) | epoch1 */
+#define CSID780_PXL_EPOCH0_CFG(b)     CSID780_PXL_EPOCH_IRQ_CFG(b)
+#define CSID780_PXL_H_CROP(b)         ((b) + 0x5CU) /* +0x35C / +0xB5C (ipp_reg_info+0x70) */
+#define CSID780_PXL_V_CROP(b)         ((b) + 0x60U) /* +0x360 / +0xB60 (ipp_reg_info+0x74) */
+#define CSID780_PXL_FRM_DROP_PAT(b)   ((b) + 0x74U) /* +0x374 / +0xB74 (ipp_reg_info+0x60) */
+#define CSID780_PXL_FRM_DROP_PER(b)   ((b) + 0x78U) /* +0x378 / +0xB78 (ipp_reg_info+0x64) */
+#define CSID780_PXL_IRQ_SUB_PAT(b)    ((b) + 0x7CU) /* +0x37C / +0xB7C (ipp_reg_info+0x68) */
+#define CSID780_PXL_IRQ_SUB_PER(b)    ((b) + 0x80U) /* +0x380 / +0xB80 (ipp_reg_info+0x6C) */
+#define CSID780_PXL_FMT_MEAS_CFG0(b)  ((b) + 0x84U) /* +0x384 / +0xB84 (ipp_reg_info+0x9C, val=0xC) */
+#define CSID780_PXL_FMT_MEAS_CFG1(b)  ((b) + 0x88U) /* +0x388 / +0xB88 (ipp_reg_info+0xA0) */
+#define CSID780_PXL_FMT_MEAS_H(b)     ((b) + 0x8CU) /* +0x38C / +0xB8C (ipp_reg_info+0xA4) */
+#define CSID780_PXL_FMT_MEAS_V(b)     ((b) + 0x90U) /* +0x390 / +0xB90 (ipp_reg_info+0xA8) */
 #define CSID780_PXL_TS_CURR0_SOF(b)   ((b) + 0x98U)
 #define CSID780_PXL_TS_CURR1_SOF(b)   ((b) + 0x9CU)
 #define CSID780_PXL_TS_PREV0_SOF(b)   ((b) + 0xA0U)
@@ -115,12 +124,17 @@ extern "C" {
 #define CSID780_PXL_TS_PREV0_EOF(b)   ((b) + 0xB0U)
 #define CSID780_PXL_TS_PREV1_EOF(b)   ((b) + 0xB4U)
 
-#define CSID780_PXL_CFG0_FMT_MEAS_EN  (1U << 1)
-#define CSID780_PXL_CFG0_TS_EN        (1U << 6)
+/* Exact IPP/PPP CFG0 & CFG1 bits verified from cam_ife_csid_ver2_init_config_pxl_path (0x89840..0x89b8c) */
+#define CSID780_PXL_CFG0_TS_EN        (1U << 6)   /* ipp_reg_info+0x180 = 6 */
+#define CSID780_PXL_CFG0_TS_STB_SOF   (2U << 8)   /* cmn_reg_info+0x198 = 2 << (+0x74 = 8) */
 #define CSID780_PXL_CFG0_TS_STB_EOF   (1U << 8)
-#define CSID780_PXL_CFG0_EN           (1U << 31)
-#define CSID780_PXL_CFG1_H_CROP_EN    (1U << 0)
-#define CSID780_PXL_CFG1_V_CROP_EN    (1U << 1)
+#define CSID780_PXL_CFG0_EN           (1U << 31)  /* cmn_reg_info+0x98 = 31 */
+#define CSID780_PXL_CFG1_FMT_MEAS_EN  (1U << 8)   /* ipp_reg_info+0x17c = 8 */
+#define CSID780_PXL_CFG1_H_CROP_EN    (1U << 12)  /* ipp_reg_info+0x158 = 12 */
+#define CSID780_PXL_CFG1_V_CROP_EN    (1U << 13)  /* ipp_reg_info+0x154 = 13 */
+#define CSID780_PXL_CFG1_PXL_EN       (1U << 14)  /* ipp_reg_info+0x164 = 14 (always set on IPP/PPP!) */
+#define CSID780_PXL_ERR_REC_CFG0_DEF  0x00000009U /* ipp_reg_info+0x1c0 (0x8) | +0x1c4 (0x1) */
+#define CSID780_PXL_FMT_MEAS_CFG0_EN  0x0000000CU /* cmn_reg_info+0x244 = 0xC */
 #define CSID780_PXL_CTRL_RESUME_FRAME 1U
 #define CSID780_PXL_CTRL_HALT_FRAME   2U
 #define CSID780_PXL_CTRL_HALT_IMMED   3U
