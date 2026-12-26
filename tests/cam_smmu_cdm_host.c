@@ -1205,7 +1205,7 @@ static void test_camnoc_qos_clocks_and_mm0(void)
  * Part 4: CSID2 + IPP/PPP + QTimer SOF Rollover Guard Tests
  * ========================================================================= */
 typedef struct FakeCsid2Hw {
-    uint32_t wrapper[3];
+    uint32_t wrapper[6];
     uint32_t regs[0xD00U / 4U];
     int      inject_rollover;
     uint32_t hi_reads;
@@ -1214,7 +1214,7 @@ typedef struct FakeCsid2Hw {
 static uint32_t csid2_mock_rd(void *ctx, uint32_t region, uint32_t off)
 {
     FakeCsid2Hw *f = (FakeCsid2Hw *)ctx;
-    if (region == QCOM_CAM_REG_CSID_WRAPPER) return (off < 12U) ? f->wrapper[off / 4U] : 0U;
+    if (region == QCOM_CAM_REG_CSID_WRAPPER) return (off < 24U) ? f->wrapper[off / 4U] : 0U;
     assert(region == QCOM_CAM_REG_CSID2);
     if (off == CSID780_HW_VERSION) return 0x07080000U;
     if (f->inject_rollover && off == CSID780_PXL_TS_CURR1_SOF(CSID780_IPP_BASE)) {
@@ -1233,7 +1233,7 @@ static void csid2_mock_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val
 {
     FakeCsid2Hw *f = (FakeCsid2Hw *)ctx;
     if (region == QCOM_CAM_REG_CSID_WRAPPER) {
-        if (off < 12U) f->wrapper[off / 4U] = val;
+        if (off < 24U) f->wrapper[off / 4U] = val;
         return;
     }
     assert(region == QCOM_CAM_REG_CSID2);
@@ -1282,6 +1282,19 @@ static void test_csid2_ipp_ppp_and_qtimer(void)
     ipp.last_line     = 2463U;
     assert(qcom_cam_csid_configure_pxl(&ops, QCOM_CAM_REG_CSID2, 2U, &ipp, 1, 1) == 0);
     assert(hw.wrapper[2] == CSID780_WRAPPER_OUTPUT_IFE_EN);
+    assert(hw.wrapper[5] == 0U); /* Single-IFE clears DUAL_SYNC_CFG */
+
+    /* Verify exact Xiaomi 13 Dual-IFE CSID_WRAPPER DUAL_SYNC_CFG (0x0201 Master, 0x0103 Slave) */
+    qcom_cam_csid_set_wrapper_cfg(&ops, 0U, 1U, 1U);
+    qcom_cam_csid_set_wrapper_cfg(&ops, 1U, 2U, 0U);
+    assert(hw.wrapper[0] == CSID780_WRAPPER_OUTPUT_IFE_EN);
+    assert(hw.wrapper[1] == CSID780_WRAPPER_OUTPUT_IFE_EN);
+    assert(hw.wrapper[CSID780_WRAPPER_DUAL_SYNC_CFG(0U) / 4U] == 0x00000201U);
+    assert(hw.wrapper[CSID780_WRAPPER_DUAL_SYNC_CFG(1U) / 4U] == 0x00000103U);
+    qcom_cam_csid_set_wrapper_cfg(&ops, 0U, 0U, 0U);
+    qcom_cam_csid_set_wrapper_cfg(&ops, 1U, 0U, 0U);
+    assert(hw.wrapper[CSID780_WRAPPER_DUAL_SYNC_CFG(0U) / 4U] == 0U);
+    assert(hw.wrapper[CSID780_WRAPPER_DUAL_SYNC_CFG(1U) / 4U] == 0U);
     assert(hw.regs[CSID780_RX_CFG0 / 4U] == 0x01302102U);
     assert(hw.regs[CSID780_RX_CFG1 / 4U] == (CSID780_RX_CFG1_MISR_EN | CSID780_RX_CFG1_ECC_EN));
     assert(hw.regs[CSID780_RX_IRQ_MASK / 4U] == CSID780_RX_IRQ_ERR_MASK);

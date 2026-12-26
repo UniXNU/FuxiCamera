@@ -1017,13 +1017,18 @@ uint32_t qcom_cam_ife780_wm_addr_cfg_off(uint8_t wm_id)
 int qcom_cam_ife780_emit_safe_bypass(QcomCamCdmBuf *buf)
 {
     if (!buf) return -1;
-    const uint32_t cnt = (uint32_t)(sizeof(kIfe780SafeBypassRegs) / sizeof(kIfe780SafeBypassRegs[0]));
-    QcomCamCdmRegPair pairs[sizeof(kIfe780SafeBypassRegs) / sizeof(kIfe780SafeBypassRegs[0])];
-    for (uint32_t i = 0U; i < cnt; i++) {
+    const uint32_t mod_cnt = (uint32_t)(sizeof(kIfe780SafeBypassRegs) / sizeof(kIfe780SafeBypassRegs[0]));
+    const uint32_t wm_cnt  = 20U; /* Disable stale BUS_WR WM[0..19] CFG registers on stream init */
+    QcomCamCdmRegPair pairs[(sizeof(kIfe780SafeBypassRegs) / sizeof(kIfe780SafeBypassRegs[0])) + 20U];
+    for (uint32_t i = 0U; i < mod_cnt; i++) {
         pairs[i].offset = kIfe780SafeBypassRegs[i];
         pairs[i].value  = 0U;
     }
-    return qcom_cam_cdm_emit_reg_random(buf, pairs, cnt);
+    for (uint32_t w = 0U; w < wm_cnt; w++) {
+        pairs[mod_cnt + w].offset = IFE780_WM_BASE(w) + IFE780_WM_CFG;
+        pairs[mod_cnt + w].value  = 0U;
+    }
+    return qcom_cam_cdm_emit_reg_random(buf, pairs, mod_cnt + wm_cnt);
 }
 
 static uint32_t ife780_mnds_interp_reso(uint32_t in_dim, uint32_t out_dim)
@@ -1481,10 +1486,17 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
         if (cfg->enable_fd_out) {
             const uint32_t fw = cfg->fd_out_w ? cfg->fd_out_w : IFE780_FD_DEFAULT_W;
             const uint32_t fh = cfg->fd_out_h ? cfg->fd_out_h : IFE780_FD_DEFAULT_H;
-            /* FD uses Y8 mono (fdconfigpreview.bin): chroma MNDS disabled */
+            const QcomCamIfe780StripeGeom *fd_sgeom = NULL;
+            QcomCamIfe780StripePlan fd_plan;
+            if (cfg->stripe_geom != NULL && cfg->dual_ife_stripe != 0U) {
+                if (qcom_cam_ife780_compute_stripes(cfg->in_w, cfg->in_h, fw, fh, 0, 1, &fd_plan) == 0) {
+                    fd_sgeom = (cfg->dual_ife_stripe == 2U) ? &fd_plan.right : &fd_plan.left;
+                }
+            }
+            /* FD uses Y8 mono (fdconfigpreview.bin): chroma MNDS disabled; Dual-IFE stripes FD_MNDS_Y! */
             rc = ife780_emit_output_path(buf, IFE780_PATH_FD_MNDS_Y, IFE780_PATH_FD_MNDS_C,
                                          IFE780_PATH_FD_RNDCLAMP, IFE780_PATH_FD_CROP,
-                                         cfg->in_w, cfg->in_h, fw, fh, 0, 0, NULL);
+                                         cfg->in_w, cfg->in_h, fw, fh, 0, 0, fd_sgeom);
             if (rc != 0) return rc;
         }
 
@@ -1818,8 +1830,9 @@ int qcom_cam_ife780_emit_video_full_ubwc_tp10(QcomCamCdmBuf *buf,
     return qcom_cam_ife780_emit_wm_config(buf, &wm_c);
 }
 
-int qcom_cam_ife780_emit_fd_y8(QcomCamCdmBuf *buf, uint64_t y_iova,
-                               uint32_t width, uint32_t height, uint32_t src_fps)
+int qcom_cam_ife780_emit_fd_y8_ex(QcomCamCdmBuf *buf, uint64_t y_iova,
+                                  uint32_t width, uint32_t height, uint32_t src_fps,
+                                  const QcomCamIfe780StripeGeom *opt_stripe)
 {
     if (!buf) return -1;
     const uint32_t w = width ? width : IFE780_FD_DEFAULT_W;
@@ -1843,8 +1856,9 @@ int qcom_cam_ife780_emit_fd_y8(QcomCamCdmBuf *buf, uint64_t y_iova,
     wm.wm_id             = (uint8_t)IFE780_WM_FD_Y;
     wm.fmt               = IFE780_FMT_LINEAR_Y8;
     wm.image_iova        = y_iova;
-    wm.width             = w;
+    wm.width             = opt_stripe ? (uint32_t)opt_stripe->out_w : w;
     wm.height            = h;
+    wm.h_init            = opt_stripe ? (uint32_t)opt_stripe->wm_h_init_y : 0U;
     wm.stride            = stride;
     wm.frame_bytes       = stride * h;
     wm.framedrop_period  = drop_per;
@@ -1855,6 +1869,12 @@ int qcom_cam_ife780_emit_fd_y8(QcomCamCdmBuf *buf, uint64_t y_iova,
     /* Explicitly disable WM[9] (FD_C) since FD operates in Y8 mono mode */
     uint32_t fd_c_off = 0U;
     return qcom_cam_cdm_emit_reg_cont(buf, IFE780_WM_BASE(IFE780_WM_FD_C) + IFE780_WM_CFG, &fd_c_off, 1U);
+}
+
+int qcom_cam_ife780_emit_fd_y8(QcomCamCdmBuf *buf, uint64_t y_iova,
+                               uint32_t width, uint32_t height, uint32_t src_fps)
+{
+    return qcom_cam_ife780_emit_fd_y8_ex(buf, y_iova, width, height, src_fps, NULL);
 }
 
 int qcom_cam_ife780_emit_comp_groups(QcomCamCdmBuf *buf,

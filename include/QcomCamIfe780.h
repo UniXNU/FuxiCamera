@@ -785,6 +785,9 @@ int      qcom_cam_ife780_emit_video_full_ubwc_tp10(QcomCamCdmBuf *buf,
                                                    QcomCamIfe780UbwcLayout *out_layout);
 int      qcom_cam_ife780_emit_fd_y8(QcomCamCdmBuf *buf, uint64_t y_iova,
                                     uint32_t width, uint32_t height, uint32_t src_fps);
+int      qcom_cam_ife780_emit_fd_y8_ex(QcomCamCdmBuf *buf, uint64_t y_iova,
+                                       uint32_t width, uint32_t height, uint32_t src_fps,
+                                       const QcomCamIfe780StripeGeom *opt_stripe);
 int      qcom_cam_ife780_emit_comp_groups(QcomCamCdmBuf *buf,
                                           const uint32_t group_wm_masks[IFE780_COMP_GROUP_COUNT],
                                           uint32_t irq_mask0, uint32_t irq_mask1);

@@ -510,7 +510,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         pcfg.enable_ltm_stats    = (!no_stats && hw->bufs.stats_iova != 0ULL) ? 1U : 0U;
         pcfg.enable_disp_out     = is_path_a ? 0U : 1U;
         pcfg.enable_vid_out      = is_path_a ? 1U : 0U;
-        pcfg.enable_fd_out       = (!no_stats && !is_sec && hw->bufs.stats_iova != 0ULL && in_w >= 640U && in_h >= 480U) ? 1U : 0U;
+        pcfg.enable_fd_out       = (!no_stats && hw->bufs.stats_iova != 0ULL && in_w >= 640U && in_h >= 480U) ? 1U : 0U;
         pcfg.dual_ife_stripe     = hw->route.is_dual_ife ? (is_sec ? 2U : 1U) : 0U;
         pcfg.disp_out_w          = out_w;
         pcfg.disp_out_h          = out_h;
@@ -607,21 +607,29 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
 
         /* TMP_CAMDBG: optional WM10 PIXEL_RAW tap before Demosaic */
         if ((dbgf & QCOM_CAM_DBG_ENABLE_WM10_RAW) != 0U && !is_sec && hw->bufs.tp10_iova[0] != 0ULL) {
+            const uint32_t w10_w = sgeom ? (uint32_t)sgeom->stripe_in_w : in_w;
             QcomCamIfe780WmCfg w10;
             pipe_zero(&w10, sizeof(w10));
             w10.wm_id       = (uint8_t)IFE780_WM_PIXEL_RAW;
             w10.fmt         = IFE780_FMT_LINEAR_Y8;
             w10.image_iova  = hw->bufs.tp10_iova[0];
-            w10.width       = in_w;
+            w10.width       = w10_w;
             w10.height      = in_h;
-            w10.stride      = (in_w + 15U) & ~15U;
+            w10.stride      = (w10_w + 15U) & ~15U;
             w10.frame_bytes = w10.stride * in_h;
             (void)qcom_cam_ife780_emit_wm_config(&cbuf, &w10);
         }
 
         if (pcfg.enable_fd_out) {
-            rc = qcom_cam_ife780_emit_fd_y8(&cbuf, hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_FD_Y8,
-                                            IFE780_FD_DEFAULT_W, IFE780_FD_DEFAULT_H, m->max_fps);
+            const QcomCamIfe780StripeGeom *fd_sgeom = NULL;
+            QcomCamIfe780StripePlan fd_plan;
+            if (hw->route.is_dual_ife &&
+                qcom_cam_ife780_compute_stripes(in_w, in_h, IFE780_FD_DEFAULT_W, IFE780_FD_DEFAULT_H,
+                                                0, 1, &fd_plan) == 0) {
+                fd_sgeom = is_sec ? &fd_plan.right : &fd_plan.left;
+            }
+            rc = qcom_cam_ife780_emit_fd_y8_ex(&cbuf, hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_FD_Y8,
+                                               IFE780_FD_DEFAULT_W, IFE780_FD_DEFAULT_H, m->max_fps, fd_sgeom);
             if (rc == 0) {
                 grp_masks[IFE780_COMP_GRP_FD] = (1U << IFE780_WM_FD_Y);
             }
@@ -2108,6 +2116,13 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
 
         for (uint32_t c = 0U; c < core_cnt; c++) {
             const QcomCamIfe780CoreDesc *core = (c == 0U) ? &hw->route.primary : &hw->route.secondary;
+            const uint8_t sync_mode = hw->route.is_dual_ife ? ((c == 0U) ? 1U : 2U) : 0U;
+            const uint8_t peer_idx  = hw->route.is_dual_ife
+                                          ? ((c == 0U) ? hw->route.secondary.ife_idx : hw->route.primary.ife_idx)
+                                          : 0U;
+            /* Exact cam_ife_csid_ver2_init_hw order: program CSID_WRAPPER IO_PATH_CFG0 + DUAL_SYNC_CFG
+             * BEFORE CSID/VFE reset and stream start so Master/Slave sync bus is active from Frame 0! */
+            qcom_cam_csid_set_wrapper_cfg(&p->ops, core->ife_idx, sync_mode, peer_idx);
             const uint32_t csid_bd = (c == 0U) ? pri_bd_mask : 0U;
             (void)qcom_cam_csid_reset_ex(&p->ops, core->csid_region, 0, 1, 0, 0U, csid_bd, &s->rst_done, &s->csid_ver);
             const int vrc = qcom_cam_ife780_reset(&p->ops, core->vfe_region);
@@ -2182,10 +2197,12 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
             if (hw->route.is_dual_ife) {
                 const QcomCamIfe780StripeGeom *sg = (c == 0U) ? &hw->stripe_plan.left : &hw->stripe_plan.right;
                 pxl.dual_sync_mode = (c == 0U) ? 1U : 2U; /* Master=1 (0x8->0x9), Slave=2 (0xC) */
+                pxl.dual_core_idx  = (c == 0U) ? hw->route.secondary.ife_idx : hw->route.primary.ife_idx;
                 pxl.first_pixel    = sg->csid_first_px;
                 pxl.last_pixel     = sg->csid_last_px;
             } else {
                 pxl.dual_sync_mode = 0U;
+                pxl.dual_core_idx  = 0U;
                 pxl.first_pixel    = 0U;
                 pxl.last_pixel     = (uint16_t)(m->raw_width - 1U);
             }
@@ -2354,6 +2371,8 @@ void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx)
         }
         if (hw->route.is_dual_ife) {
             qcom_cam_csid_stop_pxl(&p->ops, hw->route.secondary.csid_region, 0, 1);
+            qcom_cam_csid_set_wrapper_cfg(&p->ops, hw->route.secondary.ife_idx, 0U, 0U);
+            qcom_cam_csid_set_wrapper_cfg(&p->ops, hw->route.primary.ife_idx, 0U, 0U);
         }
     } else {
         qcom_cam_vfe_wm_stop_ex(&p->ops, hw->route.primary.vfe_region, 1, 0U);
