@@ -163,6 +163,11 @@ extern "C" {
 #define QCOM_CAM_DBG_UNMASK_WM_DONE   (1U << 11)/* Unmask BUS_IRQ_MASK_1 (0x07FFFFFF) to capture per-WM done IRQs */
 #define QCOM_CAM_DBG_NO_VID_WM        (1U << 12)/* TMP_CAMDBG: skip WM0/1 VIDEO_FULL so WM4/5 never shares scratch */
 #define QCOM_CAM_DBG_NO_DISP_WM       (1U << 13)/* TMP_CAMDBG: skip WM4/5 DISPLAY_FULL */
+#define QCOM_CAM_DBG_IPE_NO_TNR       (1U << 14)/* TMP_CAMDBG: disable TNR s4/s10 in IPE_CONFIG_IO/FP */
+#define QCOM_CAM_DBG_IPE_GOLDEN_FMT   (1U << 15)/* TMP_CAMDBG: match hal3_dump mf->formats [20,20,..,10,10] */
+#define QCOM_CAM_DBG_IPE_ICA_SKIP     (1U << 16)/* TMP_CAMDBG: arr_ica programType=0xFF SKIP */
+#define QCOM_CAM_DBG_IPE_NO_ICA_EN    (1U << 17)/* TMP_CAMDBG: set IpeIQSettings ICA1.isGridEnable=0 */
+#define QCOM_CAM_DBG_IPE_4PASS        (1U << 18)/* TMP_CAMDBG: build 4-pass IPE striping blob */
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,

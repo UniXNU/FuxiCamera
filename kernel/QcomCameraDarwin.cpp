@@ -3169,6 +3169,38 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
-    snprintf(out, cap, "usage: r|w|cfg|perf|mem|latch|rup|sweep|ipe|q2|ipecfg\n");
+    if (strcmp(tok[0], "ipefp") == 0) {
+        const uint8_t *va = gCam.hwWork[0].icp_work.va;
+        if (!va || gCam.hwWork[0].icp_work.bytes < QCOM_CAM_ICP_WORK_SLAB_BYTES) {
+            snprintf(out, cap, "err: icp_work not mapped\n");
+            return 0;
+        }
+        const uint32_t sb = QCOM_CAM_ICPW_SLOT_BASE(0u);
+        const QcomCamIpeFrameProcessData *d = &reinterpret_cast<const QcomCamIpeFrameProcess *>(va + sb + QCOM_CAM_ICPW_SLOT_IPE_FP)->cmdData;
+        const QcomCamIpeStripingOutMultiFrame *mf = reinterpret_cast<const QcomCamIpeStripingOutMultiFrame *>(va + sb + QCOM_CAM_ICPW_SLOT_IPE_STRIPE);
+        const QcomCamIcpCdmProgramArray *aica = reinterpret_cast<const QcomCamIcpCdmProgramArray *>(va + sb + QCOM_CAM_ICPW_SLOT_CDM_ARR_ICA);
+        const uint32_t *iqw = reinterpret_cast<const uint32_t *>(va + sb + QCOM_CAM_ICPW_SLOT_IPE_IQ);
+        const uint32_t *geow = reinterpret_cast<const uint32_t *>(&d->frameSets[0].icaGeoParameters);
+        uint32_t geo_nz = 0u;
+        for (uint32_t i = 0u; i < sizeof(QcomCamGeoIcaParameters) / 4u; i++) {
+            if (geow[i] != 0u) geo_nz++;
+        }
+        snprintf(out, cap,
+            "dbg=%#x op=%u batch=%u base=%#x pre=%#x post=%#x ica1=%#x t=%#x geo_nz=%u\n"
+            "mf: rec=%u np=%u fmts=[%d,%d,%d,%d,%d] p0=(fmtOff=%#x strOff=%#x n=%u rsc=%d)\n"
+            "iq: wh=%ux%u en=%u geom=%u fw=%u tf=%u/%u\n",
+            __atomic_load_n(&gCam.pipe.dbg_flags, __ATOMIC_ACQUIRE), d->frameOpMode, d->numFrameSetsInBatch,
+            d->cdmProgramArrayBase, d->cdmProgramArrayPreLtmAddr, d->cdmProgramArrayPostLtmAddr,
+            d->frameSets[0].cdmProgramArrayIca1Addr, aica->programs[0].programType, geo_nz,
+            mf->recalculate, mf->frame.numPassesUsed,
+            mf->formats[0], mf->formats[1], mf->formats[19], mf->formats[20], mf->formats[21],
+            mf->frame.passes[0].formatsArrayOffset, mf->frame.passes[0].stripesArrayOffset,
+            mf->frame.passes[0].numStripes, mf->frame.passes[0].right_stripe_count,
+            iqw[0], iqw[1], iqw[0x00B0u / 4u], iqw[0x00C0u / 4u], iqw[0x00C4u / 4u],
+            iqw[0x0578u / 4u], iqw[0x057Cu / 4u]);
+        return 0;
+    }
+
+    snprintf(out, cap, "usage: r|w|cfg|perf|mem|latch|rup|sweep|ipe|q2|ipecfg|ipefp\n");
     return 0;
 }

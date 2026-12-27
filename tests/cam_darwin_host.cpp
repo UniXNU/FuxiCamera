@@ -719,8 +719,9 @@ int main()
         assert(fp0 != fp1);
         assert(fp0->cmdData.cdmBufferSize == QCOM_CAM_ICPW_CAP_IPE_FW_CDM);
         assert(fp0->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_LTM_STATS].bufferPtr[0] == 0U);
-        assert(fp0->cmdData.frameSets[0].icaGeoParameters.ica1[0].outputWidthPixels  == 3840U);
-        assert(fp0->cmdData.frameSets[0].icaGeoParameters.ica1[0].outputHeightPixels == 2160U);
+        /* Golden Xiaomi 13 cam_packets.bin (4/4 cameras) & hal3_dump leave icaGeoParameters zeroed. */
+        assert(fp0->cmdData.frameSets[0].icaGeoParameters.ica1[0].outputWidthPixels  == 0U);
+        assert(fp0->cmdData.frameSets[0].icaGeoParameters.ica1[0].outputHeightPixels == 0U);
 
         const auto *smf0 = reinterpret_cast<const QcomCamIpeStripingOutMultiFrame *>(wslab + QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_STRIPE);
         assert(smf0->frame.passes[0].mndsPass[0].en == 0U && smf0->frame.passes[0].mndsPass[0].output_l == 0U);

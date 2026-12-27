@@ -1336,30 +1336,12 @@ int qcom_cam_ipe_build_frame_process(const QcomCamIpeMultiOutCfg *mo,
         qcom_cam_ipe_tnr_ring_bind(tnr_ring, fs, NULL);
     }
 
-    /* ICA1 & ICA2 per-frame CDM (relative byte offsets from cdmProgramArrayBase) + geometry */
+    /* ICA1 & ICA2 per-frame CDM (relative byte offsets from cdmProgramArrayBase).
+     * Golden Xiaomi 13 cam_packets.bin (4/4 cameras) AND hal3_dump leave fs->icaGeoParameters
+     * (fp+0x504..0x764) 100% zeroed — ICA geometry is supplied via IpeIQSettings and CDM. */
+    (void)ica1_cfg;
     fs->cdmProgramArrayIca1Addr = cdm_ica1_off;
     fs->cdmProgramArrayIca2Addr = cdm_ica2_off;
-    if (ica1_cfg && ica1_cfg->in_w > 0U && ica1_cfg->in_h > 0U &&
-        ica1_cfg->out_w > 0U && ica1_cfg->out_h > 0U) {
-        QcomCamIcaPassParameters *p = &fs->icaGeoParameters.ica1[0];
-        p->INPUT_FRAME_WIDTH_MINUS_1       = (uint32_t)(ica1_cfg->in_w - 1U);
-        p->INPUT_FRAME_HEIGHT_MINUS_1      = (uint32_t)(ica1_cfg->in_h - 1U);
-        p->OUTPUT_STRIP_HEIGHT_MINUS_1     = (uint32_t)(ica1_cfg->out_h - 1U);
-        p->CONTROLLER_VALID_WIDTH_MINUS_1  = (uint32_t)(ica1_cfg->in_w - 1U);
-        p->CONTROLLER_VALID_HEIGHT_MINUS_1 = (uint32_t)(ica1_cfg->in_h - 1U);
-        p->CTC_HALF_OUTPUT_FRAME_WIDTH     = (uint32_t)(ica1_cfg->out_w >> 1);
-        p->CTC_HALF_OUTPUT_FRAME_HEIGHT    = (uint32_t)(ica1_cfg->out_h >> 1);
-        p->CTC_O2V_SCALE_FACTOR_X          = qcom_cam_ica411_pack_fp18_6((int32_t)(((uint64_t)QCOM_CAM_ICA_VIRT_W << 16) / ica1_cfg->out_w));
-        p->CTC_O2V_SCALE_FACTOR_Y          = qcom_cam_ica411_pack_fp18_6((int32_t)(((uint64_t)QCOM_CAM_ICA_VIRT_H << 16) / ica1_cfg->out_h));
-        p->CTC_V2I_INV_SCALE_FACTOR_X      = qcom_cam_ica411_pack_fp18_6((int32_t)(((uint64_t)ica1_cfg->in_w << 16) / QCOM_CAM_ICA_VIRT_W));
-        p->CTC_V2I_INV_SCALE_FACTOR_Y      = qcom_cam_ica411_pack_fp18_6((int32_t)(((uint64_t)ica1_cfg->in_h << 16) / QCOM_CAM_ICA_VIRT_H));
-        p->CTC_V2I_OFFSET_X                = (uint32_t)(ica1_cfg->in_w >> 1);
-        p->CTC_V2I_OFFSET_Y                = (uint32_t)(ica1_cfg->in_h >> 1);
-        p->CTC_INPUT_COORD_PRECISION       = QCOM_CAM_ICA_COORD_PREC_S13_4;
-        p->outputWidthPixels               = ica1_cfg->out_w;
-        p->outputHeightPixels              = ica1_cfg->out_h;
-        p->forceWarpOn                     = 1U;
-    }
 
     return 0;
 }
