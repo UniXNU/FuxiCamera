@@ -2733,6 +2733,7 @@ int dbgLookupRegion(const char *name)
     if (strcmp(name, "icp") == 0)     return static_cast<int>(QCOM_CAM_REG_ICP_CSR);
     if (strcmp(name, "camcc") == 0)   return static_cast<int>(QCOM_CAM_REG_CAMCC);
     if (strcmp(name, "csiphy2") == 0) return static_cast<int>(QCOM_CAM_REG_CSIPHY2);
+    if (strcmp(name, "smmu") == 0)    return static_cast<int>(QCOM_CAM_REG_APPS_SMMU);
     return -1;
 }
 
@@ -3041,13 +3042,24 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         (void)qcom_cam_smmu_read_fault(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, 0, &fi);
         const uint32_t cb_fsr = fi.fsr;
         const uint32_t cb_syn = fi.fsynr0;
+        const uint32_t cb_sy1 = fi.fsynr1;
         const uint64_t cb_far = fi.far;
+        const QcomCamSmmuDomain &icp_dom = gCam.pipe.smmu.domains[QCOM_CAM_SMMU_CB_ICP];
+        const uint32_t cbb = icp_dom.cb_mmio_base;
+        const uint32_t cb_sctlr = gCam.pipe.smmu.initialized ? mmioRd32(&gCam, QCOM_CAM_REG_APPS_SMMU, cbb + QCOM_CAM_SMMU_CB_SCTLR) : 0u;
+        const uint32_t cb_tcr   = gCam.pipe.smmu.initialized ? mmioRd32(&gCam, QCOM_CAM_REG_APPS_SMMU, cbb + QCOM_CAM_SMMU_CB_TCR) : 0u;
+        const uint32_t cb_tt0l  = gCam.pipe.smmu.initialized ? mmioRd32(&gCam, QCOM_CAM_REG_APPS_SMMU, cbb + QCOM_CAM_SMMU_CB_TTBR0_LO) : 0u;
+        const uint32_t cb_tt0h  = gCam.pipe.smmu.initialized ? mmioRd32(&gCam, QCOM_CAM_REG_APPS_SMMU, cbb + QCOM_CAM_SMMU_CB_TTBR0_HI) : 0u;
+        const uint32_t gr_gfsr  = gCam.pipe.smmu.initialized ? mmioRd32(&gCam, QCOM_CAM_REG_APPS_SMMU, QCOM_CAM_SMMU_GR0_GFSR) : 0u;
+        const uint32_t gr_gfarl = gCam.pipe.smmu.initialized ? mmioRd32(&gCam, QCOM_CAM_REG_APPS_SMMU, QCOM_CAM_SMMU_GR0_GFAR_LO) : 0u;
+        const uint32_t gr_gfarh = gCam.pipe.smmu.initialized ? mmioRd32(&gCam, QCOM_CAM_REG_APPS_SMMU, QCOM_CAM_SMMU_GR0_GFAR_HI) : 0u;
         uint32_t pos = static_cast<uint32_t>(snprintf(out, cap,
             "path=%u icp_rdy=%u sys=%u sess=%u st=%u fwh=%#x inf=%u serr=%#x io_cfg=%u\n"
             "cnt: ife=%u ipe=%u zc=%u zcq=%u sdrop=%u cfg_cnt=%u sub_cnt=%u done_cnt=%u\n"
             "rc: cfg_rc=%d sub_rc=%d cfg_err=%#x done_err=%#x sreq=%#x creq=%#x\n"
             "buf: tp10=%#x work=%#x/%#x is_scr=%u y=%#x uv=%#x wh=%ux%u fmt=%#x\n"
-            "hfi: tx=%u rx=%u q0=%u/%u q1=%u/%u q2=%u/%u smmu_icp=%#x/%#x/%#llx\n",
+            "hfi: tx=%u rx=%u q0=%u/%u q1=%u/%u q2=%u/%u\n"
+            "smmu_icp: cb=%u asid=%u fsr=%#x s0=%#x s1=%#x far=%#llx sctlr=%#x tcr=%#x tt0=%#x:%08x gf=%#x/%#x:%08x\n",
             static_cast<unsigned>(hw.exec_path),
             gCam.pipe.icp_ready, gCam.pipe.icp.sys_init_done,
             sess, s_st, s_fw, s_if, s_er, hw.ipe_io_configured,
@@ -3072,7 +3084,9 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             __atomic_load_n(&gCam.pipe.dbg_ipe_tgt_fmt, __ATOMIC_RELAXED),
             gCam.pipe.icp.tx_packets, gCam.pipe.icp.rx_packets,
             qr[0], qw[0], qr[1], qw[1], qr[2], qw[2],
-            cb_fsr, cb_syn, static_cast<unsigned long long>(cb_far)));
+            fi.cb_idx, fi.asid, cb_fsr, cb_syn, cb_sy1,
+            static_cast<unsigned long long>(cb_far),
+            cb_sctlr, cb_tcr, cb_tt0h, cb_tt0l, gr_gfsr, gr_gfarh, gr_gfarl));
         if (gCam.pipe.icp.sfr_last_len > 0u && pos + 16u < cap) {
             pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "sfr: %s\n", gCam.pipe.icp.sfr_last_msg));
         }
@@ -3201,6 +3215,60 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
-    snprintf(out, cap, "usage: r|w|cfg|perf|mem|latch|rup|sweep|ipe|q2|ipecfg|ipefp\n");
+    if (strcmp(tok[0], "ipebuf") == 0) {
+        const uint8_t *va = gCam.hwWork[0].icp_work.va;
+        if (!va || gCam.hwWork[0].icp_work.bytes < QCOM_CAM_ICP_WORK_SLAB_BYTES) {
+            snprintf(out, cap, "err: icp_work not mapped\n");
+            return 0;
+        }
+        const uint32_t sb = QCOM_CAM_ICPW_SLOT_BASE(0u);
+        const QcomCamIpeFrameProcessData *d = &reinterpret_cast<const QcomCamIpeFrameProcess *>(va + sb + QCOM_CAM_ICPW_SLOT_IPE_FP)->cmdData;
+        const QcomCamIcpCdmProgramArray *aica = reinterpret_cast<const QcomCamIcpCdmProgramArray *>(va + sb + QCOM_CAM_ICPW_SLOT_CDM_ARR_ICA);
+        const QcomCamIcpCdmProgramArray *apre = reinterpret_cast<const QcomCamIcpCdmProgramArray *>(va + sb + QCOM_CAM_ICPW_SLOT_CDM_ARR_IQ + QCOM_CAM_ICPW_SLOT_CDM_ARR_PRELTM_OFF);
+        const uint32_t *icacdm = reinterpret_cast<const uint32_t *>(va + sb + QCOM_CAM_ICPW_SLOT_IPE_CDM_ICA);
+        const QcomCamIfe780UbwcLayout &lay = gCam.pipe.streams[0].hw.tp10_layout;
+        const QcomCamIcpFrameBuffers &b0 = d->frameSets[0].buffers[QCOM_CAM_IPE_IN_FULL];
+        const QcomCamIcpFrameBuffers &b8 = d->frameSets[0].buffers[QCOM_CAM_IPE_OUT_DISPLAY];
+        const QcomCamIcpFrameBuffers &b16 = d->frameSets[0].buffers[QCOM_CAM_IPE_IO_SCRATCH];
+        uint64_t pa = 0ull, pte = 0ull;
+        const int w_yd  = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, b0.bufferPtr[0], &pa, &pte);
+        const int w_uvd = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, b0.bufferPtr[1], &pa, &pte);
+        const int w_ym  = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, b0.metadataBufferPtr[0], &pa, &pte);
+        const int w_uvm = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, b0.metadataBufferPtr[1], &pa, &pte);
+        const int w_d8  = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, b8.bufferPtr[0], &pa, &pte);
+        const int w_s16 = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, b16.bufferPtr[0], &pa, &pte);
+        const int w_str = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, d->stripingLibOutAddr, &pa, &pte);
+        const int w_fw  = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, d->cdmBufferAddress, &pa, &pte);
+        snprintf(out, cap,
+            "fp: str=%#x iq=%#x cdm=%#x/%#x base=%#x\n"
+            "b0: yd=%#x uvd=%#x ym=%#x uvm=%#x\n"
+            "b8: y=%#x uv=%#x b16=%#x\n"
+            "lay: ym=%#x yd=%#x uvm=%#x uvd=%#x tot=%#x slot_b=%#x\n"
+            "walk: yd=%d uvd=%d ym=%d uvm=%d d8=%d s16=%d str=%d fw=%d\n"
+            "pre: n=%u b=%#x l=%#x t=%#x  ica: n=%u b=%#x l=%#x t=%#x\n"
+            "icacdm: %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
+            d->stripingLibOutAddr, d->iqSettingsAddr, d->cdmBufferAddress, d->cdmBufferSize, d->cdmProgramArrayBase,
+            b0.bufferPtr[0], b0.bufferPtr[1], b0.metadataBufferPtr[0], b0.metadataBufferPtr[1],
+            b8.bufferPtr[0], b8.bufferPtr[1], b16.bufferPtr[0],
+            lay.y_meta_size, lay.y_data_size, lay.uv_meta_size, lay.uv_data_size, lay.total_bytes,
+            gCam.pipe.streams[0].hw.bufs.tp10_slot_bytes,
+            w_yd, w_uvd, w_ym, w_uvm, w_d8, w_s16, w_str, w_fw,
+            apre->numPrograms, apre->programs[0].base, apre->programs[0].lenAndReserved, apre->programs[0].programType,
+            aica->numPrograms, aica->programs[0].base, aica->programs[0].lenAndReserved, aica->programs[0].programType,
+            icacdm[0], icacdm[1], icacdm[2], icacdm[3], icacdm[4], icacdm[5], icacdm[6], icacdm[7], icacdm[8]);
+        return 0;
+    }
+
+    if (strcmp(tok[0], "iperetry") == 0) {
+        QcomCamSmmuFaultInfo fi{};
+        (void)qcom_cam_smmu_read_fault(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, 1, &fi);
+        __atomic_store_n(&gCam.pipe.dbg_ipe_done_cnt, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&gCam.pipe.dbg_ipe_done_err, 0u, __ATOMIC_RELEASE);
+        snprintf(out, cap, "cleared fsr=%#x far=%#llx retry ok\n",
+                 fi.fsr, static_cast<unsigned long long>(fi.far));
+        return 0;
+    }
+
+    snprintf(out, cap, "usage: r|w|cfg|perf|mem|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry\n");
     return 0;
 }
