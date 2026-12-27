@@ -3473,36 +3473,40 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         memcpy(bl_va + 0x2800u, kM14LtmF,  sizeof(kM14LtmF));
         memcpy(bl_va + 0x2A00u, kM14Ltm4,  sizeof(kM14Ltm4));
         memcpy(bl_va + 0x2C00u, kM14Ltm16, sizeof(kM14Ltm16));
-        /* Populate CDMProgramArrays at exact R21/R26 offsets & programTypes relative to cb_iova */
+        /* Populate CDMProgramArrays via typed 24-byte QcomCamIcpCdmProgram (DIE 0x257c4) */
         auto set_prog = [&](uint32_t arr_off, uint32_t nprog, uint32_t idx, uint32_t base, uint32_t blen, uint32_t ptype) {
-            uint32_t *a = reinterpret_cast<uint32_t *>(cb_va + arr_off);
-            a[1] = nprog;
-            a[2 + idx * 3u] = base;
-            a[3 + idx * 3u] = QCOM_CAM_ICP_CDM_PACK_LEN(blen);
-            a[4 + idx * 3u] = ptype;
+            auto *pa = reinterpret_cast<QcomCamIcpCdmProgramArray *>(cb_va + arr_off);
+            pa->allocator = 0u;
+            pa->numPrograms = nprog;
+            pa->programs[idx].base = base;
+            pa->programs[idx].lenAndReserved = QCOM_CAM_ICP_CDM_PACK_LEN(blen);
+            pa->programs[idx].programType = ptype;
+            pa->programs[idx].uID = 0u;
+            pa->programs[idx].hasSingleReg = 0u;
+            pa->programs[idx].bufferAllocatedInternally = 0u;
         };
-        set_prog(0x100u, 4u, 0u, bl_iova + 0x0000u, static_cast<uint32_t>(sizeof(kM14Pre0)),  0x48u);
-        set_prog(0x100u, 4u, 2u, bl_iova + 0x0200u, static_cast<uint32_t>(sizeof(kM14Pre2)),  0xFFu);
-        set_prog(0x198u, 5u, 0u, bl_iova + 0x0400u, static_cast<uint32_t>(sizeof(kM14Pst0)),  0x48u);
-        set_prog(0x198u, 5u, 2u, bl_iova + 0x0A00u, static_cast<uint32_t>(sizeof(kM14Pst2)),  0x12u);
-        set_prog(0x198u, 5u, 4u, bl_iova + 0x0C00u, static_cast<uint32_t>(sizeof(kM14Pst4)),  0x13u);
+        set_prog(0x100u, 2u, 0u, bl_iova + 0x0000u, static_cast<uint32_t>(sizeof(kM14Pre0)),  0x48u);
+        set_prog(0x100u, 2u, 1u, bl_iova + 0x0200u, static_cast<uint32_t>(sizeof(kM14Pre2)),  0xFFu);
+        set_prog(0x198u, 3u, 0u, bl_iova + 0x0400u, static_cast<uint32_t>(sizeof(kM14Pst0)),  0x48u);
+        set_prog(0x198u, 3u, 1u, bl_iova + 0x0A00u, static_cast<uint32_t>(sizeof(kM14Pst2)),  0x12u);
+        set_prog(0x198u, 3u, 2u, bl_iova + 0x0C00u, static_cast<uint32_t>(sizeof(kM14Pst4)),  0x13u);
         set_prog(0x330u, 1u, 0u, bl_iova + 0x0E00u, static_cast<uint32_t>(sizeof(kM14Ic1)),   0xFFu);
         set_prog(0x350u, 1u, 0u, bl_iova + 0x3000u, 0x24u, 0xFFu);
-        set_prog(0x370u, 3u, 0u, bl_iova + 0x3000u, 0x120u, 0xFFu);
-        set_prog(0x3c0u, 3u, 0u, bl_iova + 0x3000u, 0x120u, 0xFFu);
-        set_prog(0x410u, 3u, 0u, bl_iova + 0x3000u, 0x120u, 0xFFu);
-        set_prog(0xa80u, 2u, 0u, bl_iova + 0x2800u, static_cast<uint32_t>(sizeof(kM14LtmF)),  0x48u);
-        set_prog(0xab8u, 2u, 0u, bl_iova + 0x2A00u, static_cast<uint32_t>(sizeof(kM14Ltm4)),  0x48u);
-        set_prog(0xaf0u, 2u, 0u, bl_iova + 0x2C00u, static_cast<uint32_t>(sizeof(kM14Ltm16)), 0x48u);
-        set_prog(0xb28u, 2u, 0u, bl_iova + 0x3000u, 0xE8u, 0xFFu);
-        set_prog(0xd48u, 2u, 0u, bl_iova + 0x1000u, static_cast<uint32_t>(sizeof(kM14AnrF)),  0x42u);
-        set_prog(0xd80u, 2u, 0u, bl_iova + 0x1800u, static_cast<uint32_t>(sizeof(kM14Anr4)),  0x42u);
-        set_prog(0xdb8u, 2u, 0u, bl_iova + 0x2000u, static_cast<uint32_t>(sizeof(kM14Anr16)), 0x42u);
-        set_prog(0xdf0u, 2u, 0u, bl_iova + 0x3000u, 0x5DCu, 0xFFu);
-        set_prog(0xe28u, 2u, 0u, bl_iova + 0x3000u, 0x234u, 0xFFu);
-        set_prog(0xe60u, 2u, 0u, bl_iova + 0x3000u, 0x234u, 0xFFu);
-        set_prog(0xe98u, 2u, 0u, bl_iova + 0x3000u, 0x234u, 0xFFu);
-        set_prog(0xed0u, 2u, 0u, bl_iova + 0x3000u, 0x234u, 0xFFu);
+        set_prog(0x370u, 1u, 0u, bl_iova + 0x3000u, 0x120u, 0xFFu);
+        set_prog(0x3c0u, 1u, 0u, bl_iova + 0x3000u, 0x120u, 0xFFu);
+        set_prog(0x410u, 1u, 0u, bl_iova + 0x3000u, 0x120u, 0xFFu);
+        set_prog(0xa80u, 1u, 0u, bl_iova + 0x2800u, static_cast<uint32_t>(sizeof(kM14LtmF)),  0x48u);
+        set_prog(0xab8u, 1u, 0u, bl_iova + 0x2A00u, static_cast<uint32_t>(sizeof(kM14Ltm4)),  0x48u);
+        set_prog(0xaf0u, 1u, 0u, bl_iova + 0x2C00u, static_cast<uint32_t>(sizeof(kM14Ltm16)), 0x48u);
+        set_prog(0xb28u, 1u, 0u, bl_iova + 0x3000u, 0xE8u, 0xFFu);
+        set_prog(0xd48u, 1u, 0u, bl_iova + 0x1000u, static_cast<uint32_t>(sizeof(kM14AnrF)),  0x42u);
+        set_prog(0xd80u, 1u, 0u, bl_iova + 0x1800u, static_cast<uint32_t>(sizeof(kM14Anr4)),  0x42u);
+        set_prog(0xdb8u, 1u, 0u, bl_iova + 0x2000u, static_cast<uint32_t>(sizeof(kM14Anr16)), 0x42u);
+        set_prog(0xdf0u, 1u, 0u, bl_iova + 0x3000u, 0x5DCu, 0xFFu);
+        set_prog(0xe28u, 1u, 0u, bl_iova + 0x3000u, 0x234u, 0xFFu);
+        set_prog(0xe60u, 1u, 0u, bl_iova + 0x3000u, 0x234u, 0xFFu);
+        set_prog(0xe98u, 1u, 0u, bl_iova + 0x3000u, 0x234u, 0xFFu);
+        set_prog(0xed0u, 1u, 0u, bl_iova + 0x3000u, 0x234u, 0xFFu);
         /* Zero DS4/DS16/OUT_DISPLAY slices in tp10[0] (keep IN_FULL zero/valid UBWC4 solid tile) */
         memset(tva, 0, 0xAC0000u);
         /* Populate exact R21 FP with relocated SHARED ptrs and real IOVA>>8 buf ptrs */
