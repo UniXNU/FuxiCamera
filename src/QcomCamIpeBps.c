@@ -1831,12 +1831,18 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
     mf->frame.numPassesUsed = passes;
     mf->stripingOutSize     = total_bytes;
     if (passes == 3U) {
-        /* R22 MFT (mf->ispConfig +0x2fa4): pyramid dimensions & output trailer */
+        /* R22/M14/M19 MFT (mf->ispConfig +0x2fa4): pyramid dimensions, scale ratios & output trailer */
         uint32_t *ic = (uint32_t *)(void *)mf->ispConfig;
         const uint32_t w4 = full_w / 4U, h4 = full_h / 4U;
         const uint32_t w16 = full_w / 16U, h16 = full_h / 16U;
         const uint32_t w64 = (full_w / 64U) ? (full_w / 64U) : 2U;
         const uint32_t h64 = (full_h / 64U) ? (full_h / 64U) : 2U;
+        const uint32_t dw = (cfg->disp_width  > 0U) ? cfg->disp_width  : full_w;
+        const uint32_t dh = (cfg->disp_height > 0U) ? cfg->disp_height : full_h;
+        const uint32_t vw = (cfg->video_width  > 0U) ? cfg->video_width  : full_w;
+        const uint32_t vh = (cfg->video_height > 0U) ? cfg->video_height : full_h;
+        ic[(0x0008U - 4U) / 4U] = 8U;
+        ic[(0x000CU - 4U) / 4U] = 8U;
         ic[(0x0028U - 4U) / 4U] = full_w;  ic[(0x002CU - 4U) / 4U] = full_h;
         ic[(0x0038U - 4U) / 4U] = full_w;  ic[(0x003CU - 4U) / 4U] = full_h;
         ic[(0x0040U - 4U) / 4U] = full_w;  ic[(0x0044U - 4U) / 4U] = full_h;
@@ -1865,8 +1871,20 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
         ic[(0x0170U - 4U) / 4U] = full_w;  ic[(0x0174U - 4U) / 4U] = full_h;
         ic[(0x0178U - 4U) / 4U] = full_w;  ic[(0x017CU - 4U) / 4U] = full_h;
         ic[(0x0188U - 4U) / 4U] = full_w;  ic[(0x018CU - 4U) / 4U] = full_h;
-        mf->stripingOutMultiFrameOffset = total_bytes;
-        mf->stripingOutOffset[0]        = total_bytes;
+        /* M14 (+0x3214..+0x3234): VIDEO/DISP Q21 scale ratios & interp_reso=3 (M19 1:1=0x00200000, M14 6x=0x00c00000) */
+        ic[(0x0270U - 4U) / 4U] = (cfg->video_width > 0U && cfg->video_height > 0U) ? 1U : 0U;
+        ic[(0x0274U - 4U) / 4U] = (uint32_t)(((uint64_t)full_w << 21) / (uint64_t)vw);
+        ic[(0x0278U - 4U) / 4U] = (uint32_t)(((uint64_t)full_h << 21) / (uint64_t)vh);
+        ic[(0x027CU - 4U) / 4U] = 3U;
+        ic[(0x0280U - 4U) / 4U] = 3U;
+        ic[(0x0288U - 4U) / 4U] = (uint32_t)(((uint64_t)full_w << 21) / (uint64_t)dw);
+        ic[(0x028CU - 4U) / 4U] = (uint32_t)(((uint64_t)full_h << 21) / (uint64_t)dh);
+        ic[(0x0290U - 4U) / 4U] = 3U;
+        ic[(0x0294U - 4U) / 4U] = 3U;
+        /* M14 (+0x324c): hdr_bytes (0x3268) + numStripesMax (22) * sizeof(Stripe) (0x8F8) = 0xF7B8 */
+        const uint32_t mf_end_off = hdr_bytes + (uint32_t)mf->numStripesMax * (uint32_t)sizeof(QcomCamIpeStripingOutStripe);
+        mf->stripingOutMultiFrameOffset = mf_end_off;
+        mf->stripingOutOffset[0]        = mf_end_off;
     }
 
     uint32_t stripe_cursor = hdr_bytes;
@@ -1984,23 +2002,25 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
             const uint32_t disp_h_c = (disp_h > 1U) ? (disp_h >> 1) : 1U;
             const uint32_t vid_h_c  = (vid_h  > 1U) ? (vid_h  >> 1) : 1U;
             const uint32_t app_h_c  = (app_h  > 1U) ? (app_h  >> 1) : 1U;
+            /* R23 P0/P1 & M18 P2: unused/non-output ports keep 1:1 (ph, ph, en=0, step=0x00200000),
+             * NO 2:1 chroma downscale! */
             if (vid_on || passes == 3U) {
                 pp->cropPass[6U].enable = 1; pp->cropPass[6U].lastOut = (int16_t)(vid_h - 1U);
-                pp->cropPass[7U].enable = 1; pp->cropPass[7U].lastOut = (int16_t)(vid_h_c - 1U);
-                fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y], ph, vid_h,   0U, 0U, vid_h,   0U);
-                fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C], ph, vid_h_c, 0U, 0U, vid_h_c, 0U);
+                pp->cropPass[7U].enable = 1; pp->cropPass[7U].lastOut = (int16_t)((vid_on ? vid_h_c : (ph >> 1)) - 1U);
+                fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y], ph, vid_on ? vid_h   : ph, 0U, 0U, vid_on ? vid_h   : ph, 0U);
+                fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C], ph, vid_on ? vid_h_c : ph, 0U, 0U, vid_on ? vid_h_c : ph, 0U);
             }
             if (disp_on || passes == 3U) {
                 pp->cropPass[8U].enable = 1; pp->cropPass[8U].lastOut = (int16_t)(disp_h - 1U);
-                pp->cropPass[9U].enable = 1; pp->cropPass[9U].lastOut = (int16_t)(disp_h_c - 1U);
-                fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y], ph, disp_h,   0U, 0U, disp_h,   0U);
-                fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C], ph, disp_h_c, 0U, 0U, disp_h_c, 0U);
+                pp->cropPass[9U].enable = 1; pp->cropPass[9U].lastOut = (int16_t)((disp_on ? disp_h_c : (ph >> 1)) - 1U);
+                fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y], ph, disp_on ? disp_h   : ph, 0U, 0U, disp_on ? disp_h   : ph, 0U);
+                fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C], ph, disp_on ? disp_h_c : ph, 0U, 0U, disp_on ? disp_h_c : ph, 0U);
             }
             if (app_on || passes == 3U) {
                 pp->cropPass[10U].enable = 1; pp->cropPass[10U].lastOut = (int16_t)(app_h - 1U);
-                pp->cropPass[11U].enable = 1; pp->cropPass[11U].lastOut = (int16_t)(app_h_c - 1U);
-                fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_Y], ph, app_h,   0U, 0U, app_h,   0U);
-                fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_C], ph, app_h_c, 0U, 0U, app_h_c, 0U);
+                pp->cropPass[11U].enable = 1; pp->cropPass[11U].lastOut = (int16_t)((app_on ? app_h_c : (ph >> 1)) - 1U);
+                fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_Y], ph, app_on ? app_h   : ph, 0U, 0U, app_on ? app_h   : ph, 0U);
+                fill_mnds_1d(&pp->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_C], ph, app_on ? app_h_c : ph, 0U, 0U, app_on ? app_h_c : ph, 0U);
             }
             pp->cropPass[13U].enable = 1; pp->cropPass[13U].lastOut = (int16_t)(ph - 1U);
         }
@@ -2086,23 +2106,22 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
                 }
                 st->qosIPEcounter = iw * ph;
                 st->mfhdr_ltm_rgb_in_width = 1U;
-                /* Stripe module1d (+0x0ac..+0x287) */
+                /* Stripe module1d (+0x0ac..+0x287): verified bit-exact on R23 S2_0/S2_6 & M18 S0 */
                 uint32_t *sm = (uint32_t *)(void *)st->module1d;
                 const uint32_t iw1 = (iw > 0U) ? (iw - 1U) : 0U;
-                const uint32_t ltm_end = (ltm_w > 0U) ? (ltm_w - 1U) : 0U;
-                const uint32_t left_skip = sp->is_first ? 0U : 16U;
-                const uint32_t right_skip = sp->is_last ? 0U : 16U;
-                const uint32_t ltm_out_s = sp->is_first ? 0U : 16U;
-                const uint32_t ltm_out_e = (iw > right_skip + 1U) ? (iw - right_skip - 1U) : iw1;
+                const uint32_t cw_s = (uint32_t)(sp->out_last - sp->out_first + 1U);
+                const uint32_t cw1  = (cw_s > 0U) ? (cw_s - 1U) : 0U;
+                const uint32_t right_ext_3c = cw1 + (sp->is_last ? 0U : 0U) + 10U;
+                const uint32_t right_ext_4c = cw1 + (sp->is_first ? 10U : 14U);
                 sm[0x024U / 4U] = 1U;
-                sm[0x028U / 4U] = (p == 0U) ? (iw1 << 16) : ((ltm_end - left_skip) << 16);
-                sm[0x03CU / 4U] = ((ltm_out_e) << 16) | 1U;
-                sm[0x040U / 4U] = (p == 0U) ? 0x0001FFFFU : 0x00010001U;
+                sm[0x028U / 4U] = (p == 0U) ? (iw1 << 16) : (cw1 << 16);
+                sm[0x03CU / 4U] = (p == 0U) ? ((iw1 << 16) | 1U) : ((right_ext_3c << 16) | 1U);
+                sm[0x040U / 4U] = (p == 0U || sp->is_first) ? 0x0001FFFFU : 0x00010001U;
                 sm[0x044U / 4U] = 0x00180000U;
                 sm[0x048U / 4U] = 1U;
-                sm[0x04CU / 4U] = (p == 0U) ? (iw1 << 16) : ((ltm_out_e << 16) | (sp->is_first ? 0U : 4U));
+                sm[0x04CU / 4U] = (p == 0U) ? (iw1 << 16) : ((right_ext_4c << 16) | (sp->is_first ? 0U : 4U));
                 sm[0x054U / 4U] = 1U;
-                sm[0x058U / 4U] = ((ltm_out_e >> 1) << 16);
+                sm[0x058U / 4U] = (p == 0U) ? ((iw1 >> 1) << 16) : ((right_ext_4c >> 1) << 16);
                 sm[0x0F8U / 4U] = cell_w << 16;
                 sm[0x0FCU / 4U] = (ip_c << 16) | inv_cell;
                 sm[0x100U / 4U] = (ip_p << 16) | ip_d;
@@ -2116,7 +2135,8 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
                     sm[0x160U / 4U] = 0x00020000U;
                     sm[0x164U / 4U] = ltm_w + (sp->is_last ? 0U : 1U);
                 }
-                (void)ltm_out_s;
+                /* Remove unused ltm_out_s reference */
+                (void)0;
                 /* anrStripeParams (+0x288..+0x2d3) */
                 const uint32_t anr_in = sp->is_first ? 0U : ((uint32_t)sp->in_first + 4U);
                 const uint32_t anr_left = sp->is_first ? 0U : (sp->is_last ? 2U : 4U);
@@ -2160,7 +2180,7 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
                 *(uint32_t *)(void *)(st->tailMid + 0x06CU) = 0x00020000U;
                 *(uint32_t *)(void *)(st->tailMid + 0x070U) = 1U;
                 *(uint32_t *)(void *)(st->tailMid + 0x078U) = 1U;
-                *(uint32_t *)(void *)(st->tailMid + 0x0A0U) = (p == 0U) ? 0x00000100U : ((ip_s << 16) | 1U);
+                *(uint32_t *)(void *)(st->tailMid + 0x0A0U) = (p == 0U) ? 0x00000100U : ((ip_s << 16) | ((p == 1U) ? 0x0101U : 0x0001U));
                 *(uint32_t *)(void *)(st->tailMid + 0x0A4U) = (p == 0U) ? 0U : (((ltm_w + 3U) / 4U) << 16);
                 *(uint32_t *)(void *)(st->tailMid + 0x0A8U) = ltm_w;
             }
@@ -2175,22 +2195,22 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
                 const uint32_t app_len_c  = (app_len  > 1U) ? (app_len  >> 1) : 1U;
 
                 if (vid_on || passes == 3U) {
-                    st->cropStripe[6U].enable = 1; st->cropStripe[6U].lastOut = (int16_t)(vid_len - 1U);
-                    st->cropStripe[7U].enable = 1; st->cropStripe[7U].lastOut = (int16_t)(vid_len_c - 1U);
-                    fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y], core_w, vid_len,   0U, 0U, vid_len,   0U);
-                    fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C], core_w, vid_len_c, 0U, 0U, vid_len_c, 0U);
+                    st->cropStripe[6U].enable = 1; st->cropStripe[6U].lastOut = (int16_t)((vid_on ? vid_len : core_w) - 1U);
+                    st->cropStripe[7U].enable = 1; st->cropStripe[7U].lastOut = (int16_t)((vid_on ? vid_len_c : (core_w >> 1)) - 1U);
+                    fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y], core_w, vid_on ? vid_len   : core_w, 0U, 0U, vid_on ? vid_len   : core_w, 0U);
+                    fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C], core_w, vid_on ? vid_len_c : core_w, 0U, 0U, vid_on ? vid_len_c : core_w, 0U);
                 }
                 if (disp_on || passes == 3U) {
-                    st->cropStripe[8U].enable = 1; st->cropStripe[8U].lastOut = (int16_t)(disp_len - 1U);
-                    st->cropStripe[9U].enable = 1; st->cropStripe[9U].lastOut = (int16_t)(disp_len_c - 1U);
-                    fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_DISP_Y], core_w, disp_len,   0U, 0U, disp_len,   0U);
-                    fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_DISP_C], core_w, disp_len_c, 0U, 0U, disp_len_c, 0U);
+                    st->cropStripe[8U].enable = 1; st->cropStripe[8U].lastOut = (int16_t)((disp_on ? disp_len : core_w) - 1U);
+                    st->cropStripe[9U].enable = 1; st->cropStripe[9U].lastOut = (int16_t)((disp_on ? disp_len_c : (core_w >> 1)) - 1U);
+                    fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_DISP_Y], core_w, disp_on ? disp_len   : core_w, 0U, 0U, disp_on ? disp_len   : core_w, 0U);
+                    fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_DISP_C], core_w, disp_on ? disp_len_c : core_w, 0U, 0U, disp_on ? disp_len_c : core_w, 0U);
                 }
                 if (app_on || passes == 3U) {
-                    st->cropStripe[10U].enable = 1; st->cropStripe[10U].lastOut = (int16_t)(app_len - 1U);
-                    st->cropStripe[11U].enable = 1; st->cropStripe[11U].lastOut = (int16_t)(app_len_c - 1U);
-                    fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_APP_Y], core_w, app_len,   0U, 0U, app_len,   0U);
-                    fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_APP_C], core_w, app_len_c, 0U, 0U, app_len_c, 0U);
+                    st->cropStripe[10U].enable = 1; st->cropStripe[10U].lastOut = (int16_t)((app_on ? app_len : core_w) - 1U);
+                    st->cropStripe[11U].enable = 1; st->cropStripe[11U].lastOut = (int16_t)((app_on ? app_len_c : (core_w >> 1)) - 1U);
+                    fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_APP_Y], core_w, app_on ? app_len   : core_w, 0U, 0U, app_on ? app_len   : core_w, 0U);
+                    fill_mnds_1d(&st->mndsStripe[QCOM_CAM_IPE_MNDS_IDX_APP_C], core_w, app_on ? app_len_c : core_w, 0U, 0U, app_on ? app_len_c : core_w, 0U);
                 }
                 st->cropStripe[13U].lastOut = (int16_t)(core_w - 1U);
             }
