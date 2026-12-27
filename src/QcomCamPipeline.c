@@ -1629,11 +1629,12 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     iqp.color_std       = pipeline_ipe_color_std(&s->isp_cfg, target->pixel_format);
     iqp.analog_gain_q8  = s->ae.cur_gain_q8 ? s->ae.cur_gain_q8 : 256U;
     iqp.lux_idx         = s->ae.lux_idx;
-    iqp.anr_enable      = min_iq ? 0U : s->isp_cfg.use_anr;
+    /* Match R22 IQ + R28 active ANR/LTM/ASF BLs unconditionally unless MIN_IQ is requested. */
+    iqp.anr_enable      = min_iq ? 0U : 1U;
     iqp.tf_enable       = (uint8_t)tnr_en;
     iqp.tf_invalid_ref  = (!tnr_en || hw->tnr_ring.valid_count == 0U) ? 1U : 0U;
-    iqp.ltm_enable      = min_iq ? 0U : s->isp_cfg.use_ltm;
-    iqp.asf_enable      = min_iq ? 0U : s->isp_cfg.use_asf;
+    iqp.ltm_enable      = min_iq ? 0U : 1U;
+    iqp.asf_enable      = min_iq ? 0U : 1U;
     iqp.ica_enable      = 0U; /* Matches R22 IQ +0x00b0=0 and R26 ARR IC1=SKIP (0xFF) */
     iqp.ica_rotation_en = (wcfg.roll_deg == 90U || wcfg.roll_deg == 270U) ? 1U : 0U;
     iqp.ica_grid_geom   = wcfg.grid_geometry;
