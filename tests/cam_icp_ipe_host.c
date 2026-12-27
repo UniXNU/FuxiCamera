@@ -1072,7 +1072,11 @@ static void test_ipe_bps_striping_continuity(void)
     const QcomCamIpeStripingOutMultiFrame *imf = (const QcomCamIpeStripingOutMultiFrame *)blob;
     assert(imf->frame.numPassesUsed == 4U);
     assert(imf->frame.passes[0].numStripes == 35U);
-    assert(imf->frame.passes[0].stripesArrayOffset == sizeof(QcomCamIpeStripingOutMultiFrame));
+    const uint32_t p0_off = (uint32_t)offsetof(QcomCamIpeStripingOutMultiFrame, frame.passes[0]);
+    const uint32_t p0_fmt_off = (uint32_t)offsetof(QcomCamIpeStripingOutMultiFrame, formats);
+    const uint32_t hdr_aligned = ((uint32_t)sizeof(QcomCamIpeStripingOutMultiFrame) + 7U) & ~7U;
+    assert(imf->frame.passes[0].stripesArrayOffset == (hdr_aligned - p0_off));
+    assert(imf->frame.passes[0].formatsArrayOffset == (p0_off - p0_fmt_off));
     assert(imf->totalSize == total_b);
 
     /* P0-2 / P0-3: Verify authentic DWARF lineRange[42][2], pixelRange[42][2], striping ports 20/21/30,
@@ -1107,7 +1111,7 @@ static void test_ipe_bps_striping_continuity(void)
     assert(p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_Y].en == 1U && p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_Y].output_l == 480U);
     assert(p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_C].en == 1U && p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_C].output_l == 240U);
 
-    const QcomCamIpeStripingOutStripe *ist = (const QcomCamIpeStripingOutStripe *)(blob + p0->stripesArrayOffset);
+    const QcomCamIpeStripingOutStripe *ist = (const QcomCamIpeStripingOutStripe *)((const uint8_t *)p0 + p0->stripesArrayOffset);
     for (uint32_t s = 0U; s < full_ns; s++) {
         /* Fetch ports 0..19 carry halo-expanded input spans; write ports 20/21/30 tile scaled outputs seamlessly! */
         assert(ist[s].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_MAIN_FETCH][0] <= ist[s].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][0]);
@@ -1149,7 +1153,7 @@ static void test_ipe_bps_striping_continuity(void)
     scfg.ica_rotation_en = 1U;
     assert(qcom_cam_ipe_build_striping_blob(&scfg, blob, 131072U, &total_b, &full_ns) == 0);
     assert(full_ns == 9U);
-    assert(total_b == (uint32_t)(sizeof(QcomCamIpeStripingOutMultiFrame) + 9U * sizeof(QcomCamIpeStripingOutStripe)));
+    assert(total_b == (uint32_t)(hdr_aligned + 9U * sizeof(QcomCamIpeStripingOutStripe)));
 
     /* BPS 50MP striping blob (verify authentic DWARF lineRange[7][2] & pixelRange[7][2]) */
     scfg.in_width        = 8192U;
