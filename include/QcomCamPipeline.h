@@ -182,6 +182,24 @@ extern "C" {
 #define QCOM_CAM_DBG_IPE_SWAP_DV      (1U << 30)/* TMP_CAMDBG: swap DISP(20)/VIDEO(21) port indices matching golden p2 */
 #define QCOM_CAM_DBG_IPE_OLD_MNDS     (1U << 31)/* TMP_CAMDBG: restore PR#88 chroma in_len>>1 + pw/pixel_offset MNDS */
 
+/* TMP_CAMDBG second bank (camdbg cfg2 <hex>) for single-boot isolation of PR#91 vs PR#94 + M14/M15 fields */
+#define QCOM_CAM_DBG2_NO_MOD1D        (1U << 0)  /* zero pass/stripe module1d */
+#define QCOM_CAM_DBG2_RECALC_0        (1U << 1)  /* mf->recalculate = 0 */
+#define QCOM_CAM_DBG2_NO_CS89         (1U << 2)  /* zero cropStripe[0..21] */
+#define QCOM_CAM_DBG2_ALL_PORTS       (1U << 3)  /* fill lineRange/pixelRange for all 42 ports */
+#define QCOM_CAM_DBG2_DISP_IN_M12     (1U << 4)  /* move DISP mnds[3,4]/crop[8,9] into [1,2]/[6,7] */
+#define QCOM_CAM_DBG2_LTM_EN_1        (1U << 5)  /* LTMDCEnable=1, LTMIPEnable=1 */
+#define QCOM_CAM_DBG2_MNDS_OUT_LAST   (1U << 6)  /* mnds.cropParams.lastOut = output_l - 1 */
+#define QCOM_CAM_DBG2_NO_ICA_EN       (1U << 7)  /* zero IQ ICA1/2 flags (+0x34/44/b0/280/290) */
+#define QCOM_CAM_DBG2_NO_ZOOMWIN      (1U << 8)  /* zero pass.zoomWindow */
+#define QCOM_CAM_DBG2_BYPASS_IQ_CDM   (1U << 9)  /* empty PreLtm & PostLtm program arrays */
+#define QCOM_CAM_DBG2_STRIPE1_COPY    (1U << 10) /* copy stripe[0] edge flags to stripe[1] */
+#define QCOM_CAM_DBG2_M15_ISPCONFIG   (1U << 11) /* populate mf->ispConfig (+0x2fa4..+0x3254) from M15 */
+#define QCOM_CAM_DBG2_M14_MOD1D_EXT   (1U << 12) /* populate dsx/ltmDc/ltmIp/anr/qos/ltm_rgb from M14 */
+#define QCOM_CAM_DBG2_OLD_FMT         (1U << 13) /* mf->formats = [14,14,..,20,20] */
+#define QCOM_CAM_DBG2_NO_POST_CDM     (1U << 14) /* zero PostLtm even with GOLD_CDM */
+#define QCOM_CAM_DBG2_ZERO_STR_ALL    (1U << 15) /* zero pass.cropPass + stripe.cropStripe + mod1d */
+
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,
     QCOM_CAM_HW_PATH_A_IFE_IPE   = 1, /* CSID -> Full/Dual IFE -> 4-slot UBWC TP10 -> IPE 680 -> IOSurface(s) */
@@ -726,6 +744,7 @@ typedef struct QcomCamPipeline {
     void  *trace_ctx;
     /* TMP_CAMDBG live online bisection knobs (removed after bring-up) */
     uint32_t               dbg_flags;
+    uint32_t               dbg_flags2;
     uint32_t               dbg_perf0;
     uint32_t               dbg_perf1;
     /* TMP_CAMDBG ISR-latched VFE0/VFE1 error & WM status (index 0=VFE0/VFE2, 1=VFE1) */

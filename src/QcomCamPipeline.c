@@ -1554,6 +1554,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
                                      NULL, NULL);
 
     const uint32_t dbgf_ipe = __atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE);
+    const uint32_t dbgf2    = __atomic_load_n(&p->dbg_flags2, __ATOMIC_ACQUIRE);
     const uint32_t off_ica_persp = slot_base + QCOM_CAM_ICPW_SLOT_ICA_PERSP;
     pipe_zero(hw->bufs.icp_work_va + off_ica_persp, QCOM_CAM_ICA_DMI_PERSP_BYTES);
     const uint8_t lut_bank = (uint8_t)qcom_cam_cdm_next_lut_bank(hw->next_req_id);
@@ -1703,6 +1704,13 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
 
     QcomCamIpeIqSettingsBlob *iq_blob = (QcomCamIpeIqSettingsBlob *)(void *)(hw->bufs.icp_work_va + off_iq);
     (void)qcom_cam_ipe_build_iq_blob(&iqp, &mo, iq_blob);
+    if ((dbgf2 & QCOM_CAM_DBG2_NO_ICA_EN) != 0U) {
+        iq_blob->words[0x0034U / 4U] = 0U;
+        iq_blob->words[0x0044U / 4U] = 0U;
+        iq_blob->words[0x00B0U / 4U] = 0U;
+        iq_blob->words[0x0280U / 4U] = 0U;
+        iq_blob->words[0x0290U / 4U] = 0U;
+    }
 
     QcomCamStripingCfg scfg;
     pipe_zero(&scfg, sizeof(scfg));
@@ -1830,6 +1838,119 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
             }
         }
     }
+    if (dbgf2 != 0U) {
+        QcomCamIpeStripingOutMultiFrame *mf = (QcomCamIpeStripingOutMultiFrame *)(void *)(hw->bufs.icp_work_va + off_stripe);
+        if ((dbgf2 & QCOM_CAM_DBG2_RECALC_0) != 0U) mf->recalculate = 0U;
+        if ((dbgf2 & QCOM_CAM_DBG2_OLD_FMT) != 0U) {
+            mf->formats[0] = 14; mf->formats[1] = 14;
+            mf->formats[19] = 0; mf->formats[20] = 20; mf->formats[21] = 20;
+        }
+        if ((dbgf2 & QCOM_CAM_DBG2_M15_ISPCONFIG) != 0U) {
+            const uint32_t w = pass_w, h = pass_h;
+            const uint32_t w4 = w / 4U, h4 = h / 4U, w16 = w / 16U, h16 = h / 16U;
+            const uint32_t w64 = (w + 63U) / 64U, h64 = (h + 63U) / 64U;
+            uint32_t *ic = (uint32_t *)(void *)mf->ispConfig;
+            ic[0x004U / 4U] = 8U; ic[0x008U / 4U] = 8U;
+            ic[0x024U / 4U] = w; ic[0x028U / 4U] = h; ic[0x034U / 4U] = w; ic[0x038U / 4U] = h;
+            ic[0x03CU / 4U] = w; ic[0x040U / 4U] = h; ic[0x04CU / 4U] = w; ic[0x050U / 4U] = h;
+            ic[0x054U / 4U] = w << 16; ic[0x058U / 4U] = h << 16; ic[0x064U / 4U] = w << 16; ic[0x068U / 4U] = h << 16;
+            ic[0x06CU / 4U] = w4 << 16; ic[0x070U / 4U] = h4 << 16; ic[0x07CU / 4U] = w4 << 16; ic[0x080U / 4U] = h4 << 16;
+            ic[0x084U / 4U] = w16 << 16; ic[0x088U / 4U] = h16 << 16; ic[0x094U / 4U] = w16 << 16; ic[0x098U / 4U] = h16 << 16;
+            ic[0x09CU / 4U] = w64 << 16; ic[0x0A0U / 4U] = h64 << 16; ic[0x0ACU / 4U] = w64 << 16; ic[0x0B0U / 4U] = h64 << 16;
+            ic[0x270U / 4U] = 0x00200000U; ic[0x274U / 4U] = 0x00200000U; ic[0x278U / 4U] = 3U; ic[0x27CU / 4U] = 3U;
+            ic[0x284U / 4U] = 0x00200000U; ic[0x288U / 4U] = 0x00200000U; ic[0x28CU / 4U] = 3U; ic[0x290U / 4U] = 3U;
+        }
+        for (uint32_t pi = 0U; pi < mf->frame.numPassesUsed; pi++) {
+            QcomCamIpeStripingOutPass *pp = &mf->frame.passes[pi];
+            if ((dbgf2 & (QCOM_CAM_DBG2_NO_MOD1D | QCOM_CAM_DBG2_ZERO_STR_ALL)) != 0U) {
+                pipe_zero(pp->module1d, sizeof(pp->module1d));
+            }
+            if ((dbgf2 & QCOM_CAM_DBG2_NO_ZOOMWIN) != 0U) {
+                pipe_zero(pp->zoomWindow, sizeof(pp->zoomWindow));
+            }
+            if ((dbgf2 & QCOM_CAM_DBG2_LTM_EN_1) != 0U) {
+                pp->LTMDCEnable = 1; pp->LTMIPEnable = 1;
+            }
+            if ((dbgf2 & QCOM_CAM_DBG2_ZERO_STR_ALL) != 0U) {
+                pipe_zero(pp->cropPass, sizeof(pp->cropPass));
+            }
+            if ((dbgf2 & QCOM_CAM_DBG2_ALL_PORTS) != 0U) {
+                for (uint32_t port = 0U; port < QCOM_CAM_IPE_STRIPE_PORT_COUNT; port++) {
+                    if (port == 20U || port == 21U || port == 30U) continue;
+                    pp->lineRange[port][0] = 0U;
+                    pp->lineRange[port][1] = (uint16_t)(pass_h - 1U);
+                }
+            }
+            if ((dbgf2 & QCOM_CAM_DBG2_DISP_IN_M12) != 0U) {
+                pp->mndsPass[1] = pp->mndsPass[3]; pp->mndsPass[2] = pp->mndsPass[4];
+                pipe_zero(&pp->mndsPass[3], sizeof(QcomCamStripingMnds1d) * 2U);
+                pp->cropPass[6] = pp->cropPass[8]; pp->cropPass[7] = pp->cropPass[9];
+                pipe_zero(&pp->cropPass[8], sizeof(QcomCamStripingCrc1d) * 2U);
+            }
+            if ((dbgf2 & QCOM_CAM_DBG2_MNDS_OUT_LAST) != 0U) {
+                for (uint32_t mi = 1U; mi <= 6U; mi++) {
+                    if (pp->mndsPass[mi].output_l > 0U)
+                        pp->mndsPass[mi].cropParams.lastOut = (int16_t)(pp->mndsPass[mi].output_l - 1U);
+                }
+            }
+            if ((dbgf2 & QCOM_CAM_DBG2_M14_MOD1D_EXT) != 0U) {
+                *(uint32_t *)(void *)(pp->module1d + 0x0F8U) = 0x00A00000U;
+                *(uint32_t *)(void *)(pp->module1d + 0x0FCU) = 0x00000199U;
+                *(uint32_t *)(void *)(pp->module1d + 0x110U) = 0x00020000U;
+                *(uint32_t *)(void *)(pp->module1d + 0x114U) = 0x00020000U;
+                *(uint32_t *)(void *)(pp->module1d + 0x118U) = 1U;
+                *(uint32_t *)(void *)(pp->module1d + 0x120U) = 1U;
+                *(uint32_t *)(void *)(pp->module1d + 0x164U) = pass_h - 1U;
+                *(uint32_t *)(void *)(pp->module1d + 0x16CU) = 0x00010000U;
+                *(uint32_t *)(void *)(pp->module1d + 0x190U) = 0x002E0008U;
+                *(uint32_t *)(void *)(pp->module1d + 0x19CU) = 0x002E0008U;
+                *(uint32_t *)(void *)(pp->anrPassParams + 0x04U) = (pass_h / 4U) - 1U;
+                *(uint32_t *)(void *)(pp->anrPassParams + 0x08U) = pass_h - 1U;
+                *(uint32_t *)(void *)(pp->anrPassParams + 0x10U) = 1U;
+                *(uint32_t *)(void *)(pp->anrPassParams + 0x14U) = pass_h - 1U;
+            }
+            QcomCamIpeStripingOutStripe *s_arr = (QcomCamIpeStripingOutStripe *)(void *)((uint8_t *)pp + pp->stripesArrayOffset);
+            for (uint32_t si = 0U; si < pp->numStripes; si++) {
+                QcomCamIpeStripingOutStripe *st = &s_arr[si];
+                if ((dbgf2 & (QCOM_CAM_DBG2_NO_MOD1D | QCOM_CAM_DBG2_ZERO_STR_ALL)) != 0U) {
+                    pipe_zero(st->module1d, sizeof(st->module1d));
+                }
+                if ((dbgf2 & (QCOM_CAM_DBG2_NO_CS89 | QCOM_CAM_DBG2_ZERO_STR_ALL)) != 0U) {
+                    pipe_zero(st->cropStripe, sizeof(st->cropStripe));
+                }
+                if ((dbgf2 & QCOM_CAM_DBG2_STRIPE1_COPY) != 0U) {
+                    st->stripe[1][0] = st->stripe[0][0]; st->stripe[1][1] = st->stripe[0][1];
+                }
+                if ((dbgf2 & QCOM_CAM_DBG2_ALL_PORTS) != 0U) {
+                    const uint16_t inf = st->pixelRange[0][0], inl = st->pixelRange[0][1];
+                    const uint16_t of = st->pixelRange[20][0], ol = st->pixelRange[20][1];
+                    for (uint32_t port = 1U; port < QCOM_CAM_IPE_STRIPE_PORT_COUNT; port++) {
+                        if (port == 20U || port == 21U || port == 30U) continue;
+                        st->pixelRange[port][0] = (port < 20U) ? inf : of;
+                        st->pixelRange[port][1] = (port < 20U) ? inl : ol;
+                    }
+                }
+                if ((dbgf2 & QCOM_CAM_DBG2_DISP_IN_M12) != 0U) {
+                    st->mndsStripe[1] = st->mndsStripe[3]; st->mndsStripe[2] = st->mndsStripe[4];
+                    pipe_zero(&st->mndsStripe[3], sizeof(QcomCamStripingMnds1d) * 2U);
+                    st->cropStripe[6] = st->cropStripe[8]; st->cropStripe[7] = st->cropStripe[9];
+                    pipe_zero(&st->cropStripe[8], sizeof(QcomCamStripingCrc1d) * 2U);
+                }
+                if ((dbgf2 & QCOM_CAM_DBG2_MNDS_OUT_LAST) != 0U) {
+                    for (uint32_t mi = 1U; mi <= 6U; mi++) {
+                        if (st->mndsStripe[mi].output_l > 0U)
+                            st->mndsStripe[mi].cropParams.lastOut = (int16_t)(st->mndsStripe[mi].output_l - 1U);
+                    }
+                }
+                if ((dbgf2 & QCOM_CAM_DBG2_M14_MOD1D_EXT) != 0U) {
+                    const uint32_t cw = (uint32_t)(st->pixelRange[20][1] - st->pixelRange[20][0] + 1U);
+                    st->ltm_rgb_in_width = cw;
+                    st->mfhdr_ltm_rgb_in_width = 1U;
+                    st->qosIPEcounter = cw * pass_h;
+                }
+            }
+        }
+    }
 
     const uint32_t req_id = ++hw->next_req_id;
     const uint32_t target_ns = (m->max_fps > 0U) ? (uint32_t)(1000000000ULL / (uint64_t)m->max_fps) : 33333333U;
@@ -1844,11 +1965,15 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
                                          gold_cdm ? 0x0350U : 0U, &wcfg, fp) != 0) {
         return -5;
     }
-    if (gold_cdm) {
+    if (gold_cdm && (dbgf2 & QCOM_CAM_DBG2_NO_POST_CDM) == 0U && (dbgf2 & QCOM_CAM_DBG2_BYPASS_IQ_CDM) == 0U) {
         fp->cmdData.cdmProgramArrayPostLtmAddr = 0x0198U;
         fp->cmdData.extraPassRunMask = 1U;
         fp->cmdData.extraPassParams[0].isRunBefore = 1U;
         fp->cmdData.extraPassParams[0].cdmProgramArrayAddr = 0x0040U;
+    }
+    if ((dbgf2 & QCOM_CAM_DBG2_BYPASS_IQ_CDM) != 0U) {
+        fp->cmdData.cdmProgramArrayPreLtmAddr  = 0x0040U;
+        fp->cmdData.cdmProgramArrayPostLtmAddr = 0x0040U;
     }
     if ((dbgf_ipe & QCOM_CAM_DBG_IPE_NO_PP_EMPTY) != 0U) {
         QcomCamIpeFrameProcessData *d = &fp->cmdData;
