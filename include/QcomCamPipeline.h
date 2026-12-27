@@ -176,6 +176,10 @@ extern "C" {
 #define QCOM_CAM_DBG_IPE_NO_PP_EMPTY  (1U << 24)/* TMP_CAMDBG: leave disabled cdmProgramArray*Addr=0 (not empty_off) */
 #define QCOM_CAM_DBG_IPE_GOLD_CDM     (1U << 25)/* TMP_CAMDBG: exact golden hal3_dump PreLtm[0]+PostLtm[0]+ICA2 */
 #define QCOM_CAM_DBG_IPE_ONE_SHOT     (1U << 26)/* TMP_CAMDBG: halt IPE resubmission after first done_err != 0 */
+#define QCOM_CAM_DBG_IPE_NO_CROPPASS  (1U << 27)/* TMP_CAMDBG: zero cropPass[6..11,13] */
+#define QCOM_CAM_DBG_IPE_EN_CROPSTRIPE (1U << 28)/* TMP_CAMDBG: re-enable cropStripe[0] */
+#define QCOM_CAM_DBG_IPE_NO_EIS_MARG  (1U << 29)/* TMP_CAMDBG: zero eis_margin_x/y */
+#define QCOM_CAM_DBG_IPE_SWAP_DV      (1U << 30)/* TMP_CAMDBG: swap DISP(20)/VIDEO(21) port indices matching golden p2 */
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,

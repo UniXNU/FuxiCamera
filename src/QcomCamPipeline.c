@@ -1352,6 +1352,10 @@ static int pipeline_ensure_ipe_configured(QcomCamPipeline *p, uint32_t idx,
     if ((__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_IPE_NO_TNR) != 0U) {
         mo.tnr_enable = 0U;
     }
+    if ((__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_IPE_NO_EIS_MARG) != 0U) {
+        mo.eis_margin_x = 0U;
+        mo.eis_margin_y = 0U;
+    }
 
     /* Fast path: reuse active IPE_CONFIG_IO only when dims, format, strides, TNR, and EIS margin match */
     if (st_now == QCOM_CAM_ICP_SESS_CONFIGURED && pipeline_ipe_cfg_matches(hw, &mo)) {
@@ -1692,6 +1696,10 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     if ((dbgf_ipe & QCOM_CAM_DBG_IPE_NO_TNR) != 0U) {
         mo.tnr_enable = 0U;
     }
+    if ((dbgf_ipe & QCOM_CAM_DBG_IPE_NO_EIS_MARG) != 0U) {
+        mo.eis_margin_x = 0U;
+        mo.eis_margin_y = 0U;
+    }
 
     QcomCamIpeIqSettingsBlob *iq_blob = (QcomCamIpeIqSettingsBlob *)(void *)(hw->bufs.icp_work_va + off_iq);
     (void)qcom_cam_ipe_build_iq_blob(&iqp, &mo, iq_blob);
@@ -1718,6 +1726,43 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
                                          QCOM_CAM_ICPW_CAP_IPE_STRIPE,
                                          &stripe_bytes, &full_stripes) != 0) {
         return -4;
+    }
+    if ((dbgf_ipe & QCOM_CAM_DBG_IPE_NO_CROPPASS) != 0U) {
+        QcomCamIpeStripingOutMultiFrame *mf = (QcomCamIpeStripingOutMultiFrame *)(void *)(hw->bufs.icp_work_va + off_stripe);
+        for (uint32_t pi = 0U; pi < mf->frame.numPassesUsed; pi++) {
+            pipe_zero(mf->frame.passes[pi].cropPass, sizeof(mf->frame.passes[pi].cropPass));
+        }
+    }
+    if ((dbgf_ipe & QCOM_CAM_DBG_IPE_EN_CROPSTRIPE) != 0U) {
+        QcomCamIpeStripingOutMultiFrame *mf = (QcomCamIpeStripingOutMultiFrame *)(void *)(hw->bufs.icp_work_va + off_stripe);
+        for (uint32_t pi = 0U; pi < mf->frame.numPassesUsed; pi++) {
+            QcomCamIpeStripingOutPass *pp = &mf->frame.passes[pi];
+            QcomCamIpeStripingOutStripe *s_arr = (QcomCamIpeStripingOutStripe *)(void *)((uint8_t *)pp + pp->stripesArrayOffset);
+            for (uint32_t si = 0U; si < pp->numStripes; si++) {
+                const uint16_t inf = s_arr[si].pixelRange[0][0];
+                const uint16_t outf = s_arr[si].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][0];
+                const uint16_t outl = s_arr[si].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][1];
+                const uint16_t lov = (outf >= inf) ? (uint16_t)(outf - inf) : 0U;
+                s_arr[si].cropStripe[0].enable = 1;
+                s_arr[si].cropStripe[0].firstOut = (int16_t)lov;
+                s_arr[si].cropStripe[0].lastOut  = (int16_t)(lov + (outl - outf));
+            }
+        }
+    }
+    if ((dbgf_ipe & QCOM_CAM_DBG_IPE_SWAP_DV) != 0U) {
+        QcomCamIpeStripingOutMultiFrame *mf = (QcomCamIpeStripingOutMultiFrame *)(void *)(hw->bufs.icp_work_va + off_stripe);
+        for (uint32_t pi = 0U; pi < mf->frame.numPassesUsed; pi++) {
+            QcomCamIpeStripingOutPass *pp = &mf->frame.passes[pi];
+            const uint16_t t0 = pp->lineRange[20][0], t1 = pp->lineRange[20][1];
+            pp->lineRange[20][0] = pp->lineRange[21][0]; pp->lineRange[20][1] = pp->lineRange[21][1];
+            pp->lineRange[21][0] = t0; pp->lineRange[21][1] = t1;
+            QcomCamIpeStripingOutStripe *s_arr = (QcomCamIpeStripingOutStripe *)(void *)((uint8_t *)pp + pp->stripesArrayOffset);
+            for (uint32_t si = 0U; si < pp->numStripes; si++) {
+                const uint16_t p0 = s_arr[si].pixelRange[20][0], p1 = s_arr[si].pixelRange[20][1];
+                s_arr[si].pixelRange[20][0] = s_arr[si].pixelRange[21][0]; s_arr[si].pixelRange[20][1] = s_arr[si].pixelRange[21][1];
+                s_arr[si].pixelRange[21][0] = p0; s_arr[si].pixelRange[21][1] = p1;
+            }
+        }
     }
     if ((dbgf_ipe & QCOM_CAM_DBG_IPE_GOLDEN_FMT) != 0U) {
         QcomCamIpeStripingOutMultiFrame *mf = (QcomCamIpeStripingOutMultiFrame *)(void *)(hw->bufs.icp_work_va + off_stripe);
