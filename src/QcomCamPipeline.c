@@ -1738,8 +1738,10 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     PIPE_SET_CDM_PROG(0x0100U, 2U, 0U, bl_iova + 0x0000U, (uint32_t)sizeof(kFuxiIpePre0),   QCOM_CAM_ICP_PROG_GENERIC);
     PIPE_SET_CDM_PROG(0x0100U, 2U, 1U, bl_iova + 0x0200U, (uint32_t)sizeof(kFuxiIpePre2),   QCOM_CAM_ICP_PROG_SKIP);
     PIPE_SET_CDM_PROG(0x0198U, 3U, 0U, bl_iova + 0x0400U, (uint32_t)sizeof(kFuxiIpePst0),   QCOM_CAM_ICP_PROG_GENERIC);
-    PIPE_SET_CDM_PROG(0x0198U, 3U, 1U, bl_iova + 0x0A00U, (uint32_t)sizeof(kFuxiIpePst2),   0x12U);
-    PIPE_SET_CDM_PROG(0x0198U, 3U, 2U, bl_iova + 0x0C00U, (uint32_t)sizeof(kFuxiIpePst4),   0x13U);
+    PIPE_SET_CDM_PROG(0x0198U, 3U, 1U, bl_iova + 0x0A00U, (uint32_t)sizeof(kFuxiIpePst2),
+                      (dbgf2 & QCOM_CAM_DBG2_SKIP_PST24) ? QCOM_CAM_ICP_PROG_SKIP : 0x12U);
+    PIPE_SET_CDM_PROG(0x0198U, 3U, 2U, bl_iova + 0x0C00U, (uint32_t)sizeof(kFuxiIpePst4),
+                      (dbgf2 & QCOM_CAM_DBG2_SKIP_PST24) ? QCOM_CAM_ICP_PROG_SKIP : 0x13U);
     PIPE_SET_CDM_PROG(0x0330U, 1U, 0U, bl_iova + 0x2600U, 0x24U,  QCOM_CAM_ICP_PROG_SKIP);
     PIPE_SET_CDM_PROG(0x0350U, 1U, 0U, bl_iova + 0x2600U, 0x24U,  QCOM_CAM_ICP_PROG_SKIP);
     PIPE_SET_CDM_PROG(0x0370U, 1U, 0U, bl_iova + 0x2600U, 0x120U, QCOM_CAM_ICP_PROG_SKIP);
@@ -2044,26 +2046,35 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         fp->cmdData.cdmProgramArrayPreLtmAddr  = 0x0040U;
         fp->cmdData.cdmProgramArrayPostLtmAddr = 0x0040U;
     }
-    if ((dbgf_ipe & QCOM_CAM_DBG_IPE_NO_PP_EMPTY) != 0U) {
+    if ((dbgf_ipe & QCOM_CAM_DBG_IPE_NO_PP_EMPTY) != 0U || (dbgf2 & 0x00F00000U) != 0U) {
         QcomCamIpeFrameProcessData *d = &fp->cmdData;
-        d->cdmProgramArrayPostLtmAddr      = 0U;
-        d->cdmProgramArrayAnrFullPassAddr  = 0U;
-        d->cdmProgramArrayAnrDc4Addr       = 0U;
-        d->cdmProgramArrayAnrDc16Addr      = 0U;
-        d->cdmProgramArrayAnrDc64Addr      = 0U;
-        d->cdmProgramArrayTfFullPassAddr   = 0U;
-        d->cdmProgramArrayTfDc4Addr        = 0U;
-        d->cdmProgramArrayTfDc16Addr       = 0U;
-        d->cdmProgramArrayTfDc64Addr       = 0U;
-        d->cdmProgramArrayDsxDc4Addr       = 0U;
-        d->cdmProgramArrayDsxDc16Addr      = 0U;
-        d->cdmProgramArrayDsxDc64Addr      = 0U;
-        d->cdmProgramArrayMfhdrPreLtmAddr  = 0U;
-        d->cdmProgramArrayMfhdrPostLtmAddr = 0U;
-        d->cdmProgramArrayLtmMpFullAddr    = 0U;
-        d->cdmProgramArrayLtmMpDc4Addr     = 0U;
-        d->cdmProgramArrayLtmMpDc16Addr    = 0U;
-        d->cdmProgramArrayLtmMpDc64Addr    = 0U;
+        const int all_pp = (dbgf_ipe & QCOM_CAM_DBG_IPE_NO_PP_EMPTY) != 0U;
+        if (all_pp || (dbgf2 & QCOM_CAM_DBG2_NO_PST) != 0U) {
+            d->cdmProgramArrayPostLtmAddr      = 0U;
+        }
+        if (all_pp || (dbgf2 & QCOM_CAM_DBG2_NO_ANR) != 0U) {
+            d->cdmProgramArrayAnrFullPassAddr  = 0U;
+            d->cdmProgramArrayAnrDc4Addr       = 0U;
+            d->cdmProgramArrayAnrDc16Addr      = 0U;
+            d->cdmProgramArrayAnrDc64Addr      = 0U;
+        }
+        if (all_pp || (dbgf2 & QCOM_CAM_DBG2_NO_TF_DSX_MFH) != 0U) {
+            d->cdmProgramArrayTfFullPassAddr   = 0U;
+            d->cdmProgramArrayTfDc4Addr        = 0U;
+            d->cdmProgramArrayTfDc16Addr       = 0U;
+            d->cdmProgramArrayTfDc64Addr       = 0U;
+            d->cdmProgramArrayDsxDc4Addr       = 0U;
+            d->cdmProgramArrayDsxDc16Addr      = 0U;
+            d->cdmProgramArrayDsxDc64Addr      = 0U;
+            d->cdmProgramArrayMfhdrPreLtmAddr  = 0U;
+            d->cdmProgramArrayMfhdrPostLtmAddr = 0U;
+        }
+        if (all_pp || (dbgf2 & QCOM_CAM_DBG2_NO_LTM) != 0U) {
+            d->cdmProgramArrayLtmMpFullAddr    = 0U;
+            d->cdmProgramArrayLtmMpDc4Addr     = 0U;
+            d->cdmProgramArrayLtmMpDc16Addr    = 0U;
+            d->cdmProgramArrayLtmMpDc64Addr    = 0U;
+        }
     }
 
     hw->inflight_ipe[if_slot]             = *target;
