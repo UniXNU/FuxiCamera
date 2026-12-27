@@ -83,31 +83,31 @@ extern "C" {
 #define QCOM_CAM_ICPW_OFF_BPS_CFG       0x03000U /* QcomCamBpsConfigIo (0x04E0 B -> 0x1000) */
 #define QCOM_CAM_ICPW_OFF_BPS_FP        0x04000U /* QcomCamBpsFrameProcess (0x1350 B -> 0x2000) */
 #define QCOM_CAM_ICPW_OFF_BPS_IQ        0x06000U /* QcomCamBpsIqSettingsBlob (0x04FC B -> 0x1000) */
-#define QCOM_CAM_ICPW_OFF_BPS_STRIPE    0x07000U /* BPS striping blob (0x10000 B cap) */
-#define QCOM_CAM_ICPW_CAP_BPS_STRIPE    0x10000U
-#define QCOM_CAM_ICPW_OFF_BPS_CDM       0x17000U /* BPS embedded CDM BL (16 KiB) */
-#define QCOM_CAM_ICPW_OFF_CDM_ARR_BPS   0x1B000U /* QcomCamIcpCdmProgramArray (BPS) */
-#define QCOM_CAM_ICPW_OFF_BPS_SCRATCH   0x1C000U /* Dedicated BPS Slot 11 scratch (128 KiB) */
-#define QCOM_CAM_ICPW_CAP_BPS_SCRATCH   0x20000U
-#define QCOM_CAM_ICPW_OFF_BPS_FW_CDM    0x3C000U /* Dedicated BPS FW-compiled cdmBufferAddress (64 KiB) */
-#define QCOM_CAM_ICPW_CAP_BPS_FW_CDM    0x10000U
-#define QCOM_CAM_ICPW_OFF_IPE_SCRATCH   0x4C000U /* Dedicated IPE Slot 16 scratch (1.02 MiB; sreq=0 on all 4 cams) */
-#define QCOM_CAM_ICPW_CAP_IPE_SCRATCH   0x104000U
+#define QCOM_CAM_ICPW_OFF_BPS_STRIPE    0x0007000U /* BPS striping blob (0x20000 B = 128 KiB cap) */
+#define QCOM_CAM_ICPW_CAP_BPS_STRIPE    0x0020000U
+#define QCOM_CAM_ICPW_OFF_BPS_CDM       0x0027000U /* BPS embedded CDM BL (64 KiB) */
+#define QCOM_CAM_ICPW_OFF_CDM_ARR_BPS   0x0037000U /* QcomCamIcpCdmProgramArray (BPS) */
+#define QCOM_CAM_ICPW_OFF_BPS_SCRATCH   0x0040000U /* Dedicated BPS Slot 11 scratch (4 MiB for 4096x3072) */
+#define QCOM_CAM_ICPW_CAP_BPS_SCRATCH   0x0400000U
+#define QCOM_CAM_ICPW_OFF_BPS_FW_CDM    0x0440000U /* Dedicated BPS FW-compiled cdmBufferAddress (4 MiB) */
+#define QCOM_CAM_ICPW_CAP_BPS_FW_CDM    0x0400000U
+#define QCOM_CAM_ICPW_OFF_IPE_SCRATCH   0x0840000U /* Dedicated IPE Slot 16 scratch (16 MiB for 4096x3072) */
+#define QCOM_CAM_ICPW_CAP_IPE_SCRATCH   0x1000000U
 #define QCOM_CAM_ICPW_OFF_SCRATCH       QCOM_CAM_ICPW_OFF_IPE_SCRATCH
 #define QCOM_CAM_ICPW_CAP_SCRATCH       QCOM_CAM_ICPW_CAP_IPE_SCRATCH
 
-/* Dedicated 64 KiB IPE DMI table slab (Gamma15 3x1024 B + LTM20 + neutral zeroed spare) */
-#define QCOM_CAM_ICPW_OFF_IPE_DMI       0x150000U
-#define QCOM_CAM_ICPW_CAP_IPE_DMI       0x010000U
+/* Dedicated 256 KiB IPE DMI table slab (Gamma15 3x1024 B + LTM20 + ICA1 + headroom) */
+#define QCOM_CAM_ICPW_OFF_IPE_DMI       0x1840000U
+#define QCOM_CAM_ICPW_CAP_IPE_DMI       0x0040000U
 
-/* Per-handle FW-compiled IPE cdmBufferAddress (24 MiB = 0x1800000).
+/* Per-handle FW-compiled IPE cdmBufferAddress (32 MiB = 0x2000000).
  * Live 3-pass IpeConfigIoResult.cdmBufferSize: 0x1403190 (1920x1440), 0x14f2190 (4096x3072). */
-#define QCOM_CAM_ICPW_OFF_IPE_FW_CDM    0x160000U
-#define QCOM_CAM_ICPW_CAP_IPE_FW_CDM    0x1800000U
+#define QCOM_CAM_ICPW_OFF_IPE_FW_CDM    0x1880000U
+#define QCOM_CAM_ICPW_CAP_IPE_FW_CDM    0x2000000U
 
 /* Disjoint per-slot IPE descriptor slices (4 x 0x40000 = 0x100000) so frame N+1 never overwrites
  * frame N's live descriptors (FP, IQ, striping, ICA DMI, CDM arrays). */
-#define QCOM_CAM_ICPW_IPE_SLOTS_BASE    0x1960000U
+#define QCOM_CAM_ICPW_IPE_SLOTS_BASE    0x3880000U
 #define QCOM_CAM_ICPW_IPE_SLOT_STRIDE   0x40000U /* 256 KiB per in-flight slot (16 KiB aligned) */
 #define QCOM_CAM_ICPW_SLOT_IPE_FP       0x00000U /* QcomCamIpeFrameProcess (0xA108 B -> 0xB000) */
 #define QCOM_CAM_ICPW_SLOT_IPE_IQ       0x0B000U /* QcomCamIpeIqSettingsBlob (0x18DC B -> 0x2000) */
@@ -136,12 +136,11 @@ extern "C" {
 #define QCOM_CAM_ICPW_OFF_IPE_CDM_IQ    (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_CDM_IQ)
 #define QCOM_CAM_ICPW_OFF_IPE_CDM_ICA   (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_CDM_ICA)
 
-/* Dedicated 128 KiB OUT_VIDEO (slot 9) 320x240 NV12 scratch target (matches 4/4 official
- * Xiaomi 13 R21/R27 dual-output sessions: y_stride=320, y_scan=256, uv_stride=320, uv_scan=128). */
-#define QCOM_CAM_ICPW_OFF_IPE_AUX_VID   0x1A60000U
-#define QCOM_CAM_ICPW_CAP_IPE_AUX_VID   0x0020000U
+/* Dedicated 1 MiB OUT_VIDEO (slot 9) NV12 scratch target (covers 320x240 and 640x480 aux streams). */
+#define QCOM_CAM_ICPW_OFF_IPE_AUX_VID   0x3980000U
+#define QCOM_CAM_ICPW_CAP_IPE_AUX_VID   0x0100000U
 
-#define QCOM_CAM_ICP_WORK_SLAB_BYTES    0x1A80000U /* 26.5 MiB (16 KiB aligned; 0x1A60000 + 0x20000) */
+#define QCOM_CAM_ICP_WORK_SLAB_BYTES    0x3A80000U /* 58.5 MiB (16 KiB aligned; 0x3980000 + 0x100000) */
 
 /* Hardware event bits posted by hard ISRs (lock-free atomic OR) for RT worker processing */
 #define QCOM_CAM_HWEVT_CSID_SOF       (1U << 0)
@@ -216,6 +215,7 @@ extern "C" {
 #define QCOM_CAM_DBG2_NO_LTM          (1U << 22) /* TMP_CAMDBG: zero cdmProgramArrayLtmMp*Addr */
 #define QCOM_CAM_DBG2_NO_TF_DSX_MFH   (1U << 23) /* TMP_CAMDBG: zero Tf, Dsx, Mfhdr CDM array addrs */
 #define QCOM_CAM_DBG2_SKIP_PST24      (1U << 24) /* TMP_CAMDBG: set PST[1](0x12)/PST[2](0x13) type=SKIP(0xFF) */
+#define QCOM_CAM_DBG2_NO_IPE_SUBMIT   (1U << 25) /* TMP_CAMDBG: skip auto IPE submit for clean icpw/icpgo hot-inject */
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,
@@ -797,6 +797,11 @@ typedef struct QcomCamPipeline {
     uint32_t               dbg_ipe_work_bytes;
     uint32_t               dbg_ipe_is_scratch;
     uint32_t               dbg_ipe_done_cnt;
+    uint32_t               dbg_bps_cfg_err;
+    uint32_t               dbg_bps_scratch_req;
+    uint32_t               dbg_bps_cdm_req;
+    uint32_t               dbg_bps_done_cnt;
+    uint32_t               dbg_bps_done_err;
     uint32_t               dbg_ipe_q2_txt_len;
     char                   dbg_ipe_q2_txt[160];
 } QcomCamPipeline;

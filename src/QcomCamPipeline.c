@@ -115,6 +115,9 @@ static void pipeline_icp_on_config_io_done(void *ctx, uint32_t session_idx,
         if (hw->icp_bps_sess == session_idx) {
             hw->bps_fw_scratch_req = scratch_bytes;
             hw->bps_fw_cdm_req     = cdm_bytes;
+            __atomic_store_n(&p->dbg_bps_cfg_err, err, __ATOMIC_RELAXED);
+            __atomic_store_n(&p->dbg_bps_scratch_req, scratch_bytes, __ATOMIC_RELAXED);
+            __atomic_store_n(&p->dbg_bps_cdm_req, cdm_bytes, __ATOMIC_RELAXED);
             const uint8_t ok = (err == QCOM_CAM_HFI_ERR_NONE &&
                                 scratch_bytes <= QCOM_CAM_ICPW_CAP_BPS_SCRATCH &&
                                 cdm_bytes <= QCOM_CAM_ICPW_CAP_BPS_FW_CDM) ? 1U : 0U;
@@ -142,6 +145,8 @@ static void pipeline_icp_on_frame_done(void *ctx, uint32_t session_idx, uint64_t
 
     if (is_bps) {
         __atomic_add_fetch(&hw->bps_frames, 1U, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&p->dbg_bps_done_cnt, 1U, __ATOMIC_RELAXED);
+        __atomic_store_n(&p->dbg_bps_done_err, err, __ATOMIC_RELAXED);
         __atomic_or_fetch(&hw->pending_events, QCOM_CAM_HWEVT_BPS_DONE, __ATOMIC_RELEASE);
         return;
     }
@@ -1472,6 +1477,9 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         __atomic_store_n(&p->dbg_ipe_work_iova, hw->bufs.icp_work_iova, __ATOMIC_RELAXED);
         __atomic_store_n(&p->dbg_ipe_work_bytes, hw->bufs.icp_work_bytes, __ATOMIC_RELAXED);
         return -1;
+    }
+    if ((__atomic_load_n(&p->dbg_flags2, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG2_NO_IPE_SUBMIT) != 0U) {
+        return -9;
     }
     if ((__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_IPE_ONE_SHOT) != 0U &&
         __atomic_load_n(&p->dbg_ipe_done_cnt, __ATOMIC_ACQUIRE) >= 1U &&
