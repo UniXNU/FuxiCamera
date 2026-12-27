@@ -136,7 +136,12 @@ extern "C" {
 #define QCOM_CAM_ICPW_OFF_IPE_CDM_IQ    (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_CDM_IQ)
 #define QCOM_CAM_ICPW_OFF_IPE_CDM_ICA   (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_CDM_ICA)
 
-#define QCOM_CAM_ICP_WORK_SLAB_BYTES    0x1A60000U /* 26.375 MiB (16 KiB aligned; 0x1960000 + 4 * 0x40000) */
+/* Dedicated 128 KiB OUT_VIDEO (slot 9) 320x240 NV12 scratch target (matches 4/4 official
+ * Xiaomi 13 R21/R27 dual-output sessions: y_stride=320, y_scan=256, uv_stride=320, uv_scan=128). */
+#define QCOM_CAM_ICPW_OFF_IPE_AUX_VID   0x1A60000U
+#define QCOM_CAM_ICPW_CAP_IPE_AUX_VID   0x0020000U
+
+#define QCOM_CAM_ICP_WORK_SLAB_BYTES    0x1A80000U /* 26.5 MiB (16 KiB aligned; 0x1A60000 + 0x20000) */
 
 /* Hardware event bits posted by hard ISRs (lock-free atomic OR) for RT worker processing */
 #define QCOM_CAM_HWEVT_CSID_SOF       (1U << 0)

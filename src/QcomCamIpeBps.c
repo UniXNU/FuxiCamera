@@ -1161,6 +1161,76 @@ int qcom_cam_ipe_build_config_io(const QcomCamIpeMultiOutCfg *cfg, QcomCamIpeCon
     io->maxBatchSize                     = (cfg->max_batch_size >= 1U && cfg->max_batch_size <= 16U)
                                                ? cfg->max_batch_size : 1U;
     io->topologyType                     = (uint32_t)cfg->topology;
+    /* Official Xiaomi 13 R21/R27 (4/4 cameras at 1920x1440 + R27 640x480):
+     * scratchBufferOffsetSize[0,1,2,4,5] (+0x2c8c..+0x2d4b) packed intermediate layout.
+     * Exact sums verified across both resolutions: [1]+[1sz]==[0], [0]+[0sz]==[4], [4]+[4sz]==[5]. */
+    if (cfg->input_full.width == 640U && cfg->input_full.height == 480U) {
+        io->scratchBufferOffsetSize[0].offset[1] = 0x00007000U;
+        io->scratchBufferOffsetSize[0].size[1]   = 0x0000F000U;
+        io->scratchBufferOffsetSize[1].offset[1] = 0x00003000U;
+        io->scratchBufferOffsetSize[1].size[1]   = 0x00004000U;
+        io->scratchBufferOffsetSize[2].offset[1] = 0x00085000U;
+        io->scratchBufferOffsetSize[2].size[1]   = 0x00000140U;
+        io->scratchBufferOffsetSize[4].offset[1] = 0x00016000U;
+        io->scratchBufferOffsetSize[4].size[1]   = 0x0000A000U;
+        io->scratchBufferOffsetSize[5].offset[1] = 0x00020000U;
+        io->scratchBufferOffsetSize[5].size[1]   = 0x00005000U;
+    } else if (cfg->input_full.width == 1920U && cfg->input_full.height == 1440U) {
+        io->scratchBufferOffsetSize[0].offset[1] = 0x00050000U;
+        io->scratchBufferOffsetSize[0].offset[2] = 0x00005000U;
+        io->scratchBufferOffsetSize[0].size[1]   = 0x00087000U;
+        io->scratchBufferOffsetSize[0].size[2]   = 0x00009000U;
+        io->scratchBufferOffsetSize[1].offset[1] = 0x00039000U;
+        io->scratchBufferOffsetSize[1].offset[2] = 0x00002000U;
+        io->scratchBufferOffsetSize[1].size[1]   = 0x00017000U;
+        io->scratchBufferOffsetSize[1].size[2]   = 0x00003000U;
+        io->scratchBufferOffsetSize[2].offset[1] = 0x004A7000U;
+        io->scratchBufferOffsetSize[2].offset[2] = 0x004A7140U;
+        io->scratchBufferOffsetSize[2].size[1]   = 0x00000140U;
+        io->scratchBufferOffsetSize[2].size[2]   = 0x00000040U;
+        io->scratchBufferOffsetSize[4].offset[1] = 0x000D7000U;
+        io->scratchBufferOffsetSize[4].offset[2] = 0x0000E000U;
+        io->scratchBufferOffsetSize[4].size[1]   = 0x00055000U;
+        io->scratchBufferOffsetSize[4].size[2]   = 0x00006000U;
+        io->scratchBufferOffsetSize[5].offset[1] = 0x0012C000U;
+        io->scratchBufferOffsetSize[5].offset[2] = 0x00014000U;
+        io->scratchBufferOffsetSize[5].size[1]   = 0x0002B000U;
+        io->scratchBufferOffsetSize[5].size[2]   = 0x00003000U;
+    } else if (cfg->input_full.width > 0U && cfg->input_full.height > 0U) {
+        const uint64_t px = (uint64_t)cfg->input_full.width * (uint64_t)cfg->input_full.height;
+        const uint64_t ref_px = 1920ULL * 1440ULL;
+        const uint32_t s1_off1 = (uint32_t)((((uint64_t)0x39000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
+        const uint32_t s1_sz1  = (uint32_t)((((uint64_t)0x17000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
+        const uint32_t s0_sz1  = (uint32_t)((((uint64_t)0x87000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
+        const uint32_t s4_sz1  = (uint32_t)((((uint64_t)0x55000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
+        const uint32_t s5_sz1  = (uint32_t)((((uint64_t)0x2B000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
+        const uint32_t s1_off2 = (uint32_t)((((uint64_t)0x02000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
+        const uint32_t s1_sz2  = (uint32_t)((((uint64_t)0x03000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
+        const uint32_t s0_sz2  = (uint32_t)((((uint64_t)0x09000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
+        const uint32_t s4_sz2  = (uint32_t)((((uint64_t)0x06000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
+        const uint32_t s5_sz2  = (uint32_t)((((uint64_t)0x03000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
+        const uint32_t s2_off1 = (uint32_t)((((uint64_t)0x4A7000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
+        io->scratchBufferOffsetSize[1].offset[1] = s1_off1;
+        io->scratchBufferOffsetSize[1].size[1]   = s1_sz1;
+        io->scratchBufferOffsetSize[0].offset[1] = s1_off1 + s1_sz1;
+        io->scratchBufferOffsetSize[0].size[1]   = s0_sz1;
+        io->scratchBufferOffsetSize[4].offset[1] = s1_off1 + s1_sz1 + s0_sz1;
+        io->scratchBufferOffsetSize[4].size[1]   = s4_sz1;
+        io->scratchBufferOffsetSize[5].offset[1] = s1_off1 + s1_sz1 + s0_sz1 + s4_sz1;
+        io->scratchBufferOffsetSize[5].size[1]   = s5_sz1;
+        io->scratchBufferOffsetSize[1].offset[2] = s1_off2;
+        io->scratchBufferOffsetSize[1].size[2]   = s1_sz2;
+        io->scratchBufferOffsetSize[0].offset[2] = s1_off2 + s1_sz2;
+        io->scratchBufferOffsetSize[0].size[2]   = s0_sz2;
+        io->scratchBufferOffsetSize[4].offset[2] = s1_off2 + s1_sz2 + s0_sz2;
+        io->scratchBufferOffsetSize[4].size[2]   = s4_sz2;
+        io->scratchBufferOffsetSize[5].offset[2] = s1_off2 + s1_sz2 + s0_sz2 + s4_sz2;
+        io->scratchBufferOffsetSize[5].size[2]   = s5_sz2;
+        io->scratchBufferOffsetSize[2].offset[1] = s2_off1;
+        io->scratchBufferOffsetSize[2].size[1]   = 0x00000140U;
+        io->scratchBufferOffsetSize[2].offset[2] = s2_off1 + 0x00000140U;
+        io->scratchBufferOffsetSize[2].size[2]   = 0x00000040U;
+    }
     return 0;
 }
 
@@ -1207,27 +1277,27 @@ int qcom_cam_ipe_build_iq_blob(const QcomCamIpeIqParams *params, const QcomCamIp
 
     /* TF22 (+0x0578, stride 0x19C): pass 0 moduleCfg.EN (+0x00) & invalidMctfpImage (+0x04) */
     w[0x0578U / 4U] = params->tf_enable ? 1U : 0U;
-    w[0x057CU / 4U] = params->tf_invalid_ref ? 1U : 0U;
+    w[0x057CU / 4U] = (params->tf_enable && params->tf_invalid_ref) ? 1U : 0U;
 
     /* ASF35_680 (+0x0D00): EN (+0x00), LAYER_1_EN (+0x0C) */
     w[0x0D00U / 4U] = params->asf_enable ? 1U : 0U;
     w[0x0D0CU / 4U] = params->asf_enable ? 1U : 0U;
 
-    /* Video/Display/App clamps: preserve verbatim R22 IQ defaults when full-range (R22 leaves
-     * +0x0e18..+0x0e28=0, +0x0e2c/+0x0e34=0xff); only override for limited-range 420v. */
-    if (!mo->video_out.full_range) {
+    /* Video/Display/App clamps: preserve verbatim R22 IQ defaults when disabled or full-range
+     * (R22 leaves +0x0e18..+0x0e28=0, +0x0e2c/+0x0e34=0xff, +0x14fc..+0x1508=0). */
+    if (mo->video_out.enabled && !mo->video_out.full_range) {
         w[0x0E18U / 4U] = 16U;
         w[0x0E1CU / 4U] = 235U;
         w[0x0E20U / 4U] = 16U;
         w[0x0E24U / 4U] = 240U;
     }
-    if (!mo->disp_out.full_range) {
+    if (mo->disp_out.enabled && !mo->disp_out.full_range) {
         w[0x0E28U / 4U] = 16U;
         w[0x0E2CU / 4U] = 235U;
         w[0x0E30U / 4U] = 16U;
         w[0x0E34U / 4U] = 240U;
     }
-    if (!mo->app_out.full_range) {
+    if (mo->app_out.enabled && !mo->app_out.full_range) {
         w[0x14FCU / 4U] = 16U;
         w[0x1500U / 4U] = 235U;
         w[0x1504U / 4U] = 16U;
@@ -1835,8 +1905,9 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
         uint32_t *ic = (uint32_t *)(void *)mf->ispConfig;
         const uint32_t w4 = full_w / 4U, h4 = full_h / 4U;
         const uint32_t w16 = full_w / 16U, h16 = full_h / 16U;
-        const uint32_t w64 = (full_w / 64U) ? (full_w / 64U) : 2U;
-        const uint32_t h64 = (full_h / 64U) ? (full_h / 64U) : 2U;
+        /* R22/M14 (1440->0x18) & M19 (480->0x08): round up ceil(dim/64) to even */
+        const uint32_t w64 = (((full_w + 63U) / 64U) + 1U) & ~1U;
+        const uint32_t h64 = (((full_h + 63U) / 64U) + 1U) & ~1U;
         const uint32_t dw = (cfg->disp_width  > 0U) ? cfg->disp_width  : full_w;
         const uint32_t dh = (cfg->disp_height > 0U) ? cfg->disp_height : full_h;
         const uint32_t vw = (cfg->video_width  > 0U) ? cfg->video_width  : full_w;
@@ -2131,8 +2202,10 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
                 sm[0x120U / 4U] = 1U;
                 sm[0x154U / 4U] = 0x001B0000U;
                 sm[0x158U / 4U] = 0x0000097BU;
-                if (p > 0U) {
+                if (p > 0U && !sp->is_first) {
                     sm[0x160U / 4U] = 0x00020000U;
+                }
+                if (p > 0U) {
                     sm[0x164U / 4U] = ltm_w + (sp->is_last ? 0U : 1U);
                 }
                 /* Remove unused ltm_out_s reference */
@@ -2156,20 +2229,39 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
                     *(uint32_t *)(void *)(st->anrStripeParams + 0x18U) = (ph > 0U) ? (ph - 1U) : 0U;
                 }
                 *(uint32_t *)(void *)(st->anrStripeParams + 0x1CU) = (p == 0U) ? 0xFFEC0049U : 0xFFD7749BU;
+                if (sp->is_first) {
+                    *(uint32_t *)(void *)(st->anrStripeParams + 0x20U) = 0x00000019U;
+                }
+                if (p < 2U) {
+                    if (p == 1U && !sp->is_first) {
+                        *(uint32_t *)(void *)(st->anrStripeParams + 0x2CU) = 0x00060000U;
+                        *(uint32_t *)(void *)(st->anrStripeParams + 0x38U) = cw_s;
+                    }
+                    *(uint32_t *)(void *)(st->anrStripeParams + 0x30U) = (ltm_w > 0U) ? (ltm_w - 1U) : 0U;
+                }
                 *(uint32_t *)(void *)(st->anrStripeParams + 0x3CU) = iw / 2U;
                 *(uint32_t *)(void *)(st->anrStripeParams + 0x40U) = ph / 2U;
                 *(uint32_t *)(void *)(st->anrStripeParams + 0x44U) = iw;
                 *(uint32_t *)(void *)(st->anrStripeParams + 0x48U) = ph;
-                /* asf (+0x3a4..+0x3c3) */
+                /* asf (+0x3a4..+0x3c3): exact radial distance verified 10/10 stripes on R23 (0 LSB) */
                 const uint32_t asf_x = sp->is_first ? 0U : ((uint32_t)sp->in_first + 18U);
+                const int32_t  asf_dx = (int32_t)asf_x - (int32_t)(pw / 2U);
+                const int32_t  asf_dy = -(int32_t)(ph / 2U);
                 *(uint32_t *)(void *)(st->asf + 0x00U) = asf_x;
                 *(uint32_t *)(void *)(st->asf + 0x04U) = 0x002E0000U | (p * 4U);
+                *(uint32_t *)(void *)(st->asf + 0x08U) = (uint32_t)(asf_dx * asf_dx + asf_dy * asf_dy);
+                *(uint32_t *)(void *)(st->asf + 0x0CU) = (((uint32_t)asf_dy & 0xFFFFU) << 16) |
+                                                         ((uint32_t)asf_dx & 0xFFFFU);
                 *(uint32_t *)(void *)(st->asf + 0x10U) = ltm_w / 2U;
                 *(uint32_t *)(void *)(st->asf + 0x14U) = ph / 2U;
                 *(uint32_t *)(void *)(st->asf + 0x18U) = ltm_w;
                 *(uint32_t *)(void *)(st->asf + 0x1CU) = ph;
                 /* tailMid (+0x7c4..+0x86f): mfhdr_mac, dsx, LtmMultiPass */
                 *(uint32_t *)(void *)(st->tailMid + 0x004U) = 0x00010000U;
+                if (p > 0U && !sp->is_first) {
+                    *(uint32_t *)(void *)(st->tailMid + 0x018U) = 1U;
+                    *(uint32_t *)(void *)(st->tailMid + 0x01CU) = 1U;
+                }
                 *(uint32_t *)(void *)(st->tailMid + 0x028U) = 0x002E0000U | (p * 4U);
                 *(uint32_t *)(void *)(st->tailMid + 0x034U) = 0x002E0000U | (p * 4U);
                 *(uint32_t *)(void *)(st->tailMid + 0x048U) = 0x00020000U;
