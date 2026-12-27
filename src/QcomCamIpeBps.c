@@ -6,6 +6,7 @@
  * 0 B in __TEXT,__const, 0 B in __DATA_CONST,__const via QCOM_CAM_RO_DATA).
  */
 #include "QcomCamIpeBps.h"
+#include "QcomCamIpeIqTables.h"
 
 /* ============================================================================
  * Read-Only Hardware Tables (QCOM_CAM_RO_DATA -> __DATA,__firmware on iOS KERNEL)
@@ -1078,6 +1079,11 @@ static void fill_image_desc_ubwc_in(QcomCamIcpImageDescriptor *d, const QcomCamI
     d->info.dimensions.widthPixels         = in->width;
     d->info.dimensions.heightLines         = in->height;
     d->info.ubwcVersion                    = QCOM_CAM_ICP_UBWC_V4;
+    /* Official Xiaomi 13 R21/R27 (4/4 cameras): IN_FULL UBWC 4.0 lossy/BW params (+0x20..0x2c). */
+    d->info.ubwcLossyMode                  = 1U;
+    d->info.ubwcBwLimit                    = 4U;
+    d->info.ubwcThreshLossy0               = 0x08440000U;
+    d->info.ubwcThreshLossy1               = 0x00060608U;
     d->bufferLayout[0].bufferStride        = in->y_stride;
     d->bufferLayout[0].bufferHeight        = in->y_scanline;
     d->bufferLayout[1].bufferStride        = in->uv_stride;
@@ -1125,6 +1131,10 @@ int qcom_cam_ipe_build_config_io(const QcomCamIpeMultiOutCfg *cfg, QcomCamIpeCon
 
     /* Simultaneous zero-copy outputs: Display (slot 8) + Video (slot 9) + App (slot 51) */
     fill_image_desc_out(&io->images[QCOM_CAM_IPE_OUT_DISPLAY], &cfg->disp_out);
+    /* Official Xiaomi 13 R21/R27 (4/4 cameras): OUT_DISPLAY enableByteSwap (+0x318) = 1. */
+    if (cfg->disp_out.enabled) {
+        io->images[QCOM_CAM_IPE_OUT_DISPLAY].info.enableByteSwap = 1U;
+    }
     fill_image_desc_out(&io->images[QCOM_CAM_IPE_OUT_VIDEO],   &cfg->video_out);
     fill_image_desc_out(&io->images[QCOM_CAM_IPE_OUT_APP],     &cfg->app_out);
 
@@ -1157,9 +1167,14 @@ int qcom_cam_ipe_build_iq_blob(const QcomCamIpeIqParams *params, const QcomCamIp
     if (!params || !mo || !out_blob) return -1;
     ipe_memzero(out_blob, sizeof(*out_blob));
 
-    /* Write key DWARF-verified IpeIQSettings offsets directly into 32-bit word array!
-     * (All offsets verified in CAMERA_ICP.elf DIE 0xbcf46.) */
+    /* Seed all 298 verbatim Xiaomi 13 R22 IQ words first (ZERO hand-estimated stub!), then
+     * override only per-frame dimensions/enables/clamps. */
     uint32_t *w = out_blob->words;
+    for (uint32_t i = 0U; i < (uint32_t)(sizeof(kFuxiIpeIqDefaults) / sizeof(kFuxiIpeIqDefaults[0])); i++) {
+        if ((uint32_t)kFuxiIpeIqDefaults[i].off + 4U <= QCOM_CAM_IPE_IQ_SETTINGS_BYTES) {
+            w[kFuxiIpeIqDefaults[i].off / 4U] = kFuxiIpeIqDefaults[i].val;
+        }
+    }
 
     /* ICA1 (+0x0000): input dimensions (+0x00/+0x04/+0x10/+0x14), isGridEnable (+0xB0),
      * gridTransformGeometry (+0xC0), forceWarpOn (+0xC4=0 per golden hal3_dump), icaRotationEn (+0xC8) */
