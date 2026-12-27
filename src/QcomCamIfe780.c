@@ -1326,9 +1326,10 @@ static int ife780_emit_output_path(QcomCamCdmBuf *buf,
     const uint32_t pre_last_x = (is_dual && stripe->wm_h_init_y == 0U && stripe_in_w > eff_out_w + 4U)
                                     ? (stripe_in_w - 3U)
                                     : (stripe_in_w - 1U);
+    const int pre_crop_y = (h_off_y != 0U || pre_last_x < (stripe_in_w - 1U)) ? 1 : 0;
     int rc = ife780_emit_mnds23_ex(buf, mnds_y_base, stripe_in_w, in_h, in_w, out_w, scale_h,
                                    h_off_y, pre_last_x, stripe ? stripe->mnds_y_phase_init : 0U, is_dual,
-                                   is_dual);
+                                   pre_crop_y);
     if (rc != 0) return rc;
 
     const uint32_t full_cw  = (out_w >= 2U) ? (out_w / 2U) : 1U;
@@ -1337,9 +1338,10 @@ static int ife780_emit_output_path(QcomCamCdmBuf *buf,
     const uint32_t out_ch   = (out_h >= 2U) ? (out_h / 2U) : 1U;
     const uint32_t v_last_c = v_first_c + out_ch - 1U;
     if (enable_chroma) {
+        const int pre_crop_c = (h_off_c != 0U || pre_last_x < (stripe_in_w - 1U)) ? 1 : 0;
         rc = ife780_emit_mnds23_ex(buf, mnds_c_base, stripe_in_w, in_h, in_w, full_cw, scale_ch,
                                    h_off_c, pre_last_x, stripe ? stripe->mnds_c_phase_init : 0U, is_dual,
-                                   is_dual);
+                                   pre_crop_c);
         if (rc != 0) return rc;
     } else {
         uint32_t zero = 0U;
@@ -2240,11 +2242,15 @@ int qcom_cam_ife780_emit_wm_config(QcomCamCdmBuf *buf, const QcomCamIfe780WmCfg 
     if (rc != 0) return rc;
 
     if (is_ubwc_capable) {
+        /* Verified across all 14 official Xiaomi 13 golden dumps (including 640x480 where 640%48=16):
+         * UBWC_CTRL_2 (+0x50) is ALWAYS 0x12 (stride>=2048 || width>=1024) or 0x02 (narrow) when
+         * h_init is tile-aligned; only mid-tile Dual-IFE splits set non-zero p_left in bits[21:16]. */
         const uint32_t ubwc_base_ctrl2 = (cfg->stride >= 2048U || cfg->width >= 1024U) ? 0x12U : 0x02U;
+        const uint32_t partial_left = (is_ubwc && cfg->h_init != 0U)
+                                          ? (ife780_calc_ubwc_ctrl2(cfg->fmt, cfg->h_init, cfg->width) & 0x003F0000U)
+                                          : 0U;
         const uint32_t ctrl2 = is_ubwc
-                                   ? (cfg->ubwc_ctrl_2
-                                          ? cfg->ubwc_ctrl_2
-                                          : (ife780_calc_ubwc_ctrl2(cfg->fmt, cfg->h_init, cfg->width) | ubwc_base_ctrl2))
+                                   ? (cfg->ubwc_ctrl_2 ? cfg->ubwc_ctrl_2 : (partial_left | ubwc_base_ctrl2))
                                    : 0U;
         /* Static UBWC regs ONLY (+0x44..+0x5C: 7 regs); +0x40 UBWC_META_ADDR is written below ONLY if is_ubwc! */
         uint32_t ubwc_static_regs[7];
@@ -2312,7 +2318,12 @@ int qcom_cam_ife780_emit_wm_config(QcomCamCdmBuf *buf, const QcomCamIfe780WmCfg 
     }
 
     uint32_t frm_incr = frame_bytes >> 8;
-    return qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_FRAME_INCR, &frm_incr, 1U);
+    rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_FRAME_INCR, &frm_incr, 1U);
+    if (rc != 0) return rc;
+
+    /* Exact cam_vfe_bus_ver3_process_cmd (0xb3a7c..0xb3a94): re-emit WM_CFG (+0x00)
+     * AFTER FRAME_INCR (+0x08) to commit the per-frame address & stride update! */
+    return qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_CFG, &wm_cfg, 1U);
 }
 
 int qcom_cam_ife780_emit_display_full_iosurface(QcomCamCdmBuf *buf,

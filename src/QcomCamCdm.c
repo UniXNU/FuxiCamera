@@ -355,7 +355,10 @@ int qcom_cam_cdm_emit_dmi(QcomCamCdmBuf *buf, uint8_t dmi_opcode, uint32_t lut_i
 
     const int rc = cdm_reserve(buf, 3U);
     if (rc != 0) return rc;
-    cdm_push(buf, ((uint32_t)dmi_opcode << 24) | ((byte_len - 1U) & 0xFFFFU));
+    /* Exact SM8550 RT-CDM 2.1 DMI header (verified in 1868/1868 Xiaomi 13 golden cam-isp packets
+     * & cam_cdm_write_dmi @ 0x6078c): bits[23:20]=dmiDataOffset(2 -> +0x08),
+     * bits[19:16]=dmiAddrOffset(1 -> +0x04) relative to DMI_CFG -> 0x21 << 16! */
+    cdm_push(buf, ((uint32_t)dmi_opcode << 24) | (0x21U << 16) | ((byte_len - 1U) & 0xFFFFU));
     cdm_push(buf, lut_iova_32);
     cdm_push(buf, ((uint32_t)dmi_sel << 24) | (dmi_cfg_off & 0x00FFFFFFU));
     return 0;

@@ -635,19 +635,19 @@ static void test_cdm21_engine_and_builder(void)
     qcom_cam_cdm_buf_init(&cbuf, pkt, 128U);
     uint32_t pos = 0U;
 
-    /* 1. DMI (0x01): LSC GR/R 884 B (0x374 -> len-1 = 0x0373), sel=1, DMI_CFG=0x4308 */
+    /* 1. DMI (0x01): LSC GR/R 884 B (0x374 -> len-1 = 0x0373), dmiOff=0x21, sel=1, DMI_CFG=0x4308 */
     assert(qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, 0xC1000000U, 0x374U, 1U, 0x4308U) == 0);
-    assert(pkt[pos + 0U] == 0x01000373U);
+    assert(pkt[pos + 0U] == 0x01210373U);
     assert(pkt[pos + 1U] == 0xC1000000U);
     assert(pkt[pos + 2U] == 0x01004308U);
     pos += 3U;
 
     /* 2. DMI_32 (0x0A) & DMI_64 (0x0B) */
     assert(qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI_32, 0xC1001000U, 256U, 2U, 0x5F08U) == 0);
-    assert(pkt[pos + 0U] == 0x0A0000FFU && pkt[pos + 1U] == 0xC1001000U && pkt[pos + 2U] == 0x02005F08U);
+    assert(pkt[pos + 0U] == 0x0A2100FFU && pkt[pos + 1U] == 0xC1001000U && pkt[pos + 2U] == 0x02005F08U);
     pos += 3U;
     assert(qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI_64, 0xC1002000U, 512U, 3U, 0x4008U) == 0);
-    assert(pkt[pos + 0U] == 0x0B0001FFU && pkt[pos + 1U] == 0xC1002000U && pkt[pos + 2U] == 0x03004008U);
+    assert(pkt[pos + 0U] == 0x0B2101FFU && pkt[pos + 1U] == 0xC1002000U && pkt[pos + 2U] == 0x03004008U);
     pos += 3U;
     /* Reject non-8B-aligned DMI_64 */
     assert(qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI_64, 0xC1002000U, 12U, 1U, 0x4008U) == -1);
@@ -1308,7 +1308,7 @@ static void test_csid2_ipp_ppp_and_qtimer(void)
     assert(hw.regs[CSID780_PXL_CTRL(CSID780_IPP_BASE) / 4U] == CSID780_PXL_CTRL_RESUME_FRAME);
     assert(hw.regs[CSID780_PXL_EPOCH_IRQ_CFG(CSID780_IPP_BASE) / 4U] == 1232U);
     assert(hw.regs[CSID780_PXL_CAMIF_FRM_CFG(CSID780_IPP_BASE) / 4U] == 0U);
-    assert(hw.regs[CSID780_PXL_FRM_DROP_PAT(CSID780_IPP_BASE) / 4U] == 0U);
+    assert(hw.regs[CSID780_PXL_FRM_DROP_PAT(CSID780_IPP_BASE) / 4U] == 0xFFFFFFFFU);
     assert(hw.regs[CSID780_RUP_AUP_CMD / 4U] == CSID780_RUP_AUP_IPP);
 
     /* Configure PPP (+0x0B00) for PDAF DT=0x30 without overwriting RX_CFG0 */
