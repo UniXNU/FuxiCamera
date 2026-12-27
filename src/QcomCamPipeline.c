@@ -1570,22 +1570,23 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         arr_ica->programs[0].programType = (dbgf_ipe & QCOM_CAM_DBG_IPE_ICA_SKIP)
                                                ? QCOM_CAM_ICP_PROG_SKIP
                                                : QCOM_CAM_ICP_PROG_IPE_ICA1_LUT;
-        arr_ica->programs[0].uID        = hw->next_req_id + 1U;
+        arr_ica->programs[0].uID        = 0U;
     }
 
     /* 2. Compile IPE 680 IQ (ANR14, TF22, LTM20, ASF35 0.45x Wide/Ultra, CC14 GBR+Q9) */
     const int tnr_en = 0;
+    const int min_iq = (dbgf_ipe & QCOM_CAM_DBG_IPE_MIN_IQ) != 0U;
     QcomCamIpeIqParams iqp;
     pipe_zero(&iqp, sizeof(iqp));
     iqp.sensor_id       = s->sensor_id;
     iqp.color_std       = pipeline_ipe_color_std(&s->isp_cfg, target->pixel_format);
     iqp.analog_gain_q8  = s->ae.cur_gain_q8 ? s->ae.cur_gain_q8 : 256U;
     iqp.lux_idx         = s->ae.lux_idx;
-    iqp.anr_enable      = s->isp_cfg.use_anr;
+    iqp.anr_enable      = min_iq ? 0U : s->isp_cfg.use_anr;
     iqp.tf_enable       = (uint8_t)tnr_en;
     iqp.tf_invalid_ref  = (!tnr_en || hw->tnr_ring.valid_count == 0U) ? 1U : 0U;
-    iqp.ltm_enable      = s->isp_cfg.use_ltm;
-    iqp.asf_enable      = s->isp_cfg.use_asf;
+    iqp.ltm_enable      = min_iq ? 0U : s->isp_cfg.use_ltm;
+    iqp.asf_enable      = min_iq ? 0U : s->isp_cfg.use_asf;
     iqp.ica_enable      = (dbgf_ipe & QCOM_CAM_DBG_IPE_NO_ICA_EN) ? 0U : 1U;
     iqp.ica_rotation_en = (wcfg.roll_deg == 90U || wcfg.roll_deg == 270U) ? 1U : 0U;
     iqp.ica_grid_geom   = wcfg.grid_geometry;
@@ -1598,15 +1599,13 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         memcpy(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_LTM_LA / 4U), compiled.ltm_la_curve, sizeof(compiled.ltm_la_curve));
     }
 
+    /* Omit LTM20 (0x15508) / Gamma15 (0x14E08) OP_DMI uploads from PreLtm (type=0x48):
+     * live PR #83 dbg=0x200000 proved emitting them in PreLtm triggers CDMPrivate.c:156,
+     * and golden hal3_dump PKT #2 PreLtm[0] (type=0x48) contains REG_CONT only! */
     uint32_t *iq_cdm_va = (uint32_t *)(void *)(hw->bufs.icp_work_va + off_cdm_iq);
     QcomCamCdmBuf iq_cbuf;
     qcom_cam_cdm_buf_init(&iq_cbuf, iq_cdm_va, 1536U);
-    const int no_iq_dmi     = (dbgf_ipe & QCOM_CAM_DBG_IPE_NO_IQ_DMI) != 0U;
-    const uint32_t ltm_iova = (!no_iq_dmi && hw->bufs.lut_iova) ? (hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_LTM_LA) : 0U;
-    const uint32_t gr_iova  = (!no_iq_dmi && hw->bufs.lut_iova) ? (hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_R) : 0U;
-    const uint32_t gg_iova  = (!no_iq_dmi && hw->bufs.lut_iova) ? (hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_G) : 0U;
-    const uint32_t gb_iova  = (!no_iq_dmi && hw->bufs.lut_iova) ? (hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_B) : 0U;
-    (void)qcom_cam_ipe_emit_iq_cdm(&iq_cbuf, &iqp, &compiled, lut_bank, ltm_iova, gr_iova, gg_iova, gb_iova);
+    (void)qcom_cam_ipe_emit_iq_cdm(&iq_cbuf, &iqp, &compiled, lut_bank, 0U, 0U, 0U, 0U);
 
     QcomCamIcpCdmProgramArray *arr_iq = (QcomCamIcpCdmProgramArray *)(void *)(hw->bufs.icp_work_va + off_arr_iq + QCOM_CAM_ICPW_SLOT_CDM_ARR_PRELTM_OFF);
     if ((dbgf_ipe & QCOM_CAM_DBG_IPE_EMPTY_PRELTM) == 0U) {
@@ -1614,7 +1613,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         arr_iq->programs[0].base        = hw->bufs.icp_work_iova + off_cdm_iq;
         arr_iq->programs[0].lenAndReserved = QCOM_CAM_ICP_CDM_PACK_LEN(qcom_cam_cdm_buf_bytes(&iq_cbuf));
         arr_iq->programs[0].programType = QCOM_CAM_ICP_PROG_GENERIC;
-        arr_iq->programs[0].uID         = hw->next_req_id + 1U;
+        arr_iq->programs[0].uID         = 0U;
     }
 
     /* 3. Build Multi-Output IPE Config, IQ Blob, Striping Blob, and FrameProcess Packet */
@@ -1660,6 +1659,25 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         mf->formats[21] = 0;
     }
 
+    if ((dbgf_ipe & QCOM_CAM_DBG_IPE_RTL_STRIPES) != 0U) {
+        QcomCamIpeStripingOutMultiFrame *mf = (QcomCamIpeStripingOutMultiFrame *)(void *)(hw->bufs.icp_work_va + off_stripe);
+        mf->recalculate = 1U;
+        for (uint32_t pi = 0U; pi < mf->frame.numPassesUsed; pi++) {
+            QcomCamIpeStripingOutPass *pp = &mf->frame.passes[pi];
+            const uint32_t ns = pp->numStripes;
+            pp->right_stripe_count = 1;
+            if (ns > 1U) {
+                QcomCamIpeStripingOutStripe *s_arr = (QcomCamIpeStripingOutStripe *)(void *)(
+                    (uint8_t *)pp + pp->stripesArrayOffset);
+                for (uint32_t a = 0U, b = ns - 1U; a < b; a++, b--) {
+                    QcomCamIpeStripingOutStripe tmp = s_arr[a];
+                    s_arr[a] = s_arr[b];
+                    s_arr[b] = tmp;
+                }
+            }
+        }
+    }
+
     const uint32_t req_id = ++hw->next_req_id;
     const uint32_t target_ns = (m->max_fps > 0U) ? (uint32_t)(1000000000ULL / (uint64_t)m->max_fps) : 33333333U;
     QcomCamIpeFrameProcess *fp = (QcomCamIpeFrameProcess *)(void *)(hw->bufs.icp_work_va + off_fp);
@@ -1672,6 +1690,27 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
                                          QCOM_CAM_ICPW_SLOT_CDM_ARR_ICA_OFF,
                                          0U, &wcfg, fp) != 0) {
         return -5;
+    }
+    if ((dbgf_ipe & QCOM_CAM_DBG_IPE_NO_PP_EMPTY) != 0U) {
+        QcomCamIpeFrameProcessData *d = &fp->cmdData;
+        d->cdmProgramArrayPostLtmAddr      = 0U;
+        d->cdmProgramArrayAnrFullPassAddr  = 0U;
+        d->cdmProgramArrayAnrDc4Addr       = 0U;
+        d->cdmProgramArrayAnrDc16Addr      = 0U;
+        d->cdmProgramArrayAnrDc64Addr      = 0U;
+        d->cdmProgramArrayTfFullPassAddr   = 0U;
+        d->cdmProgramArrayTfDc4Addr        = 0U;
+        d->cdmProgramArrayTfDc16Addr       = 0U;
+        d->cdmProgramArrayTfDc64Addr       = 0U;
+        d->cdmProgramArrayDsxDc4Addr       = 0U;
+        d->cdmProgramArrayDsxDc16Addr      = 0U;
+        d->cdmProgramArrayDsxDc64Addr      = 0U;
+        d->cdmProgramArrayMfhdrPreLtmAddr  = 0U;
+        d->cdmProgramArrayMfhdrPostLtmAddr = 0U;
+        d->cdmProgramArrayLtmMpFullAddr    = 0U;
+        d->cdmProgramArrayLtmMpDc4Addr     = 0U;
+        d->cdmProgramArrayLtmMpDc16Addr    = 0U;
+        d->cdmProgramArrayLtmMpDc64Addr    = 0U;
     }
 
     hw->inflight_ipe[if_slot]             = *target;
