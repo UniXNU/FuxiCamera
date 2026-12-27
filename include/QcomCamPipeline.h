@@ -171,6 +171,9 @@ extern "C" {
 #define QCOM_CAM_DBG_IPE_EMPTY_PRELTM (1U << 19)/* TMP_CAMDBG: point PreLtm at empty {0,0} CDMProgramArray */
 #define QCOM_CAM_DBG_IPE_EMPTY_ICA1   (1U << 20)/* TMP_CAMDBG: point ICA1 at empty {0,0} CDMProgramArray */
 #define QCOM_CAM_DBG_IPE_NO_IQ_DMI    (1U << 21)/* TMP_CAMDBG: omit LTM/Gamma DMI uploads in PreLtm IQ CDM */
+#define QCOM_CAM_DBG_IPE_MIN_IQ       (1U << 22)/* TMP_CAMDBG: disable ANR/LTM/ASF/TF in IpeIQSettings + PreLtm */
+#define QCOM_CAM_DBG_IPE_RTL_STRIPES  (1U << 23)/* TMP_CAMDBG: right-to-left stripe order + rsc=1 + recalculate=1 */
+#define QCOM_CAM_DBG_IPE_NO_PP_EMPTY  (1U << 24)/* TMP_CAMDBG: leave disabled cdmProgramArray*Addr=0 (not empty_off) */
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,
