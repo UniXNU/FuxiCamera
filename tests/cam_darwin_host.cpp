@@ -731,7 +731,7 @@ int main()
                smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C].output_l == 540U);
         assert(smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].en == 0U &&
                smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].output_l == 2160U);
-        assert(smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].en == 0U &&
+        assert(smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].en == 1U &&
                smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].output_l == 1080U);
 
         assert(mockIcpCompleteNextFrame(0U));

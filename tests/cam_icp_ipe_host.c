@@ -1098,7 +1098,8 @@ static void test_ipe_bps_striping_continuity(void)
     assert(p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y].en == 1U && p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y].output_l == 1080U);
     assert(p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C].en == 1U && p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C].output_l == 540U);
     assert(p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].en == 0U && p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].output_l == 2160U);
-    assert(p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].en == 0U && p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].output_l == 1080U);
+    assert(p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].en == 1U && p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].output_l == 1080U &&
+           p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].input_l == 2160U && p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].phase_step == 0x400000U);
     assert(p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_Y].en == 1U && p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_Y].output_l == 480U);
     assert(p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_C].en == 1U && p0->mndsPass[QCOM_CAM_IPE_MNDS_IDX_APP_C].output_l == 240U);
 
@@ -1111,7 +1112,7 @@ static void test_ipe_bps_striping_continuity(void)
         assert(ist[s].mndsStripe[QCOM_CAM_IPE_MNDS_IDX_DISP_Y].en == 1U);
         assert(ist[s].mndsStripe[QCOM_CAM_IPE_MNDS_IDX_DISP_C].en == 1U);
         assert(ist[s].mndsStripe[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].en == 0U);
-        assert(ist[s].mndsStripe[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].en == 0U);
+        assert(ist[s].mndsStripe[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].en == 1U);
         if (s > 0U) {
             assert(ist[s].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][0] ==
                    (uint16_t)(ist[s - 1U].pixelRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][1] + 1U));

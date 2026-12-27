@@ -1251,8 +1251,8 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
      * (prevents aliasing IFE WM[26] LTM_DC stats slab!). */
     mo->ltm_stats_iova  = 0U;
     mo->ltm_stats_bytes = 0U;
-    mo->eis_margin_x    = hw->eis_enabled ? (lay->width / 10U) : 0U;
-    mo->eis_margin_y    = hw->eis_enabled ? (lay->height / 10U) : 0U;
+    mo->eis_margin_x    = hw->eis_enabled ? ((lay->width / 10U) & ~1U) : 0U;
+    mo->eis_margin_y    = hw->eis_enabled ? ((lay->height / 10U) & ~1U) : 0U;
     mo->max_batch_size  = 1U;
     mo->topology        = QCOM_CAM_IPE_TOPO_DEFAULT;
     /* Disable TF22 TNR ref slots (4/10) until DS4/DS16/DS64 ref pyramid slots (5..7/11..13) are
