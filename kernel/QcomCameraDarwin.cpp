@@ -2786,6 +2786,17 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
+    if (strcmp(tok[0], "cfg2") == 0) {
+        if (nt >= 2) {
+            bool ok = false;
+            const uint32_t v = dbgParseU32(tok[1], &ok);
+            if (!ok) { snprintf(out, cap, "err: bad hex\n"); return 0; }
+            __atomic_store_n(&gCam.pipe.dbg_flags2, v, __ATOMIC_RELEASE);
+        }
+        snprintf(out, cap, "dbg_flags2=0x%x\n", __atomic_load_n(&gCam.pipe.dbg_flags2, __ATOMIC_ACQUIRE));
+        return 0;
+    }
+
     if (strcmp(tok[0], "perf") == 0) {
         if (nt >= 2) {
             bool ok0 = false;
