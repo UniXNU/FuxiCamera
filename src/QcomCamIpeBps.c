@@ -755,7 +755,8 @@ int qcom_cam_ipe_emit_ica_cdm(QcomCamCdmBuf *buf, int is_ica2,
                                     ? QCOM_CAM_ICA_DMI_BANK_BYTES
                                     : (QCOM_CAM_ICA_GRID_35X27_EVEN_PTS * 8U);
     if (dmi_even_iova != 0U) {
-        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_64, dmi_even_iova,
+        /* Golden Xiaomi 13 hal3_dump PKT #2 pat[39] uses OP_DMI (0x0121357f), not OP_DMI_64 (0x0B). */
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, dmi_even_iova,
                                   grid_bytes, QCOM_CAM_ICA_DMI_SEL_GRID_EVEN, dmi_off) != 0) {
             return -2;
         }
@@ -764,7 +765,7 @@ int qcom_cam_ipe_emit_ica_cdm(QcomCamCdmBuf *buf, int is_ica2,
         const uint32_t odd_bytes = (cfg->grid_geometry == QCOM_CAM_ICA_GRID_GEOM_67X51)
                                        ? QCOM_CAM_ICA_DMI_BANK_BYTES
                                        : (QCOM_CAM_ICA_GRID_35X27_ODD_PTS * 8U);
-        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI_64, dmi_odd_iova,
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, dmi_odd_iova,
                                   odd_bytes, QCOM_CAM_ICA_DMI_SEL_GRID_ODD, dmi_off) != 0) {
             return -2;
         }
