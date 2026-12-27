@@ -1202,10 +1202,12 @@ int qcom_cam_ipe_build_iq_blob(const QcomCamIpeIqParams *params, const QcomCamIp
     w[0x00C4U / 4U] = params->ica_enable ? 1U : 0U;
     w[0x00C8U / 4U] = params->ica_rotation_en ? 1U : 0U;
 
-    /* ICA2 (+0x024C): TNR ref alignment mirrors ICA1 warp flags */
-    w[(0x024CU + 0x00B0U) / 4U] = (params->tf_enable && params->ica_enable) ? 1U : 0U;
+    /* ICA2 (+0x024C): TNR ref alignment only when TNR is active AND prior ref buffer is valid
+     * (never enable ICA2 on frame 0 when FrameSet.buffers[4] IN_FULL_REF is unbound!). */
+    const int ica2_on = (params->tf_enable && !params->tf_invalid_ref && params->ica_enable) ? 1 : 0;
+    w[(0x024CU + 0x00B0U) / 4U] = ica2_on ? 1U : 0U;
     w[(0x024CU + 0x00C0U) / 4U] = (uint32_t)(params->ica_grid_geom & 1U);
-    w[(0x024CU + 0x00C4U) / 4U] = params->tf_enable ? 1U : 0U;
+    w[(0x024CU + 0x00C4U) / 4U] = ica2_on ? 1U : 0U;
 
     /* ANR14 (+0x0498): pass 0 moduleCfg.EN */
     w[0x0498U / 4U] = params->anr_enable ? 1U : 0U;
@@ -1826,6 +1828,12 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
     ipe_memzero(out_buf, total_bytes);
     QcomCamIpeStripingOutMultiFrame *mf = (QcomCamIpeStripingOutMultiFrame *)out_buf;
     mf->recalculate    = 0U;
+    /* Populate input/output port formats (previously all 0 = IMAGE_FORMAT_INVALID, causing
+     * CAMERA_ICP.elf IcaConfigurator_FormatTranslation assert at ipeicaconfigurator.c:857). */
+    mf->formats[QCOM_CAM_IPE_STRIPE_PORT_MAIN_FETCH] = (int16_t)QCOM_CAM_ICP_FMT_UBWC_TP_10;
+    mf->formats[QCOM_CAM_IPE_STRIPE_PORT_REF_FETCH]  = (int16_t)QCOM_CAM_ICP_FMT_UBWC_TP_10;
+    mf->formats[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT]   = (int16_t)QCOM_CAM_ICP_FMT_LINEAR_NV12;
+    mf->formats[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT]  = (int16_t)QCOM_CAM_ICP_FMT_LINEAR_NV12;
     mf->numStripesUsed = (uint16_t)total_stripes;
     mf->numStripesMax  = (uint16_t)total_stripes;
     mf->totalSize      = total_bytes;
