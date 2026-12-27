@@ -617,8 +617,18 @@ typedef struct QcomCamIpeCompiledIq {
     uint32_t cc14_regs[5];
 } QcomCamIpeCompiledIq;
 
+typedef struct QcomCamIpeDsInCfg {
+    uint32_t width;     /* e.g. w/4 for DS4, w/16 for DS16 */
+    uint32_t height;    /* e.g. h/4 for DS4, h/16 for DS16 */
+    uint32_t stride;    /* byte stride (PD_10 2x2 packed 64-bit) */
+    uint32_t scanline;  /* bufferHeight in PD_10 packed rows */
+    uint32_t iova;      /* 256-byte aligned IOVA */
+} QcomCamIpeDsInCfg;
+
 typedef struct QcomCamIpeMultiOutCfg {
     QcomCamIpeUbwcInCfg  input_full;     /* Primary UBWC 4.0 TP10 input (slot 0) */
+    QcomCamIpeDsInCfg    input_ds4;      /* Official 3-pass DS4 PD_10 input (slot 1) */
+    QcomCamIpeDsInCfg    input_ds16;     /* Official 3-pass DS16 PD_10 input (slot 2) */
     QcomCamIpeOutPortCfg disp_out;       /* Slot 8: Viewfinder Linear NV12 IOSurface */
     QcomCamIpeOutPortCfg video_out;      /* Slot 9: Video/QcomIris Linear NV12/P010 IOSurface */
     QcomCamIpeOutPortCfg app_out;        /* Slot 51: FD/CV Linear NV12 */

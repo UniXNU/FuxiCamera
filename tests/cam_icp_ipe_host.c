@@ -880,7 +880,9 @@ static void test_ipe680_multi_output_and_iq(void)
     assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_FULL_REF].bufferPtr[0]  == QCOM_CAM_ICP_IOVA_TO_BUF_PTR(0xC5000000U));
     assert(fp->cmdData.cdmProgramArrayBase == 0xC0880000U);
     assert(fp->cmdData.cdmProgramArrayPreLtmAddr == 0x0100U);
-    assert(fp->cmdData.cdmProgramArrayPostLtmAddr == 0x0040U);
+    assert(fp->cmdData.cdmProgramArrayPostLtmAddr == 0x0198U);
+    assert(fp->cmdData.cdmProgramArrayAnrFullPassAddr == 0x0D48U);
+    assert(fp->cmdData.cdmProgramArrayLtmMpFullAddr == 0x0A80U);
     assert(fp->cmdData.frameSets[0].cdmProgramArrayIca1Addr == 0x0400U);
     assert(fp->cmdData.frameSets[0].cdmProgramArrayIca2Addr == 0U);
     assert(fp->cmdData.frameSets[0].icaGeoParameters.ica1[0].forceWarpOn == 0U);
