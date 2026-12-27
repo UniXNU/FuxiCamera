@@ -602,10 +602,15 @@ typedef struct QcomCamIcpImageDescriptor {
     QcomCamIcpBufferLayout metadataBufferLayout[2]; /* +0x50 (0x10 B) */
 } QcomCamIcpImageDescriptor;
 
+/* Verified live in Xiaomi 13 TWRP (M11/M12): CAMERA_ICP.elf QcomCamIcpFrameBuffers
+ * encodes 256-byte-aligned 40-bit SMMU IOVAs shifted right by 8 (iova >> 8). */
+#define QCOM_CAM_ICP_IOVA_TO_BUF_PTR(iova) ((uint32_t)((uint64_t)(iova) >> 8))
+#define QCOM_CAM_ICP_BUF_PTR_TO_IOVA(ptr)  (((uint64_t)(uint32_t)(ptr)) << 8)
+
 /* DIE 0x25c4e: 0x10 (16 bytes) */
 typedef struct QcomCamIcpFrameBuffers {
-    uint32_t bufferPtr[2];         /* +0x00: 32-bit SMMU IOVA [0]=Y/RAW, [1]=UV */
-    uint32_t metadataBufferPtr[2]; /* +0x08: 32-bit SMMU IOVA UBWC meta (0 for linear) */
+    uint32_t bufferPtr[2];         /* +0x00: SMMU IOVA >> 8 ([0]=Y/RAW, [1]=UV) */
+    uint32_t metadataBufferPtr[2]; /* +0x08: SMMU IOVA >> 8 UBWC meta (0 for linear) */
 } QcomCamIcpFrameBuffers;
 
 /* DIE 0x286e1: 0x20 (32 bytes) */

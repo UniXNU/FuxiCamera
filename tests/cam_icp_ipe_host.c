@@ -848,20 +848,20 @@ static void test_ipe680_multi_output_and_iq(void)
     QcomCamIcpFrameBuffers tnr_slots[4];
     for (uint32_t i = 0U; i < 4U; i++) {
         memset(&tnr_slots[i], 0, sizeof(tnr_slots[i]));
-        tnr_slots[i].bufferPtr[0] = 0xC4000000U + i * 0x01000000U;
-        tnr_slots[i].bufferPtr[1] = 0xC4800000U + i * 0x01000000U;
+        tnr_slots[i].bufferPtr[0] = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(0xC4000000U + i * 0x01000000U);
+        tnr_slots[i].bufferPtr[1] = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(0xC4800000U + i * 0x01000000U);
     }
     QcomCamIpeTnrRing ring;
     qcom_cam_ipe_tnr_ring_init(&ring, tnr_slots);
     int inv_ref = 0;
     qcom_cam_ipe_tnr_ring_bind(&ring, &fp->cmdData.frameSets[0], &inv_ref);
     assert(inv_ref == 1); /* Frame 0: no prior ref */
-    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_FULL_REF].bufferPtr[0] == 0xC4000000U);
+    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_FULL_REF].bufferPtr[0] == QCOM_CAM_ICP_IOVA_TO_BUF_PTR(0xC4000000U));
     qcom_cam_ipe_tnr_ring_advance(&ring);
     qcom_cam_ipe_tnr_ring_bind(&ring, &fp->cmdData.frameSets[0], &inv_ref);
     assert(inv_ref == 0); /* Frame 1: reads slot 0, writes slot 1! */
-    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_IN_FULL_REF].bufferPtr[0]  == 0xC4000000U);
-    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_FULL_REF].bufferPtr[0] == 0xC5000000U);
+    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_IN_FULL_REF].bufferPtr[0]  == QCOM_CAM_ICP_IOVA_TO_BUF_PTR(0xC4000000U));
+    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_FULL_REF].bufferPtr[0] == QCOM_CAM_ICP_IOVA_TO_BUF_PTR(0xC5000000U));
 
     /* Build full IpeFrameProcess & verify all 3 parallel outputs + ICA1 CDM attached */
     QcomCamIcaWarpCfg ica_cfg;
@@ -872,12 +872,12 @@ static void test_ipe680_multi_output_and_iq(void)
                                             0xC0880000U, 0x0400U, 0U, &ica_cfg, fp) == 0);
     assert(fp->cmdData.requestId == 100U);
     assert(qcom_cam_icp_u64_join(fp->cmdData.timestampLo, fp->cmdData.timestampHi) == 123456789ULL);
-    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_DISPLAY].bufferPtr[0] == 0xF8C00000U);
-    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_VIDEO].bufferPtr[0]   == 0xF9000000U);
-    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_APP].bufferPtr[0]     == 0xFA000000U);
+    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_DISPLAY].bufferPtr[0] == QCOM_CAM_ICP_IOVA_TO_BUF_PTR(0xF8C00000U));
+    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_VIDEO].bufferPtr[0]   == QCOM_CAM_ICP_IOVA_TO_BUF_PTR(0xF9000000U));
+    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_APP].bufferPtr[0]     == QCOM_CAM_ICP_IOVA_TO_BUF_PTR(0xFA000000U));
     assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_LTM_STATS].bufferPtr[0] == 0U);
-    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_IN_FULL_REF].bufferPtr[0]   == 0xC4000000U);
-    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_FULL_REF].bufferPtr[0]  == 0xC5000000U);
+    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_IN_FULL_REF].bufferPtr[0]   == QCOM_CAM_ICP_IOVA_TO_BUF_PTR(0xC4000000U));
+    assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_FULL_REF].bufferPtr[0]  == QCOM_CAM_ICP_IOVA_TO_BUF_PTR(0xC5000000U));
     assert(fp->cmdData.cdmProgramArrayBase == 0xC0880000U);
     assert(fp->cmdData.cdmProgramArrayPreLtmAddr == 0x0100U);
     assert(fp->cmdData.cdmProgramArrayPostLtmAddr == 0x0040U);
@@ -953,8 +953,8 @@ static void test_bps680_and_sfe780(void)
                                             0xC08A0000U, 0xC08B0000U, 0xC08C0000U, 0x4000U,
                                             0xC08D0000U, &b_fp) == 0);
     assert(b_fp.cmdData.requestId == 77U);
-    assert(b_fp.cmdData.frameSets[0].frameBuffers[QCOM_CAM_BPS_IN_RAW].bufferPtr[0] == 0xC5000000U);
-    assert(b_fp.cmdData.frameSets[0].frameBuffers[QCOM_CAM_BPS_OUT_FULL].bufferPtr[0] == 0xC9000000U);
+    assert(b_fp.cmdData.frameSets[0].frameBuffers[QCOM_CAM_BPS_IN_RAW].bufferPtr[0] == QCOM_CAM_ICP_IOVA_TO_BUF_PTR(0xC5000000U));
+    assert(b_fp.cmdData.frameSets[0].frameBuffers[QCOM_CAM_BPS_OUT_FULL].bufferPtr[0] == QCOM_CAM_ICP_IOVA_TO_BUF_PTR(0xC9000000U));
 
     uint32_t cdm_words[256];
     QcomCamCdmBuf cbuf;
