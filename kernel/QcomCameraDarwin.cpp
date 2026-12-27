@@ -3294,7 +3294,9 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         (void)qcom_cam_smmu_read_fault(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, 1, &fi);
         __atomic_store_n(&gCam.pipe.dbg_ipe_done_cnt, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&gCam.pipe.dbg_ipe_done_err, 0u, __ATOMIC_RELEASE);
-        __atomic_store_n(&gCam.pipe.streams[0].hw.inflight, 0u, __ATOMIC_RELEASE);
+        for (uint32_t k = 0u; k < 4u; k++) {
+            __atomic_store_n(&gCam.pipe.streams[0].hw.inflight_ipe_valid[k], 0u, __ATOMIC_RELEASE);
+        }
         snprintf(out, cap, "cleared fsr=%#x far=%#llx inf=0 retry ok\n",
                  fi.fsr, static_cast<unsigned long long>(fi.far));
         return 0;
