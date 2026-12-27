@@ -748,10 +748,14 @@ int qcom_cam_ipe_emit_ica_cdm(QcomCamCdmBuf *buf, int is_ica2,
     (void)lut_bank;
     (void)input_fmt_hw;
     if (persp_iova != 0U) {
+        /* Golden Xiaomi 13 hal3_dump PKT #2 pat[39]: Sel 1 persp uses flag=0x00 (0x0100011f),
+         * while Sel 2/3 grid banks use flag=0x21 (0x0121357f). */
+        const uint32_t w0_idx = buf->len_words;
         if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, persp_iova,
                                   QCOM_CAM_ICA_DMI_PERSP_BYTES, QCOM_CAM_ICA_DMI_SEL_PERSP, dmi_off) != 0) {
             return -2;
         }
+        buf->words[w0_idx] &= ~0x00FF0000U;
     }
     if (dmi_even_iova != 0U) {
         if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, dmi_even_iova,
