@@ -2731,6 +2731,8 @@ int dbgLookupRegion(const char *name)
     if (strcmp(name, "camnoc") == 0)  return static_cast<int>(QCOM_CAM_REG_CAMNOC);
     if (strcmp(name, "cpas") == 0)    return static_cast<int>(QCOM_CAM_REG_CPAS_TOP);
     if (strcmp(name, "icp") == 0)     return static_cast<int>(QCOM_CAM_REG_ICP_CSR);
+    if (strcmp(name, "ipe0") == 0)    return static_cast<int>(QCOM_CAM_REG_IPE0);
+    if (strcmp(name, "bps") == 0)     return static_cast<int>(QCOM_CAM_REG_BPS);
     if (strcmp(name, "camcc") == 0)   return static_cast<int>(QCOM_CAM_REG_CAMCC);
     if (strcmp(name, "csiphy2") == 0) return static_cast<int>(QCOM_CAM_REG_CSIPHY2);
     if (strcmp(name, "smmu") == 0)    return static_cast<int>(QCOM_CAM_REG_APPS_SMMU);
@@ -2943,6 +2945,23 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         if (rgn < 0 || !ok || off + cnt * 4u > gCam.reg[rgn].sz) {
             snprintf(out, cap, "err: bad rgn/off\n");
             return 0;
+        }
+        if (rgn == static_cast<int>(QCOM_CAM_REG_IPE0)) {
+            const uint32_t gd = mmioRd32(&gCam, QCOM_CAM_REG_CAMCC, CAMCC_IPE_0_GDSCR);
+            const uint32_t nh = mmioRd32(&gCam, QCOM_CAM_REG_CAMCC, CAMCC_IPE_NPS_AHB_CBCR);
+            const uint32_t nf = mmioRd32(&gCam, QCOM_CAM_REG_CAMCC, CAMCC_IPE_NPS_FAST_AHB_CBCR);
+            if ((gd & 0x80000000u) == 0u || (nh & 0x80000000u) != 0u || (nf & 0x80000000u) != 0u) {
+                snprintf(out, cap, "err: ipe0 clk off gd=%#x nh=%#x nf=%#x\n", gd, nh, nf);
+                return 0;
+            }
+        } else if (rgn == static_cast<int>(QCOM_CAM_REG_BPS)) {
+            const uint32_t gd = mmioRd32(&gCam, QCOM_CAM_REG_CAMCC, CAMCC_BPS_GDSCR);
+            const uint32_t ah = mmioRd32(&gCam, QCOM_CAM_REG_CAMCC, CAMCC_BPS_AHB_CBCR);
+            const uint32_t fa = mmioRd32(&gCam, QCOM_CAM_REG_CAMCC, CAMCC_BPS_FAST_AHB_CBCR);
+            if ((gd & 0x80000000u) == 0u || (ah & 0x80000000u) != 0u || (fa & 0x80000000u) != 0u) {
+                snprintf(out, cap, "err: bps clk off gd=%#x ah=%#x fa=%#x\n", gd, ah, fa);
+                return 0;
+            }
         }
         uint32_t pos = 0u;
         for (uint32_t i = 0u; i < cnt && pos + 24u < cap; i++) {
@@ -3275,7 +3294,8 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         (void)qcom_cam_smmu_read_fault(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, 1, &fi);
         __atomic_store_n(&gCam.pipe.dbg_ipe_done_cnt, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&gCam.pipe.dbg_ipe_done_err, 0u, __ATOMIC_RELEASE);
-        snprintf(out, cap, "cleared fsr=%#x far=%#llx retry ok\n",
+        __atomic_store_n(&gCam.pipe.streams[0].hw.inflight, 0u, __ATOMIC_RELEASE);
+        snprintf(out, cap, "cleared fsr=%#x far=%#llx inf=0 retry ok\n",
                  fi.fsr, static_cast<unsigned long long>(fi.far));
         return 0;
     }

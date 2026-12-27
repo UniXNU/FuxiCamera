@@ -199,6 +199,10 @@ extern "C" {
 #define QCOM_CAM_DBG2_OLD_FMT         (1U << 13) /* mf->formats = [14,14,..,20,20] */
 #define QCOM_CAM_DBG2_NO_POST_CDM     (1U << 14) /* zero PostLtm even with GOLD_CDM */
 #define QCOM_CAM_DBG2_ZERO_STR_ALL    (1U << 15) /* zero pass.cropPass + stripe.cropStripe + mod1d */
+#define QCOM_CAM_DBG2_STR_MAX_22      (1U << 16) /* mf->numStripesMax = 22 (matches M14/M18) */
+#define QCOM_CAM_DBG2_IN_UBWC_M18     (1U << 17) /* set M18 lossless UBWC metadata fields on IN_FULL */
+#define QCOM_CAM_DBG2_NO_MNDS_STRIPE  (1U << 18) /* zero stripe.mndsStripe[0..6] */
+#define QCOM_CAM_DBG2_NO_SCALE_OUT    (1U << 19) /* keep disp_out y_scanline=height (old behavior) */
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,

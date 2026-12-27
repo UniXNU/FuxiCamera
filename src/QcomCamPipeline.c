@@ -1204,15 +1204,25 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
     mo->input_full.uv_data_iova     = mo->input_full.uv_meta_iova + lay->uv_meta_size;
 
     if (target && target->y_iova != 0ULL && target->uv_iova != 0ULL) {
+        uint32_t disp_y_scan = target->height;
+        if (target->uv_iova > target->y_iova && target->y_stride > 0U) {
+            const uint64_t diff = target->uv_iova - target->y_iova;
+            if ((diff % target->y_stride) == 0ULL) {
+                const uint64_t rows = diff / target->y_stride;
+                if (rows >= target->height && rows <= (uint64_t)target->height + 128ULL) {
+                    disp_y_scan = (uint32_t)rows;
+                }
+            }
+        }
         mo->disp_out.enabled     = 1U;
         mo->disp_out.full_range  = (target->pixel_format == 0x34323066U) ? 1U : s->isp_cfg.full_range;
         mo->disp_out.format      = QCOM_CAM_ICP_FMT_LINEAR_NV12;
         mo->disp_out.width       = target->width;
         mo->disp_out.height      = target->height;
         mo->disp_out.y_stride    = target->y_stride;
-        mo->disp_out.y_scanline  = target->height;
+        mo->disp_out.y_scanline  = disp_y_scan;
         mo->disp_out.uv_stride   = target->uv_stride;
-        mo->disp_out.uv_scanline = target->height / 2U;
+        mo->disp_out.uv_scanline = (disp_y_scan + 1U) / 2U;
         mo->disp_out.y_iova      = (uint32_t)target->y_iova;
         mo->disp_out.uv_iova     = (uint32_t)target->uv_iova;
     }
@@ -1382,6 +1392,15 @@ static int pipeline_ensure_ipe_configured(QcomCamPipeline *p, uint32_t idx,
     __atomic_store_n(&hw->ipe_io_configured, 0U, __ATOMIC_RELEASE);
     QcomCamIpeConfigIo *cfg_io = (QcomCamIpeConfigIo *)(void *)(hw->bufs.icp_work_va + QCOM_CAM_ICPW_OFF_IPE_CFG);
     if (qcom_cam_ipe_build_config_io(&mo, cfg_io) != 0) return -4;
+    if ((__atomic_load_n(&p->dbg_flags2, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG2_IN_UBWC_M18) != 0U) {
+        cfg_io->cmdData.images[0].info.ubwcBwLimit      = 4U;
+        cfg_io->cmdData.images[0].info.ubwcThreshLossy0 = 0x08440000U;
+        cfg_io->cmdData.images[0].info.ubwcThreshLossy1 = 0x00040406U;
+    }
+    if ((__atomic_load_n(&p->dbg_flags2, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG2_NO_SCALE_OUT) != 0U) {
+        cfg_io->cmdData.images[QCOM_CAM_IPE_OUT_DISPLAY].bufferLayout[0].bufferHeight = mo.disp_out.height;
+        cfg_io->cmdData.images[QCOM_CAM_IPE_OUT_DISPLAY].bufferLayout[1].bufferHeight = mo.disp_out.height / 2U;
+    }
     if (qcom_cam_icp_config_io(&p->icp, hw->icp_ipe_sess,
                                hw->bufs.icp_work_iova + QCOM_CAM_ICPW_OFF_IPE_CFG,
                                (uint64_t)idx) != 0) {
@@ -1845,6 +1864,9 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
             mf->formats[0] = 14; mf->formats[1] = 14;
             mf->formats[19] = 0; mf->formats[20] = 20; mf->formats[21] = 20;
         }
+        if ((dbgf2 & QCOM_CAM_DBG2_STR_MAX_22) != 0U) {
+            mf->numStripesMax = 22U;
+        }
         if ((dbgf2 & QCOM_CAM_DBG2_M15_ISPCONFIG) != 0U) {
             const uint32_t w = pass_w, h = pass_h;
             const uint32_t w4 = w / 4U, h4 = h / 4U, w16 = w / 16U, h16 = h / 16U;
@@ -1917,6 +1939,9 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
                 }
                 if ((dbgf2 & (QCOM_CAM_DBG2_NO_CS89 | QCOM_CAM_DBG2_ZERO_STR_ALL)) != 0U) {
                     pipe_zero(st->cropStripe, sizeof(st->cropStripe));
+                }
+                if ((dbgf2 & QCOM_CAM_DBG2_NO_MNDS_STRIPE) != 0U) {
+                    pipe_zero(st->mndsStripe, sizeof(st->mndsStripe));
                 }
                 if ((dbgf2 & QCOM_CAM_DBG2_STRIPE1_COPY) != 0U) {
                     st->stripe[1][0] = st->stripe[0][0]; st->stripe[1][1] = st->stripe[0][1];

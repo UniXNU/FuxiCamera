@@ -1817,25 +1817,9 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
         const uint32_t app_w  = app_on  ? cfg->app_width    : disp_w;
         const uint32_t app_h  = app_on  ? cfg->app_height   : disp_h;
 
-        /* Authentic DWARF DIE 0x28c1c module1d: upscalar.preCropParams (+0x24) & chromaUp[0] (+0x3c),
-         * verified byte-for-byte against live Xiaomi 13 M14 PASS. */
-        {
-            const uint32_t ph_c = (ph > 1U) ? (ph >> 1) : 1U;
-            QcomCamStripingCrc1d *up_pre = (QcomCamStripingCrc1d *)(void *)(pp->module1d + 0x24U);
-            up_pre->enable   = 1;
-            up_pre->firstOut = 0;
-            up_pre->lastOut  = (int16_t)(ph - 1U);
-            uint16_t *cu = (uint16_t *)(void *)(pp->module1d + 0x3CU);
-            cu[0] = 1U;                       /* enable */
-            cu[1] = (uint16_t)(ph - 1U);      /* output_l */
-            cu[2] = (uint16_t)(int16_t)(-1);  /* index_offset */
-            cu[3] = 2U;                       /* rounding_pattern */
-            *(uint32_t *)(void *)(pp->module1d + 0x44U) = 0x00180000U; /* initial_phase */
-            QcomCamStripingCrc1d *cu_c0 = (QcomCamStripingCrc1d *)(void *)(pp->module1d + 0x48U);
-            QcomCamStripingCrc1d *cu_c1 = (QcomCamStripingCrc1d *)(void *)(pp->module1d + 0x54U);
-            cu_c0->enable = 1; cu_c0->lastOut = (int16_t)(ph - 1U);
-            cu_c1->enable = 1; cu_c1->lastOut = (int16_t)(ph_c - 1U);
-        }
+        /* Note: PR #93 module1d.upscalar.preCropParams / chromaUp[0] writes were proven by PR #95
+         * live NO_MOD1D (0x0001) to regress NPS_IDLE 0xf3e1ffff -> 0xf0000000 and BusRD 0xe -> 0x2;
+         * leave module1d zeroed until the complete matching module1d tuple is populated. */
 
         /* Authentic DWARF DIE 0x29afe layout: lineRange[42][2] ([port][0]=firstLine, [port][1]=lastLine).
          * Live Xiaomi 13 M14 PASS only populates active ports (MAIN_FETCH=0, DISP_OUT=20, VIDEO_OUT=21, APP_OUT=30). */
@@ -1910,27 +1894,8 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
             st->stripe[0][1]        = sp->is_last;
             st->stripe[1][0]        = 0U;
             st->stripe[1][1]        = 0U;
-            {
-                const uint32_t core_w = (uint32_t)(sp->out_last - sp->out_first + 1U);
-                const uint32_t in_w   = (uint32_t)(sp->in_last - sp->in_first + 1U);
-                const uint32_t core_wc = (core_w > 1U) ? (core_w >> 1) : 1U;
-                QcomCamStripingCrc1d *up_pre = (QcomCamStripingCrc1d *)(void *)(st->module1d + 0x24U);
-                up_pre->enable   = 1;
-                up_pre->firstOut = 0;
-                up_pre->lastOut  = (int16_t)(core_w - 1U);
-                uint16_t *cu = (uint16_t *)(void *)(st->module1d + 0x3CU);
-                cu[0] = 1U;
-                cu[1] = (uint16_t)(core_w + (sp->is_first ? 0U : 4U) - 1U);
-                cu[2] = (uint16_t)(int16_t)(sp->is_first ? -1 : 1);
-                cu[3] = 1U;
-                *(uint32_t *)(void *)(st->module1d + 0x44U) = 0x00180000U;
-                QcomCamStripingCrc1d *cu_c0 = (QcomCamStripingCrc1d *)(void *)(st->module1d + 0x48U);
-                QcomCamStripingCrc1d *cu_c1 = (QcomCamStripingCrc1d *)(void *)(st->module1d + 0x54U);
-                const int16_t c0_first = (int16_t)(sp->is_first ? 0U : 4U);
-                cu_c0->enable = 1; cu_c0->firstOut = c0_first; cu_c0->lastOut = (int16_t)(c0_first + (int16_t)core_w - 1);
-                cu_c1->enable = 1; cu_c1->firstOut = 0;        cu_c1->lastOut = (int16_t)(core_wc - 1U);
-                (void)in_w;
-            }
+            /* Leave st->module1d zeroed (see pass-level note above — PR #95 proved partial
+             * chromaUp[0] stalls NPS at 0xf0000000). */
             st->tfWorkWindowInStart = sp->in_first;
             st->ltm_rgb_in_width    = (uint32_t)(sp->in_last - sp->in_first + 1U);
 
