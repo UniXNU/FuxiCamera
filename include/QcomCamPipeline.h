@@ -91,15 +91,21 @@ extern "C" {
 #define QCOM_CAM_ICPW_CAP_BPS_SCRATCH   0x20000U
 #define QCOM_CAM_ICPW_OFF_BPS_FW_CDM    0x3C000U /* Dedicated BPS FW-compiled cdmBufferAddress (64 KiB) */
 #define QCOM_CAM_ICPW_CAP_BPS_FW_CDM    0x10000U
-#define QCOM_CAM_ICPW_OFF_IPE_SCRATCH   0x4C000U /* Dedicated IPE Slot 16 scratch (5 MiB, disjoint from CDM; golden=0x4a7190!) */
-#define QCOM_CAM_ICPW_CAP_IPE_SCRATCH   0x500000U
+#define QCOM_CAM_ICPW_OFF_IPE_SCRATCH   0x4C000U /* Dedicated IPE Slot 16 scratch (1.02 MiB; sreq=0 on all 4 cams) */
+#define QCOM_CAM_ICPW_CAP_IPE_SCRATCH   0x104000U
 #define QCOM_CAM_ICPW_OFF_SCRATCH       QCOM_CAM_ICPW_OFF_IPE_SCRATCH
 #define QCOM_CAM_ICPW_CAP_SCRATCH       QCOM_CAM_ICPW_CAP_IPE_SCRATCH
 
-/* Disjoint per-slot IPE descriptor + FW-compiled CDM slices (4 x 0x5D000 = 0x174000) so frame N+1 never
- * overwrites frame N's live descriptors OR Xtensa FW-compiled cdmBufferAddress! */
-#define QCOM_CAM_ICPW_IPE_SLOTS_BASE    0x54C000U
-#define QCOM_CAM_ICPW_IPE_SLOT_STRIDE   0x5D000U /* 372 KiB per in-flight slot (4 KiB aligned) */
+/* Per-handle FW-compiled IPE cdmBufferAddress (14 MiB = 0xE00000, matching Xiaomi 13 camera.ko
+ * cam_icp_mgr_acquire_hw which allocates ONE buffer per fw_handle!). Live CAMERA_ICP.elf
+ * IpeConfigIoResult.cdmBufferSize: 0x7a0190 (Front), 0xb73190 (1x/0.5x/2x), max golden 0xdd7190. */
+#define QCOM_CAM_ICPW_OFF_IPE_FW_CDM    0x150000U
+#define QCOM_CAM_ICPW_CAP_IPE_FW_CDM    0xE00000U
+
+/* Disjoint per-slot IPE descriptor slices (4 x 0x40000 = 0x100000) so frame N+1 never overwrites
+ * frame N's live descriptors (FP, IQ, striping, ICA DMI, CDM arrays). */
+#define QCOM_CAM_ICPW_IPE_SLOTS_BASE    0xF50000U
+#define QCOM_CAM_ICPW_IPE_SLOT_STRIDE   0x40000U /* 256 KiB per in-flight slot (16 KiB aligned) */
 #define QCOM_CAM_ICPW_SLOT_IPE_FP       0x00000U /* QcomCamIpeFrameProcess (0xA108 B -> 0xB000) */
 #define QCOM_CAM_ICPW_SLOT_IPE_IQ       0x0B000U /* QcomCamIpeIqSettingsBlob (0x18DC B -> 0x2000) */
 #define QCOM_CAM_ICPW_SLOT_IPE_STRIPE   0x0D000U /* IPE striping blob (0x24000 B cap) */
@@ -111,8 +117,6 @@ extern "C" {
 #define QCOM_CAM_ICPW_SLOT_CDM_ARR_ICA  0x39800U /* QcomCamIcpCdmProgramArray (ICA1) */
 #define QCOM_CAM_ICPW_SLOT_IPE_CDM_IQ   0x3A000U /* IPE embedded IQ CDM BL (6 KiB) */
 #define QCOM_CAM_ICPW_SLOT_IPE_CDM_ICA  0x3B800U /* IPE embedded ICA CDM BL (6 KiB) */
-#define QCOM_CAM_ICPW_SLOT_IPE_FW_CDM   0x3D000U /* Per-slot Xtensa FW-compiled cdmBufferAddress (128 KiB) */
-#define QCOM_CAM_ICPW_CAP_IPE_FW_CDM    0x20000U
 
 #define QCOM_CAM_ICPW_SLOT_BASE(s)      (QCOM_CAM_ICPW_IPE_SLOTS_BASE + (uint32_t)(s) * QCOM_CAM_ICPW_IPE_SLOT_STRIDE)
 #define QCOM_CAM_ICPW_OFF_IPE_FP        (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_FP)
@@ -125,9 +129,8 @@ extern "C" {
 #define QCOM_CAM_ICPW_OFF_CDM_ARR_ICA   (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_CDM_ARR_ICA)
 #define QCOM_CAM_ICPW_OFF_IPE_CDM_IQ    (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_CDM_IQ)
 #define QCOM_CAM_ICPW_OFF_IPE_CDM_ICA   (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_CDM_ICA)
-#define QCOM_CAM_ICPW_OFF_IPE_FW_CDM    (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_FW_CDM)
 
-#define QCOM_CAM_ICP_WORK_SLAB_BYTES    0x6C0000U /* 6.75 MiB (16 KiB aligned; 0x54C000 + 4 * 0x5D000) */
+#define QCOM_CAM_ICP_WORK_SLAB_BYTES    0x1050000U /* 16.31 MiB (16 KiB aligned; 0xF50000 + 4 * 0x40000) */
 
 /* Hardware event bits posted by hard ISRs (lock-free atomic OR) for RT worker processing */
 #define QCOM_CAM_HWEVT_CSID_SOF       (1U << 0)

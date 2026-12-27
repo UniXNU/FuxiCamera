@@ -145,8 +145,9 @@ static void testPipelineP0UnitGuards()
      * are strictly non-overlapping and fit cleanly inside 2 MiB QCOM_CAM_ICP_WORK_SLAB_BYTES! */
     static_assert(QCOM_CAM_ICPW_OFF_BPS_SCRATCH + QCOM_CAM_ICPW_CAP_BPS_SCRATCH <= QCOM_CAM_ICPW_OFF_BPS_FW_CDM, "BPS scratch disjoint from BPS FW CDM");
     static_assert(QCOM_CAM_ICPW_OFF_BPS_FW_CDM + QCOM_CAM_ICPW_CAP_BPS_FW_CDM <= QCOM_CAM_ICPW_OFF_IPE_SCRATCH, "BPS FW CDM disjoint from IPE scratch");
-    static_assert(QCOM_CAM_ICPW_OFF_IPE_SCRATCH + QCOM_CAM_ICPW_CAP_IPE_SCRATCH <= QCOM_CAM_ICPW_IPE_SLOTS_BASE, "IPE scratch disjoint from IPE slots");
-    static_assert(QCOM_CAM_ICPW_SLOT_BASE(3U) + QCOM_CAM_ICPW_SLOT_IPE_FW_CDM + QCOM_CAM_ICPW_CAP_IPE_FW_CDM == QCOM_CAM_ICP_WORK_SLAB_BYTES, "4 slots fill exact ICP work slab");
+    static_assert(QCOM_CAM_ICPW_OFF_IPE_SCRATCH + QCOM_CAM_ICPW_CAP_IPE_SCRATCH <= QCOM_CAM_ICPW_OFF_IPE_FW_CDM, "IPE scratch disjoint from per-handle IPE FW CDM");
+    static_assert(QCOM_CAM_ICPW_OFF_IPE_FW_CDM + QCOM_CAM_ICPW_CAP_IPE_FW_CDM <= QCOM_CAM_ICPW_IPE_SLOTS_BASE, "per-handle IPE FW CDM disjoint from IPE slots");
+    static_assert(QCOM_CAM_ICPW_SLOT_BASE(QCOM_CAM_IPE_INFLIGHT_SLOTS - 1U) + QCOM_CAM_ICPW_IPE_SLOT_STRIDE == QCOM_CAM_ICP_WORK_SLAB_BYTES, "slots fill exact ICP work slab");
 
     /* P0-1: Verify qcom_cam_pipeline_boot_icp() refuses icp_ready = 1 when SYS_INIT_DONE never arrives! */
     {
@@ -713,9 +714,9 @@ int main()
         const uint32_t cdm0 = fp0->cmdData.cdmBufferAddress;
         const uint32_t cdm1 = fp1->cmdData.cdmBufferAddress;
         assert(scr0 != 0U && cdm0 != 0U && cdm1 != 0U);
-        assert(cdm0 != cdm1);
+        assert(cdm0 == cdm1); /* Single per-handle FW CDM buffer matching camera.ko */
         assert(cdm0 >= scr0 + QCOM_CAM_ICPW_CAP_IPE_SCRATCH);
-        assert(cdm1 >= cdm0 + QCOM_CAM_ICPW_CAP_IPE_FW_CDM);
+        assert(fp0 != fp1);
         assert(fp0->cmdData.cdmBufferSize == QCOM_CAM_ICPW_CAP_IPE_FW_CDM);
         assert(fp0->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_LTM_STATS].bufferPtr[0] == 0U);
         assert(fp0->cmdData.frameSets[0].icaGeoParameters.ica1[0].outputWidthPixels  == 3840U);
