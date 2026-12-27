@@ -146,7 +146,7 @@ static void testPipelineP0UnitGuards()
     static_assert(QCOM_CAM_ICPW_OFF_BPS_SCRATCH + QCOM_CAM_ICPW_CAP_BPS_SCRATCH <= QCOM_CAM_ICPW_OFF_BPS_FW_CDM, "BPS scratch disjoint from BPS FW CDM");
     static_assert(QCOM_CAM_ICPW_OFF_BPS_FW_CDM + QCOM_CAM_ICPW_CAP_BPS_FW_CDM <= QCOM_CAM_ICPW_OFF_IPE_SCRATCH, "BPS FW CDM disjoint from IPE scratch");
     static_assert(QCOM_CAM_ICPW_OFF_IPE_SCRATCH + QCOM_CAM_ICPW_CAP_IPE_SCRATCH <= QCOM_CAM_ICPW_IPE_SLOTS_BASE, "IPE scratch disjoint from IPE slots");
-    static_assert(QCOM_CAM_ICPW_SLOT_BASE(3U) + QCOM_CAM_ICPW_SLOT_IPE_FW_CDM + QCOM_CAM_ICPW_CAP_IPE_FW_CDM == QCOM_CAM_ICP_WORK_SLAB_BYTES, "4 slots fill exact 2 MiB slab");
+    static_assert(QCOM_CAM_ICPW_SLOT_BASE(3U) + QCOM_CAM_ICPW_SLOT_IPE_FW_CDM + QCOM_CAM_ICPW_CAP_IPE_FW_CDM == QCOM_CAM_ICP_WORK_SLAB_BYTES, "4 slots fill exact ICP work slab");
 
     /* P0-1: Verify qcom_cam_pipeline_boot_icp() refuses icp_ready = 1 when SYS_INIT_DONE never arrives! */
     {
