@@ -1689,7 +1689,9 @@ static void fill_mnds_1d(QcomCamStripingMnds1d *m, uint32_t in_len, uint32_t out
 
     m->cropParams.enable   = 1;
     m->cropParams.firstOut = (int16_t)stripe_out_first;
-    m->cropParams.lastOut  = (int16_t)(stripe_out_first + stripe_out_len - 1U);
+    /* Live Xiaomi 13 M14 (PASS/S0/SL 12/12): MNDS cropParams.lastOut is INPUT length - 1
+     * (e.g. 0x59f for ph=1440, 0x113 for core_w=276), even for chroma 2:1 (VIDEO_C/DISP_C)! */
+    m->cropParams.lastOut  = (int16_t)(in_len - 1U);
     m->phase_init                 = (int32_t)(rel_phase_q21 & 0x1FFFFFLL);
     m->phase_step                 = (uint32_t)step_q21;
     m->en                         = (in_len != out_len) ? 1U : 0U;
@@ -1759,7 +1761,7 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
 
     ipe_memzero(out_buf, total_bytes);
     QcomCamIpeStripingOutMultiFrame *mf = (QcomCamIpeStripingOutMultiFrame *)out_buf;
-    mf->recalculate    = 0U;
+    mf->recalculate    = 1U;
     /* Populate input/output port formats (previously all 0 = IMAGE_FORMAT_INVALID, causing
      * CAMERA_ICP.elf IcaConfigurator_FormatTranslation assert at ipeicaconfigurator.c:857). */
     mf->formats[QCOM_CAM_IPE_STRIPE_PORT_MAIN_FETCH] = (int16_t)QCOM_CAM_ICP_FMT_UBWC_TP_10;
@@ -1800,11 +1802,30 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
         const uint32_t app_w  = app_on  ? cfg->app_width    : disp_w;
         const uint32_t app_h  = app_on  ? cfg->app_height   : disp_h;
 
-        /* Authentic DWARF DIE 0x29afe layout: lineRange[42][2] ([port][0]=firstLine, [port][1]=lastLine). */
-        for (uint32_t port = 0U; port < QCOM_CAM_IPE_STRIPE_PORT_COUNT; port++) {
-            pp->lineRange[port][0] = 0U;
-            pp->lineRange[port][1] = (uint16_t)(ph - 1U);
+        /* Authentic DWARF DIE 0x28c1c module1d: upscalar.preCropParams (+0x24) & chromaUp[0] (+0x3c),
+         * verified byte-for-byte against live Xiaomi 13 M14 PASS. */
+        {
+            const uint32_t ph_c = (ph > 1U) ? (ph >> 1) : 1U;
+            QcomCamStripingCrc1d *up_pre = (QcomCamStripingCrc1d *)(void *)(pp->module1d + 0x24U);
+            up_pre->enable   = 1;
+            up_pre->firstOut = 0;
+            up_pre->lastOut  = (int16_t)(ph - 1U);
+            uint16_t *cu = (uint16_t *)(void *)(pp->module1d + 0x3CU);
+            cu[0] = 1U;                       /* enable */
+            cu[1] = (uint16_t)(ph - 1U);      /* output_l */
+            cu[2] = (uint16_t)(int16_t)(-1);  /* index_offset */
+            cu[3] = 2U;                       /* rounding_pattern */
+            *(uint32_t *)(void *)(pp->module1d + 0x44U) = 0x00180000U; /* initial_phase */
+            QcomCamStripingCrc1d *cu_c0 = (QcomCamStripingCrc1d *)(void *)(pp->module1d + 0x48U);
+            QcomCamStripingCrc1d *cu_c1 = (QcomCamStripingCrc1d *)(void *)(pp->module1d + 0x54U);
+            cu_c0->enable = 1; cu_c0->lastOut = (int16_t)(ph - 1U);
+            cu_c1->enable = 1; cu_c1->lastOut = (int16_t)(ph_c - 1U);
         }
+
+        /* Authentic DWARF DIE 0x29afe layout: lineRange[42][2] ([port][0]=firstLine, [port][1]=lastLine).
+         * Live Xiaomi 13 M14 PASS only populates active ports (MAIN_FETCH=0, DISP_OUT=20, VIDEO_OUT=21, APP_OUT=30). */
+        pp->lineRange[QCOM_CAM_IPE_STRIPE_PORT_MAIN_FETCH][0] = 0U;
+        pp->lineRange[QCOM_CAM_IPE_STRIPE_PORT_MAIN_FETCH][1] = (uint16_t)(ph - 1U);
         if (p == 0U) {
             pp->lineRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][1]  = disp_on ? (uint16_t)(disp_h - 1U) : 0U;
             pp->lineRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][1] = vid_on  ? (uint16_t)(vid_h  - 1U) : 0U;
@@ -1849,30 +1870,51 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
             }
 
             /* Authentic DWARF DIE 0x801a8 layout: pixelRange[42][2] ([port][0]=firstPixel, [port][1]=lastPixel).
-             * Fetch ports [0..19] receive halo-expanded spans; write ports [20..41] receive disjoint spans
-             * with scaled output coordinates on DISP_OUT (20), VIDEO_OUT (21), and APP_OUT (30). */
-            for (uint32_t port = 0U; port < QCOM_CAM_IPE_STRIPE_PORT_COUNT; port++) {
-                if (port < QCOM_CAM_IPE_STRIPE_PORT_FIRST_WRITE) {
-                    st->pixelRange[port][0] = sp->in_first;
-                    st->pixelRange[port][1] = sp->in_last;
-                } else if (p == 0U && port == QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT) {
-                    st->pixelRange[port][0] = (uint16_t)disp_s0;
-                    st->pixelRange[port][1] = (uint16_t)((disp_s1 > 0U) ? (disp_s1 - 1U) : 0U);
-                } else if (p == 0U && port == QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT) {
-                    st->pixelRange[port][0] = (uint16_t)vid_s0;
-                    st->pixelRange[port][1] = (uint16_t)((vid_s1 > 0U) ? (vid_s1 - 1U) : 0U);
-                } else if (p == 0U && port == QCOM_CAM_IPE_STRIPE_PORT_APP_OUT) {
-                    st->pixelRange[port][0] = (uint16_t)app_s0;
-                    st->pixelRange[port][1] = (uint16_t)((app_s1 > 0U) ? (app_s1 - 1U) : 0U);
-                } else {
-                    st->pixelRange[port][0] = sp->out_first;
-                    st->pixelRange[port][1] = sp->out_last;
+             * Live Xiaomi 13 M14 S0/SL only populates active ports (0, 20, [21], [30]). */
+            st->pixelRange[QCOM_CAM_IPE_STRIPE_PORT_MAIN_FETCH][0] = sp->in_first;
+            st->pixelRange[QCOM_CAM_IPE_STRIPE_PORT_MAIN_FETCH][1] = sp->in_last;
+            if (p == 0U) {
+                if (disp_on) {
+                    st->pixelRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][0] = (uint16_t)disp_s0;
+                    st->pixelRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][1] = (uint16_t)((disp_s1 > 0U) ? (disp_s1 - 1U) : 0U);
                 }
+                if (vid_on) {
+                    st->pixelRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][0] = (uint16_t)vid_s0;
+                    st->pixelRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][1] = (uint16_t)((vid_s1 > 0U) ? (vid_s1 - 1U) : 0U);
+                }
+                if (app_on) {
+                    st->pixelRange[QCOM_CAM_IPE_STRIPE_PORT_APP_OUT][0] = (uint16_t)app_s0;
+                    st->pixelRange[QCOM_CAM_IPE_STRIPE_PORT_APP_OUT][1] = (uint16_t)((app_s1 > 0U) ? (app_s1 - 1U) : 0U);
+                }
+            } else {
+                st->pixelRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][0] = sp->out_first;
+                st->pixelRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][1] = sp->out_last;
             }
             st->stripe[0][0]        = sp->is_first;
             st->stripe[0][1]        = sp->is_last;
             st->stripe[1][0]        = sp->is_first;
             st->stripe[1][1]        = sp->is_last;
+            {
+                const uint32_t core_w = (uint32_t)(sp->out_last - sp->out_first + 1U);
+                const uint32_t in_w   = (uint32_t)(sp->in_last - sp->in_first + 1U);
+                const uint32_t core_wc = (core_w > 1U) ? (core_w >> 1) : 1U;
+                QcomCamStripingCrc1d *up_pre = (QcomCamStripingCrc1d *)(void *)(st->module1d + 0x24U);
+                up_pre->enable   = 1;
+                up_pre->firstOut = 0;
+                up_pre->lastOut  = (int16_t)(core_w - 1U);
+                uint16_t *cu = (uint16_t *)(void *)(st->module1d + 0x3CU);
+                cu[0] = 1U;
+                cu[1] = (uint16_t)(core_w + (sp->is_first ? 0U : 4U) - 1U);
+                cu[2] = (uint16_t)(int16_t)(sp->is_first ? -1 : 1);
+                cu[3] = 1U;
+                *(uint32_t *)(void *)(st->module1d + 0x44U) = 0x00180000U;
+                QcomCamStripingCrc1d *cu_c0 = (QcomCamStripingCrc1d *)(void *)(st->module1d + 0x48U);
+                QcomCamStripingCrc1d *cu_c1 = (QcomCamStripingCrc1d *)(void *)(st->module1d + 0x54U);
+                const int16_t c0_first = (int16_t)(sp->is_first ? 0U : 4U);
+                cu_c0->enable = 1; cu_c0->firstOut = c0_first; cu_c0->lastOut = (int16_t)(c0_first + (int16_t)core_w - 1);
+                cu_c1->enable = 1; cu_c1->firstOut = 0;        cu_c1->lastOut = (int16_t)(core_wc - 1U);
+                (void)in_w;
+            }
             st->tfWorkWindowInStart = sp->in_first;
             st->ltm_rgb_in_width    = (uint32_t)(sp->in_last - sp->in_first + 1U);
 
