@@ -103,6 +103,9 @@ static void pipeline_icp_on_config_io_done(void *ctx, uint32_t session_idx,
         if (hw->icp_ipe_sess == session_idx) {
             hw->ipe_fw_scratch_req = scratch_bytes;
             hw->ipe_fw_cdm_req     = cdm_bytes;
+            __atomic_store_n(&p->dbg_ipe_cfg_err, err, __ATOMIC_RELAXED);
+            __atomic_store_n(&p->dbg_ipe_scratch_req, scratch_bytes, __ATOMIC_RELAXED);
+            __atomic_store_n(&p->dbg_ipe_cdm_req, cdm_bytes, __ATOMIC_RELAXED);
             const uint8_t ok = (err == QCOM_CAM_HFI_ERR_NONE &&
                                 scratch_bytes <= QCOM_CAM_ICPW_CAP_IPE_SCRATCH &&
                                 cdm_bytes <= QCOM_CAM_ICPW_CAP_IPE_FW_CDM) ? 1U : 0U;
@@ -143,6 +146,8 @@ static void pipeline_icp_on_frame_done(void *ctx, uint32_t session_idx, uint64_t
     }
 
     __atomic_add_fetch(&hw->ipe_frames, 1U, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&p->dbg_ipe_done_cnt, 1U, __ATOMIC_RELAXED);
+    __atomic_store_n(&p->dbg_ipe_done_err, err, __ATOMIC_RELAXED);
     /* Claim slot exclusively (1 -> 2), copy payload BEFORE releasing slot (2 -> 0) so worker cannot stomp it! */
     uint8_t expected = 1U;
     if (__atomic_compare_exchange_n(&hw->inflight_ipe_valid[slot_idx], &expected, 2U,
@@ -1402,8 +1407,19 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     QcomCamStreamHwState *hw = &s->hw;
     const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
     if (!m || !target || !hw->bufs.icp_work_va || hw->bufs.icp_work_bytes < QCOM_CAM_ICP_WORK_SLAB_BYTES) {
+        __atomic_store_n(&p->dbg_ipe_work_iova, hw->bufs.icp_work_iova, __ATOMIC_RELAXED);
+        __atomic_store_n(&p->dbg_ipe_work_bytes, hw->bufs.icp_work_bytes, __ATOMIC_RELAXED);
         return -1;
     }
+    __atomic_store_n(&p->dbg_ipe_tgt_y, (uint32_t)target->y_iova, __ATOMIC_RELAXED);
+    __atomic_store_n(&p->dbg_ipe_tgt_uv, (uint32_t)target->uv_iova, __ATOMIC_RELAXED);
+    __atomic_store_n(&p->dbg_ipe_tgt_wh, ((target->width & 0xFFFFU) << 16) | (target->height & 0xFFFFU), __ATOMIC_RELAXED);
+    __atomic_store_n(&p->dbg_ipe_tgt_fmt, target->pixel_format, __ATOMIC_RELAXED);
+    __atomic_store_n(&p->dbg_ipe_tp10_iova, (uint32_t)(hw->bufs.tp10_iova[tp10_slot % (hw->bufs.tp10_slots ? hw->bufs.tp10_slots : 1U)]), __ATOMIC_RELAXED);
+    __atomic_store_n(&p->dbg_ipe_work_iova, hw->bufs.icp_work_iova, __ATOMIC_RELAXED);
+    __atomic_store_n(&p->dbg_ipe_work_bytes, hw->bufs.icp_work_bytes, __ATOMIC_RELAXED);
+    __atomic_store_n(&p->dbg_ipe_is_scratch, is_scratch ? 1U : 0U, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&p->dbg_ipe_sub_cnt, 1U, __ATOMIC_RELAXED);
     /* Guard against silent 32-bit IOVA truncation in ICP HFI frame buffers (all CB_ICP IPE targets
      * MUST reside in the 32-bit POOL_SURFACE_IO32 aperture < 4 GiB). */
     if (target->y_iova >= 0x100000000ULL || target->uv_iova >= 0x100000000ULL ||
@@ -1411,7 +1427,10 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         target->app_y_iova >= 0x100000000ULL || target->app_uv_iova >= 0x100000000ULL) {
         return -7;
     }
-    if (pipeline_ensure_ipe_configured(p, idx, target, use_bps_tp10) != 0) return -2;
+    const int cfg_rc = pipeline_ensure_ipe_configured(p, idx, target, use_bps_tp10);
+    __atomic_store_n(&p->dbg_ipe_cfg_rc, (int32_t)cfg_rc, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&p->dbg_ipe_cfg_cnt, 1U, __ATOMIC_RELAXED);
+    if (cfg_rc != 0) return -2;
 
     /* Find an open in-flight IPE tracking slot (0..3) */
     uint32_t if_slot = QCOM_CAM_IPE_INFLIGHT_SLOTS;
@@ -3382,7 +3401,9 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
             is_scratch = 1;
             hw->scratch_drops++;
         }
-        if (pipeline_submit_ipe_frame(p, idx, hw->tp10_ready_slot, &tgt, is_scratch, QCOM_CAM_IPE_OP_RT, 0) != 0) {
+        const int ipe_rc = pipeline_submit_ipe_frame(p, idx, hw->tp10_ready_slot, &tgt, is_scratch, QCOM_CAM_IPE_OP_RT, 0);
+        __atomic_store_n(&p->dbg_ipe_sub_rc, (int32_t)ipe_rc, __ATOMIC_RELAXED);
+        if (ipe_rc != 0) {
             if (!is_scratch) {
                 (void)pipeline_done_push(p, idx, &tgt, -5);
             }

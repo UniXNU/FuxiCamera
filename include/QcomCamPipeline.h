@@ -91,14 +91,14 @@ extern "C" {
 #define QCOM_CAM_ICPW_CAP_BPS_SCRATCH   0x20000U
 #define QCOM_CAM_ICPW_OFF_BPS_FW_CDM    0x3C000U /* Dedicated BPS FW-compiled cdmBufferAddress (64 KiB) */
 #define QCOM_CAM_ICPW_CAP_BPS_FW_CDM    0x10000U
-#define QCOM_CAM_ICPW_OFF_IPE_SCRATCH   0x4C000U /* Dedicated IPE Slot 16 scratch (256 KiB, disjoint from CDM!) */
-#define QCOM_CAM_ICPW_CAP_IPE_SCRATCH   0x40000U
+#define QCOM_CAM_ICPW_OFF_IPE_SCRATCH   0x4C000U /* Dedicated IPE Slot 16 scratch (5 MiB, disjoint from CDM; golden=0x4a7190!) */
+#define QCOM_CAM_ICPW_CAP_IPE_SCRATCH   0x500000U
 #define QCOM_CAM_ICPW_OFF_SCRATCH       QCOM_CAM_ICPW_OFF_IPE_SCRATCH
 #define QCOM_CAM_ICPW_CAP_SCRATCH       QCOM_CAM_ICPW_CAP_IPE_SCRATCH
 
 /* Disjoint per-slot IPE descriptor + FW-compiled CDM slices (4 x 0x5D000 = 0x174000) so frame N+1 never
  * overwrites frame N's live descriptors OR Xtensa FW-compiled cdmBufferAddress! */
-#define QCOM_CAM_ICPW_IPE_SLOTS_BASE    0x8C000U
+#define QCOM_CAM_ICPW_IPE_SLOTS_BASE    0x54C000U
 #define QCOM_CAM_ICPW_IPE_SLOT_STRIDE   0x5D000U /* 372 KiB per in-flight slot (4 KiB aligned) */
 #define QCOM_CAM_ICPW_SLOT_IPE_FP       0x00000U /* QcomCamIpeFrameProcess (0xA108 B -> 0xB000) */
 #define QCOM_CAM_ICPW_SLOT_IPE_IQ       0x0B000U /* QcomCamIpeIqSettingsBlob (0x18DC B -> 0x2000) */
@@ -127,7 +127,7 @@ extern "C" {
 #define QCOM_CAM_ICPW_OFF_IPE_CDM_ICA   (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_CDM_ICA)
 #define QCOM_CAM_ICPW_OFF_IPE_FW_CDM    (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_FW_CDM)
 
-#define QCOM_CAM_ICP_WORK_SLAB_BYTES    0x200000U /* 2,048 KiB = 2 MiB (16 KiB aligned) */
+#define QCOM_CAM_ICP_WORK_SLAB_BYTES    0x6C0000U /* 6.75 MiB (16 KiB aligned; 0x54C000 + 4 * 0x5D000) */
 
 /* Hardware event bits posted by hard ISRs (lock-free atomic OR) for RT worker processing */
 #define QCOM_CAM_HWEVT_CSID_SOF       (1U << 0)
@@ -719,6 +719,26 @@ typedef struct QcomCamPipeline {
     uint32_t               vfe_wm_stats_as0[2][4];
     uint32_t               vfe_latch_cnt[2];
     uint32_t               vfe_err_cnt[2];
+    /* TMP_CAMDBG Path A IPE/ICP live telemetry */
+    int32_t                dbg_ipe_cfg_rc;
+    int32_t                dbg_ipe_sub_rc;
+    uint32_t               dbg_ipe_cfg_err;
+    uint32_t               dbg_ipe_done_err;
+    uint32_t               dbg_ipe_cfg_cnt;
+    uint32_t               dbg_ipe_sub_cnt;
+    uint32_t               dbg_ipe_tgt_y;
+    uint32_t               dbg_ipe_tgt_uv;
+    uint32_t               dbg_ipe_tgt_wh;
+    uint32_t               dbg_ipe_tgt_fmt;
+    uint32_t               dbg_ipe_scratch_req;
+    uint32_t               dbg_ipe_cdm_req;
+    uint32_t               dbg_ipe_tp10_iova;
+    uint32_t               dbg_ipe_work_iova;
+    uint32_t               dbg_ipe_work_bytes;
+    uint32_t               dbg_ipe_is_scratch;
+    uint32_t               dbg_ipe_done_cnt;
+    uint32_t               dbg_ipe_q2_txt_len;
+    char                   dbg_ipe_q2_txt[160];
 } QcomCamPipeline;
 
 void qcom_cam_pipeline_init(QcomCamPipeline *p, const QcomCamOps *ops);

@@ -3020,6 +3020,62 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
-    snprintf(out, cap, "usage: r|w|cfg|perf|mem|latch|rup|sweep\n");
+    if (strcmp(tok[0], "ipe") == 0) {
+        const QcomCamStreamHwState &hw = gCam.pipe.streams[0].hw;
+        const uint32_t sess = hw.icp_ipe_sess;
+        const uint32_t s_st = (sess < QCOM_CAM_ICP_MAX_SESSIONS) ? static_cast<uint32_t>(gCam.pipe.icp.sessions[sess].state) : 0xFFu;
+        const uint32_t s_fw = (sess < QCOM_CAM_ICP_MAX_SESSIONS) ? gCam.pipe.icp.sessions[sess].fw_handle : 0u;
+        const uint32_t s_if = (sess < QCOM_CAM_ICP_MAX_SESSIONS) ? gCam.pipe.icp.sessions[sess].in_flight_frames : 0u;
+        const uint32_t s_er = (sess < QCOM_CAM_ICP_MAX_SESSIONS) ? gCam.pipe.icp.sessions[sess].last_error : 0u;
+        uint32_t qr[3] = { 0u, 0u, 0u }, qw[3] = { 0u, 0u, 0u };
+        if (gCam.pipe.icp.mem.qtbl_va != nullptr) {
+            for (uint32_t q = 0u; q < 3u; q++) {
+                qr[q] = gCam.pipe.icp.mem.qtbl_va->qhdr[q].qhdr_read_idx;
+                qw[q] = gCam.pipe.icp.mem.qtbl_va->qhdr[q].qhdr_write_idx;
+            }
+        }
+        QcomCamSmmuFaultInfo fi{};
+        (void)qcom_cam_smmu_read_fault(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, 0, &fi);
+        const uint32_t cb_fsr = fi.fsr;
+        const uint32_t cb_syn = fi.fsynr0;
+        const uint64_t cb_far = fi.far;
+        uint32_t pos = static_cast<uint32_t>(snprintf(out, cap,
+            "path=%u icp_rdy=%u sys=%u sess=%u st=%u fwh=%#x inf=%u serr=%#x io_cfg=%u\n"
+            "cnt: ife=%u ipe=%u zc=%u zcq=%u sdrop=%u cfg_cnt=%u sub_cnt=%u done_cnt=%u\n"
+            "rc: cfg_rc=%d sub_rc=%d cfg_err=%#x done_err=%#x sreq=%#x creq=%#x\n"
+            "buf: tp10=%#x work=%#x/%#x is_scr=%u y=%#x uv=%#x wh=%ux%u fmt=%#x\n"
+            "hfi: tx=%u rx=%u q0=%u/%u q1=%u/%u q2=%u/%u smmu_icp=%#x/%#x/%#llx\n",
+            static_cast<unsigned>(hw.exec_path),
+            gCam.pipe.icp_ready, gCam.pipe.icp.sys_init_done,
+            sess, s_st, s_fw, s_if, s_er, hw.ipe_io_configured,
+            hw.ife_frames, hw.ipe_frames, hw.zero_copy_done, hw.zc_count, hw.scratch_drops,
+            __atomic_load_n(&gCam.pipe.dbg_ipe_cfg_cnt, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_sub_cnt, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_done_cnt, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_cfg_rc, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_sub_rc, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_cfg_err, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_done_err, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_scratch_req, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_cdm_req, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_tp10_iova, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_work_iova, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_work_bytes, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_is_scratch, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_tgt_y, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_tgt_uv, __ATOMIC_RELAXED),
+            (__atomic_load_n(&gCam.pipe.dbg_ipe_tgt_wh, __ATOMIC_RELAXED) >> 16),
+            (__atomic_load_n(&gCam.pipe.dbg_ipe_tgt_wh, __ATOMIC_RELAXED) & 0xFFFFu),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_tgt_fmt, __ATOMIC_RELAXED),
+            gCam.pipe.icp.tx_packets, gCam.pipe.icp.rx_packets,
+            qr[0], qw[0], qr[1], qw[1], qr[2], qw[2],
+            cb_fsr, cb_syn, static_cast<unsigned long long>(cb_far)));
+        if (gCam.pipe.icp.sfr_last_len > 0u && pos + 16u < cap) {
+            pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "sfr: %s\n", gCam.pipe.icp.sfr_last_msg));
+        }
+        return 0;
+    }
+
+    snprintf(out, cap, "usage: r|w|cfg|perf|mem|latch|rup|sweep|ipe\n");
     return 0;
 }
