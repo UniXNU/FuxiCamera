@@ -92,8 +92,8 @@ static const uint32_t kIfe780SafeBypassRegs[] QCOM_CAM_RO_DATA = {
     0x5A58U, 0x5A5CU, 0x5A60U,
     /* UVGamma101 */
     0x6358U, 0x635CU, 0x6360U,
-    /* SFE HDR Mux (0 = CSID direct), ChromaUp22, SparsePD, LCR10 */
-    0x6560U, 0x6760U, 0x6960U, 0x6B60U,
+    /* ChromaUp22, SparsePD, LCR10 (NOTE: 0x6560 SFE_HDR_MUX_CFG MUST be 1 per 14/14 golden modes & live silicon!) */
+    0x6760U, 0x6960U, 0x6B60U,
     /* GTM_FD_OUT (camxifegtmfd131titan680.cpp: 0x7158..0x7160) & output paths (RAW, FD, DISP, DS4/16, VID, DSX, DS3) */
     0x7158U, 0x715CU, 0x7160U,
     0x7660U,
@@ -1733,11 +1733,12 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
             if (rc != 0) return rc;
         }
 
-        /* 3. IFE TOP core configuration (0x0024..0x002C) + SFE_HDR_MUX (0x6560 = 0 direct CSID)
+        /* 3. IFE TOP core configuration (0x0024..0x002C) + 0x6560 = 1
          *    Verified verbatim on live Xiaomi 13 SM8550 silicon across all 4 cameras & 14 modes:
          *      0x0024 CORE_CFG_0   = 0x00000000 (live CSID Bayer)
          *      0x0028 CORE_CFG_1   = 0x00000011
-         *      0x002C THROTTLE_CFG = 0x00000000 */
+         *      0x002C THROTTLE_CFG = 0x00000000
+         *      0x6560              = 0x00000001 (all 14/14 golden modes & live VFE1/2) */
         uint32_t top_regs[3];
         top_regs[0] = IFE780_CORE_CFG0_NON_R2PD_MASK | IFE780_CORE_CFG0_INPUT_BAYER;
         top_regs[1] = IFE780_CORE_CFG1_LIVE_DEF;
@@ -1745,7 +1746,7 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_CORE_CFG_0, top_regs, 3U);
         if (rc != 0) return rc;
 
-        uint32_t sfe_mux = 0U;
+        uint32_t sfe_mux = 1U;
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_SFE_HDR_MUX_CFG, &sfe_mux, 1U);
         if (rc != 0) return rc;
 

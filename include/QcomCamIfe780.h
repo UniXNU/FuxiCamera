@@ -81,7 +81,7 @@ extern "C" {
 #define IFE780_TOP_BUS_OVERFLOW_STATUS     IFE780_DIAG_CONFIG
 #define IFE780_TOP_VIOLATION_STATUS        IFE780_IPP_VIOLATION_STATUS
 #define IFE780_WAIT_TRIGGER                IFE780_IRQ_SUB_PATTERN_CFG
-#define IFE780_SFE_HDR_MUX_CFG             0x6560U /* 0x0 = direct CSID IPP (no SFE) */
+#define IFE780_SFE_HDR_MUX_CFG             0x6560U /* 0x1 verified 14/14 golden modes & live VFE1/2 */
 
 /* IFE_CORE_CFG_0/1 verified verbatim from live Xiaomi 13 SM8550 silicon across all 4 cameras & 14 modes:
  *   0x0024 CORE_CFG_0 = 0x00000000 (live CSID Bayer input)

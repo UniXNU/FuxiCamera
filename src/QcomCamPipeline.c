@@ -532,12 +532,15 @@ static int pipeline_emit_golden_replay_cdm(QcomCamPipeline *p, uint32_t idx,
             rc = pipeline_emit_reg_pairs_cont(&cbuf, diff, diff_cnt);
             if (rc != 0) return rc;
 
-            /* Always bypass LCAC (0x5460, no calibrated LCAC DMI LUT) & RAW_OUT (0x7660, WM10 disabled)
-             * and force Bank 0 LUT_BANK_SEL matching the Bank 0 DMI LUT uploads below! */
+            /* Always bypass LCAC (0x5460, no calibrated LCAC DMI LUT) & RAW_OUT (0x7660, WM10 disabled),
+             * enable 0x6560 = 1 (verified 14/14 golden modes & live VFE1/2), and force Bank 0 LUT_BANK_SEL
+             * matching the Bank 0 DMI LUT uploads below! */
             {
                 uint32_t z0 = 0U;
+                uint32_t one = 1U;
                 uint32_t z2[2] = { 0U, 0U };
                 (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x5460U, &z0, 1U);
+                (void)qcom_cam_cdm_emit_reg_cont(&cbuf, IFE780_SFE_HDR_MUX_CFG, &one, 1U);
                 (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x7660U, &z0, 1U);
                 (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x4358U, z2, 2U);
                 (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x5F58U, z2, 2U);
