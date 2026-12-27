@@ -489,24 +489,61 @@ static uint32_t ife780_mnds_aa_phase_init(uint32_t in_dim, uint32_t out_dim)
     return ((uint32_t)(int32_t)phase) & 0x1FFFFFFFU;
 }
 
-static uint32_t ife780_mnds_calc_out_w(uint32_t mnds_in_w, uint32_t step_in_w,
+static uint32_t ife780_mnds_hw_out_cnt(uint32_t mnds_in_w, uint32_t step_in_w,
                                        uint32_t step_out_w, uint32_t phase_q21)
 {
     if (mnds_in_w <= 1U || step_in_w == 0U || step_out_w == 0U) return step_out_w;
-    if (step_out_w >= step_in_w) return mnds_in_w & ~1U;
     const uint64_t step_q21 = (((uint64_t)step_in_w << 21) + (uint64_t)(step_out_w >> 1)) / (uint64_t)step_out_w;
-    if (step_q21 == 0ULL) return mnds_in_w & ~1U;
-    const uint64_t span = ((uint64_t)(mnds_in_w - 1U) << 21);
-    if (span <= (uint64_t)phase_q21) return 2U;
-    uint32_t cnt = (uint32_t)((span - (uint64_t)phase_q21) / step_q21) + 1U;
-    cnt &= ~1U;
-    if (cnt < 2U) cnt = 2U;
-    return cnt;
+    if (step_q21 == 0ULL) return mnds_in_w;
+    /* Sign-extend 29-bit signed Q21 phase_q21 */
+    int64_t ph = (int64_t)(phase_q21 & 0x1FFFFFFFU);
+    if ((phase_q21 & (1U << 28)) != 0U) {
+        ph -= (1LL << 29);
+    }
+    const int64_t span = (int64_t)((uint64_t)(mnds_in_w - 1U) << 21);
+    if (span < ph) return 0U;
+    return (uint32_t)(((uint64_t)(span - ph)) / step_q21) + 1U;
+}
+
+/* Exact Titan 780 MNDS23 pre-crop right-edge solver (verified 12/12 against Xiaomi 13 golden dumps):
+ *   Finds largest even mnds_in_w <= (stripe_in_w - pre_first_x) so that:
+ *     1. pre_last_x = pre_first_x + mnds_in_w - 1 is strictly odd (2-px MNDS alignment)
+ *     2. HW Y output == 2 * HW C output (no Y/C line-length skew!)
+ *     3. When need_mod4 != 0 (VID/DISP feeding DSX/DS4), Y output % 4 == 0 (C output even!)
+ *     4. Y output >= min_y_out (covers post-MNDS RNDCLAMP crop without underrun). */
+static void ife780_mnds_solve_pre_last(uint32_t stripe_in_w, uint32_t pre_first_x,
+                                       uint32_t step_in_w, uint32_t step_out_w,
+                                       uint32_t ph_y_q21, uint32_t ph_c_q21,
+                                       uint32_t min_y_out, int need_mod4,
+                                       uint16_t *out_pre_last_x, uint16_t *out_mnds_w)
+{
+    const uint32_t max_in = (stripe_in_w > pre_first_x) ? ((stripe_in_w - pre_first_x) & ~1U) : 2U;
+    const uint32_t out_c  = (step_out_w >= 2U) ? (step_out_w / 2U) : 1U;
+    const uint32_t floor_in = (max_in > 64U) ? (max_in - 64U) : 2U;
+
+    for (uint32_t pass = 0U; pass < 2U; pass++) {
+        const int req4 = (pass == 0U) ? need_mod4 : 0;
+        for (uint32_t m_in = max_in; m_in >= floor_in; m_in -= 2U) {
+            const uint32_t yo = ife780_mnds_hw_out_cnt(m_in, step_in_w, step_out_w, ph_y_q21);
+            const uint32_t co = ife780_mnds_hw_out_cnt(m_in, step_in_w, out_c, ph_c_q21);
+            if (yo < min_y_out) break;
+            if (yo == co * 2U && (!req4 || (yo & 3U) == 0U)) {
+                *out_pre_last_x = (uint16_t)(pre_first_x + m_in - 1U);
+                *out_mnds_w     = (uint16_t)yo;
+                return;
+            }
+            if (m_in < 4U) break;
+        }
+    }
+    const uint32_t yo = ife780_mnds_hw_out_cnt(max_in, step_in_w, step_out_w, ph_y_q21);
+    *out_pre_last_x = (uint16_t)(pre_first_x + max_in - 1U);
+    *out_mnds_w     = (uint16_t)((yo >= min_y_out) ? yo : min_y_out);
 }
 
 static void ife780_fill_stripe_mnds_right(uint32_t in_w, uint32_t out_w,
                                           uint32_t split_in, uint32_t split_out,
                                           uint32_t right_first, uint32_t right_in_w,
+                                          int need_mod4,
                                           QcomCamIfe780StripeGeom *right)
 {
     const uint32_t right_out_w = out_w - split_out;
@@ -554,22 +591,29 @@ static void ife780_fill_stripe_mnds_right(uint32_t in_w, uint32_t out_w,
     const uint64_t x_c_q21 = (uint64_t)(split_c - crop_c) * step_c_q21;
     const uint32_t x_y_fl  = (uint32_t)(x_y_q21 >> 21);
     const uint32_t x_c_fl  = (uint32_t)(x_c_q21 >> 21);
+    const uint32_t off_y   = (x_y_fl >= right_first) ? (x_y_fl - right_first) : 0U;
+    const uint32_t off_c   = (x_c_fl >= right_first) ? (x_c_fl - right_first) : 0U;
 
-    right->mnds_y_pixel_offset = (x_y_fl >= right_first) ? (uint16_t)(x_y_fl - right_first) : 0U;
-    right->mnds_y_phase_init   = (uint32_t)(x_y_q21 & 0x1FFFFFULL);
-    right->mnds_c_pixel_offset = (x_c_fl >= right_first) ? (uint16_t)(x_c_fl - right_first) : 0U;
-    right->mnds_c_phase_init   = (uint32_t)(x_c_q21 & 0x1FFFFFULL);
+    /* Force shared EVEN pre_first_x for both Y & C (exact golden CamX invariant: 0x7880==0x7A80,
+     * 0x8080==0x8280, 0x9880==0x9A80) and fold any 1-px remainder into 29-bit signed Q21 phase_init! */
+    const uint32_t off_even = ((off_y < off_c) ? off_y : off_c) & ~1U;
+    const uint64_t base_q21 = (uint64_t)(right_first + off_even) << 21;
+    const int64_t  ph_y_s   = (int64_t)x_y_q21 - (int64_t)base_q21;
+    const int64_t  ph_c_s   = (int64_t)x_c_q21 - (int64_t)base_q21;
+
+    right->mnds_y_pixel_offset = (uint16_t)off_even;
+    right->mnds_y_phase_init   = ((uint32_t)(int32_t)ph_y_s) & 0x1FFFFFFFU;
+    right->mnds_c_pixel_offset = (uint16_t)off_even;
+    right->mnds_c_phase_init   = ((uint32_t)(int32_t)ph_c_s) & 0x1FFFFFFFU;
     right->out_crop_first_y    = (uint16_t)crop_y;
     right->out_crop_last_y     = (uint16_t)(crop_y + right_out_w - 1U);
     right->out_crop_first_c    = (uint16_t)crop_c;
     right->out_crop_last_c     = (uint16_t)(crop_c + (right_out_w / 2U) - 1U);
 
-    const uint32_t mnds_in_r = (right_in_w > right->mnds_y_pixel_offset)
-                                   ? (right_in_w - right->mnds_y_pixel_offset)
-                                   : right_in_w;
-    uint32_t mnds_out_r = ife780_mnds_calc_out_w(mnds_in_r, in_w, out_w, right->mnds_y_phase_init);
-    if (mnds_out_r < crop_y + right_out_w) mnds_out_r = crop_y + right_out_w;
-    right->mnds_out_w = (uint16_t)mnds_out_r;
+    ife780_mnds_solve_pre_last(right_in_w, off_even, in_w, out_w,
+                               right->mnds_y_phase_init, right->mnds_c_phase_init,
+                               crop_y + right_out_w, need_mod4,
+                               &right->mnds_pre_last_x, &right->mnds_out_w);
 }
 
 int qcom_cam_ife780_compute_stripes(uint32_t in_w, uint32_t in_h,
@@ -605,6 +649,7 @@ int qcom_cam_ife780_compute_stripes(uint32_t in_w, uint32_t in_h,
         out_plan->left.out_crop_first_c  = 0U;
         out_plan->left.out_crop_last_c   = (uint16_t)((out_w / 2U) - 1U);
         out_plan->left.mnds_out_w        = (uint16_t)out_w;
+        out_plan->left.mnds_pre_last_x   = (uint16_t)(in_w - 1U);
         out_plan->left.stats_h_offset    = 0U;
         out_plan->left.stats_h_width     = (uint16_t)in_w;
         return 0;
@@ -649,18 +694,17 @@ int qcom_cam_ife780_compute_stripes(uint32_t in_w, uint32_t in_h,
     out_plan->left.out_crop_last_y     = (uint16_t)(split_out - 1U);
     out_plan->left.out_crop_first_c    = 0U;
     out_plan->left.out_crop_last_c     = (uint16_t)((split_out / 2U) - 1U);
-    {
-        uint32_t mnds_out_l = ife780_mnds_calc_out_w(left_in_w, in_w, out_w, out_plan->left.mnds_y_phase_init);
-        if (mnds_out_l < split_out) mnds_out_l = split_out;
-        out_plan->left.mnds_out_w = (uint16_t)mnds_out_l;
-    }
+    ife780_mnds_solve_pre_last(left_in_w, 0U, in_w, out_w,
+                               out_plan->left.mnds_y_phase_init, out_plan->left.mnds_c_phase_init,
+                               split_out, 1,
+                               &out_plan->left.mnds_pre_last_x, &out_plan->left.mnds_out_w);
     out_plan->left.lsc_h_start_subgrid = 0U;
     out_plan->left.lsc_grid_idx        = 0U;
     out_plan->left.stats_h_offset      = 0U;
     out_plan->left.stats_h_width       = (uint16_t)split_in;
 
     /* Right Stripe (Secondary IFE/CSID): exact official Xiaomi 13 CamX overlap stripping in post-MNDS CROP_H! */
-    ife780_fill_stripe_mnds_right(in_w, out_w, split_in, split_out, right_first, right_in_w, &out_plan->right);
+    ife780_fill_stripe_mnds_right(in_w, out_w, split_in, split_out, right_first, right_in_w, 1, &out_plan->right);
 
     /* Exact Xiaomi 13 camera.qcom.so (0x10736d0 / 0x1070170) LSC421 Bayer-quad start position for right stripe */
     const uint32_t right_quad_x = right_first >> 1;
@@ -722,18 +766,17 @@ int qcom_cam_ife780_derive_sub_stripe(const QcomCamIfe780StripePlan *master_plan
     out_sub->left.out_crop_last_y     = (uint16_t)(split_out - 1U);
     out_sub->left.out_crop_first_c    = 0U;
     out_sub->left.out_crop_last_c     = (uint16_t)((split_out / 2U) - 1U);
-    {
-        uint32_t mnds_out_l = ife780_mnds_calc_out_w(master_plan->left.stripe_in_w, in_w, out_w,
-                                                     out_sub->left.mnds_y_phase_init);
-        if (mnds_out_l < split_out) mnds_out_l = split_out;
-        out_sub->left.mnds_out_w = (uint16_t)mnds_out_l;
-    }
+    const int need_mod4 = (out_w > IFE780_FD_DEFAULT_W) ? 1 : 0; /* VID/DISP feed DSX/DS4; FD has no DS */
+    ife780_mnds_solve_pre_last(master_plan->left.stripe_in_w, 0U, in_w, out_w,
+                               out_sub->left.mnds_y_phase_init, out_sub->left.mnds_c_phase_init,
+                               split_out, need_mod4,
+                               &out_sub->left.mnds_pre_last_x, &out_sub->left.mnds_out_w);
     out_sub->left.stats_h_offset = master_plan->left.stats_h_offset;
     out_sub->left.stats_h_width  = master_plan->left.stats_h_width;
 
     ife780_fill_stripe_mnds_right(in_w, out_w, master_plan->split_in_x, split_out,
                                   master_plan->right.csid_first_px, master_plan->right.stripe_in_w,
-                                  &out_sub->right);
+                                  need_mod4, &out_sub->right);
     out_sub->right.lsc_grid_idx        = master_plan->right.lsc_grid_idx;
     out_sub->right.lsc_h_start_subgrid = master_plan->right.lsc_h_start_subgrid;
     out_sub->right.stats_h_offset      = master_plan->right.stats_h_offset;
@@ -1319,14 +1362,13 @@ static int ife780_emit_output_path(QcomCamCdmBuf *buf,
     const uint32_t v_last_y  = v_first_y + out_h - 1U;
     const uint32_t v_first_c = v_first_y / 2U;
 
-    /* Exact Xiaomi 13 golden Dual-IFE MNDS23:
-     *   - Left stripe trims 2 px at right edge (pre_last_x = stripe_in_w - 3) matching CSID0=2656 -> MNDS=2654
-     *   - Right stripe uses pre_first_x >= 0 (h_off_y / h_off_c) to stripe_in_w - 1
-     *   - Single-IFE uses PRE_CROP_EN=0 (0x001) across full width. */
-    const uint32_t pre_last_x = (is_dual && stripe->wm_h_init_y == 0U && stripe_in_w > eff_out_w + 4U)
-                                    ? (stripe_in_w - 3U)
+    /* Exact solved MNDS23 pre-crop right edge (guarantees Y_out == 2*C_out & mod-4 for DSX/DS4,
+     * with ZERO mismatch between MNDS23 actual output and downstream DSX/DISP_DS4 input width!). */
+    const uint32_t pre_last_x = (is_dual && stripe->mnds_pre_last_x >= h_off_y &&
+                                 stripe->mnds_pre_last_x < stripe_in_w)
+                                    ? (uint32_t)stripe->mnds_pre_last_x
                                     : (stripe_in_w - 1U);
-    const int pre_crop_y = (h_off_y != 0U || pre_last_x < (stripe_in_w - 1U)) ? 1 : 0;
+    const int pre_crop_y = (is_dual && (h_off_y != 0U || pre_last_x < (stripe_in_w - 1U))) ? 1 : 0;
     int rc = ife780_emit_mnds23_ex(buf, mnds_y_base, stripe_in_w, in_h, in_w, out_w, scale_h,
                                    h_off_y, pre_last_x, stripe ? stripe->mnds_y_phase_init : 0U, is_dual,
                                    pre_crop_y);

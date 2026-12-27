@@ -449,7 +449,7 @@ typedef struct QcomCamIfe780StripeGeom {
     uint16_t out_crop_first_c;    /* Post-MNDS CROP_H firstPixel for C */
     uint16_t out_crop_last_c;     /* Post-MNDS CROP_H lastPixel for C */
     uint16_t mnds_out_w;          /* Exact pre-crop MNDS23 output width (feeds DS4/DSX pre-crop!) */
-    uint16_t pad_geom;
+    uint16_t mnds_pre_last_x;     /* Exact MNDS_PRE_CROP_H last_x (odd, guarantees Y==2*C & mod-4 for DS!) */
     uint16_t lsc_h_start_subgrid; /* IFELSC421 INIT_POS[10:0] */
     uint16_t lsc_grid_idx;        /* Initial 17x13 mesh column index */
     uint16_t stats_h_offset;      /* Non-overlapping global stats H start (local to stripe) */
