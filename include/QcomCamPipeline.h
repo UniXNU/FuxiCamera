@@ -57,6 +57,7 @@ extern "C" {
 #define QCOM_CAM_LUT_OFF_DSX_Y        0x2400U /* 768 B (192 words) DSX101 Y polyphase DMI LUT (0xA008) */
 #define QCOM_CAM_LUT_OFF_DSX_C        0x2800U /* 384 B (96 words)  DSX101 C polyphase DMI LUT (0xA208) */
 #define QCOM_CAM_LUT_OFF_UVGAMMA      0x2C00U /* 512 B (128 words) UVGamma101 DMI LUT (0x6308) */
+#define QCOM_CAM_LUT_OFF_ZERO_4K      0x3000U /* 4 KiB zeroed DMI slab (LSC banks 4..7 & aux DMI) */
 #define QCOM_CAM_LUT_SLAB_BYTES       0x4000U /* 16 KiB */
 
 /* Hardware 3A / AFD / CAF10 / LTM / FD Stats slab (CB_IFE WB-IS) — non-overlapping 4 KiB-aligned regions */
@@ -152,6 +153,7 @@ extern "C" {
 #define QCOM_CAM_DBG_VID_1080P        (1U << 7) /* Downscale VIDEO_FULL to 1920x1080 via MNDS_Y */
 #define QCOM_CAM_DBG_NO_DS            (1U << 8) /* Skip DSX/DS4/DS16 R2PD sub-paths & WM2/3/6/7 */
 #define QCOM_CAM_DBG_FORCE_SINGLE_IFE (1U << 9) /* Force single-IFE even for >3264 px modes */
+#define QCOM_CAM_DBG_GOLDEN_REPLAY    (1U << 10)/* Replay verbatim Xiaomi 13 imx800_photo_4096x3072 Dual-IFE regs */
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,

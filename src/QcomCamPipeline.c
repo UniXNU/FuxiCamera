@@ -14,6 +14,7 @@
  *   - ZERO CPU pixel computation!
  */
 #include "QcomCamPipeline.h"
+#include "QcomCamGoldenReplay.h"
 #include <string.h>
 
 static void pipe_zero(void *dst, size_t n)
@@ -391,6 +392,7 @@ static void pipeline_pack_stream_luts(const QcomCamPipeline *p, uint32_t idx)
     memcpy(gam_g, gam_r, IFE780_GAMMA151_DMI_BYTES);
     memcpy(gam_b, gam_r, IFE780_GAMMA151_DMI_BYTES);
     pipe_zero(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_IHIST_ZERO / 4U), 1024U);
+    pipe_zero(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_ZERO_4K / 4U), 4096U);
     uint32_t *dsx_y = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_DSX_Y / 4U);
     uint32_t *dsx_c = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_DSX_C / 4U);
     qcom_cam_ife780_pack_dsx_luts(dsx_y, dsx_c);
@@ -435,6 +437,218 @@ static inline void pipe_trace(const QcomCamPipeline *p, uint32_t step, uint32_t 
     }
 }
 
+static int pipeline_emit_reg_pairs_cont(QcomCamCdmBuf *cbuf, const QcomCamCdmRegPair *pairs, uint32_t count)
+{
+    uint32_t i = 0U;
+    while (i < count) {
+        uint32_t vals[64];
+        const uint32_t start = pairs[i].offset;
+        uint32_t run = 0U;
+        while (i + run < count && run < 64U && pairs[i + run].offset == start + 4U * run) {
+            vals[run] = pairs[i + run].value;
+            run++;
+        }
+        int rc = qcom_cam_cdm_emit_reg_cont(cbuf, start, vals, run);
+        if (rc != 0) return rc;
+        i += run;
+    }
+    return 0;
+}
+
+static int pipeline_emit_golden_replay_cdm(QcomCamPipeline *p, uint32_t idx,
+                                           int is_initial,
+                                           const QcomCamZeroCopyTarget *disp_target,
+                                           uint32_t tp10_slot)
+{
+    QcomCamStreamState   *s  = &p->streams[idx];
+    QcomCamStreamHwState *hw = &s->hw;
+    const uint32_t dbgf = __atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE);
+    const uint32_t bank = (uint32_t)(hw->cdm_bank & 1U);
+    hw->cdm_bank ^= 1U;
+    if (!hw->bufs.cdm_va[bank] || hw->bufs.cdm_iova[bank] == 0U ||
+        !hw->bufs.cdm_sec_va[bank] || hw->bufs.cdm_sec_iova[bank] == 0U ||
+        hw->bufs.cdm_cap_words < 1024U) {
+        return -2;
+    }
+
+    /* Exact golden Xiaomi 13 imx800_photo_4096x3072 Dual-IFE CSID windows:
+     *   CSID0 = 0x0A5F0000 (0..2655 = 2656 px), CSID1 = 0x0FFF0620 (1568..4095 = 2528 px) */
+    hw->stripe_plan.is_dual             = 1U;
+    hw->stripe_plan.in_w                = 4096U;
+    hw->stripe_plan.in_h                = 3072U;
+    hw->stripe_plan.out_w               = 1920U;
+    hw->stripe_plan.out_h               = 1440U;
+    hw->stripe_plan.left.csid_first_px  = 0U;
+    hw->stripe_plan.left.csid_last_px   = 2655U;
+    hw->stripe_plan.left.stripe_in_w    = 2656U;
+    hw->stripe_plan.left.out_w          = 960U;
+    hw->stripe_plan.left.wm_h_init_y    = 0U;
+    hw->stripe_plan.left.wm_h_init_uv   = 0U;
+    hw->stripe_plan.right.csid_first_px = 1568U;
+    hw->stripe_plan.right.csid_last_px  = 4095U;
+    hw->stripe_plan.right.stripe_in_w   = 2528U;
+    hw->stripe_plan.right.out_w         = 960U;
+    hw->stripe_plan.right.wm_h_init_y   = 960U;
+    hw->stripe_plan.right.wm_h_init_uv  = 960U;
+
+    const uint32_t slot = (hw->bufs.tp10_slots > 0U) ? (tp10_slot % hw->bufs.tp10_slots) : 0U;
+    const uint64_t tp10_base = hw->bufs.tp10_iova[slot];
+    if (tp10_base == 0ULL) return -3;
+
+    const uint64_t disp_y  = (disp_target && disp_target->y_iova != 0ULL) ? disp_target->y_iova : hw->bufs.scratch_y_iova;
+    const uint64_t disp_uv = (disp_target && disp_target->uv_iova != 0ULL) ? disp_target->uv_iova : hw->bufs.scratch_uv_iova;
+    const uint32_t disp_st = (disp_target && disp_target->y_stride >= 1920U) ? disp_target->y_stride : hw->bufs.scratch_stride;
+    const uint32_t z_iova  = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_ZERO_4K;
+
+    for (uint32_t step = 0U; step < 2U; step++) {
+        const uint32_t st = 1U - step; /* Secondary (VFE1) first, then Primary (VFE0) */
+        const int is_sec = (st == 1U) ? 1 : 0;
+        const QcomCamIfe780CoreDesc *core = is_sec ? &hw->route.secondary : &hw->route.primary;
+        const QcomCamIfe780StripeGeom *sg = is_sec ? &hw->stripe_plan.right : &hw->stripe_plan.left;
+        uint32_t *words = is_sec ? hw->bufs.cdm_sec_va[bank] : hw->bufs.cdm_va[bank];
+        uint32_t  iova  = is_sec ? hw->bufs.cdm_sec_iova[bank] : hw->bufs.cdm_iova[bank];
+        const uint32_t cdm_idx = pipeline_cdm_idx_for_region(core->cdm_region);
+
+        QcomCamCdmBuf cbuf;
+        qcom_cam_cdm_buf_init(&cbuf, words, hw->bufs.cdm_cap_words);
+        int rc = qcom_cam_cdm_emit_change_base(&cbuf, core->ife_cam_base);
+        if (rc != 0) return rc;
+
+        if (is_initial) {
+            rc = qcom_cam_ife780_emit_safe_bypass(&cbuf);
+            if (rc != 0) return rc;
+            uint32_t diag_en = 1U, dbg_en = 3U, epoch_h = 1536U;
+            (void)qcom_cam_cdm_emit_reg_cont(&cbuf, IFE780_DIAG_CONFIG, &diag_en, 1U);
+            (void)qcom_cam_cdm_emit_reg_cont(&cbuf, IFE780_TOP_DEBUG_CFG, &dbg_en, 1U);
+            (void)qcom_cam_cdm_emit_reg_cont(&cbuf, IFE780_EPOCH_HEIGHT_CFG, &epoch_h, 1U);
+            uint32_t bus_cgc = IFE780_BUS_CGC_OVERRIDE_ALL, ubwc_st = IFE780_UBWC_STATIC_CFG_HBB16, bdbg = 1U;
+            (void)qcom_cam_cdm_emit_reg_cont(&cbuf, IFE780_BUS_CGC_OVERRIDE, &bus_cgc, 1U);
+            (void)qcom_cam_cdm_emit_reg_cont(&cbuf, IFE780_BUS_UBWC_STATIC_CFG, &ubwc_st, 1U);
+            (void)qcom_cam_cdm_emit_reg_cont(&cbuf, IFE780_BUS_DEBUG_STATUS_TOP_CFG, &bdbg, 1U);
+
+            rc = pipeline_emit_reg_pairs_cont(&cbuf, kGoldenImx800Common,
+                                              (uint32_t)(sizeof(kGoldenImx800Common) / sizeof(kGoldenImx800Common[0])));
+            if (rc != 0) return rc;
+            const QcomCamCdmRegPair *diff = is_sec ? kGoldenImx800RightDiff : kGoldenImx800LeftDiff;
+            const uint32_t diff_cnt = is_sec
+                                          ? (uint32_t)(sizeof(kGoldenImx800RightDiff) / sizeof(kGoldenImx800RightDiff[0]))
+                                          : (uint32_t)(sizeof(kGoldenImx800LeftDiff) / sizeof(kGoldenImx800LeftDiff[0]));
+            rc = pipeline_emit_reg_pairs_cont(&cbuf, diff, diff_cnt);
+            if (rc != 0) return rc;
+
+            /* If MINIMAL_IFE (0x002) is also set (0x402), bypass optional pre-demosaic DMI modules */
+            if ((dbgf & QCOM_CAM_DBG_MINIMAL_IFE) != 0U) {
+                uint32_t z0 = 0U;
+                (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x3D60U, &z0, 1U);
+                (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x4760U, &z0, 1U);
+                (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x4960U, &z0, 1U);
+                (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x5460U, &z0, 1U);
+                (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x5A60U, &z0, 1U);
+            } else if (hw->bufs.lut_iova != 0U) {
+                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, z_iova, 512U, 1U, 0x3D08U);
+                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, z_iova, 512U, 1U, 0x4708U);
+                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, z_iova, 256U, 1U, 0x4908U);
+                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, z_iova, 68U,  1U, 0x5408U);
+                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, z_iova, 68U,  2U, 0x5408U);
+                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, z_iova, 2048U, 1U, 0x5A08U);
+            }
+
+            /* Upload all required DMI LUTs (LSC x7, Gamma x3, UVGamma, DSX Y x2, DSX C x2) */
+            if (hw->bufs.lut_iova != 0U) {
+                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_LSC_GRR, 884U, 1U, 0x4308U);
+                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_LSC_GBB, 884U, 2U, 0x4308U);
+                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_LSC_GRID, 884U, 3U, 0x4308U);
+                for (uint8_t tbl = 4U; tbl <= 7U; tbl++) {
+                    (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, z_iova, 1024U, tbl, 0x4308U);
+                }
+                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_R, 1024U, 1U, 0x5F08U);
+                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_G, 1024U, 2U, 0x5F08U);
+                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_B, 1024U, 3U, 0x5F08U);
+                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_UVGAMMA, 512U, 1U, 0x6308U);
+                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_DSX_Y, 768U, 1U, 0xA008U);
+                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_DSX_Y, 768U, 2U, 0xA008U);
+                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_DSX_C, 384U, 1U, 0xA208U);
+                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_DSX_C, 384U, 2U, 0xA208U);
+            }
+        }
+
+        /* Exact golden WM0..WM9 dimensions matching kGoldenImx800 RNDCLAMP crops */
+        rc = qcom_cam_ife780_emit_video_full_ubwc_tp10(&cbuf, tp10_base, 1920U, 1440U, sg,
+                                                       is_sec ? NULL : &hw->tp10_layout);
+        if (rc != 0) return rc;
+
+        if (hw->bufs.stats_iova != 0ULL && hw->bufs.stats_bytes >= QCOM_CAM_STATS_SLAB_BYTES) {
+            QcomCamIfe780WmCfg w;
+            /* WM2 VID_DS4 (240x180 full -> L:120 h_init=0, R:120 h_init=120) */
+            pipe_zero(&w, sizeof(w));
+            w.wm_id = (uint8_t)IFE780_WM_VIDEO_DS4; w.fmt = IFE780_FMT_STATS_PLAIN64;
+            w.image_iova = hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_VID_DS4;
+            w.width = 120U; w.height = 180U; w.h_init = is_sec ? 120U : 0U; w.stride = 2048U; w.frame_bytes = 2048U * 192U;
+            (void)qcom_cam_ife780_emit_wm_config(&cbuf, &w);
+            /* WM3 VID_DS16 (60x45 full -> L:32 h_init=0, R:28 h_init=32) */
+            pipe_zero(&w, sizeof(w));
+            w.wm_id = (uint8_t)IFE780_WM_VIDEO_DS16; w.fmt = IFE780_FMT_STATS_PLAIN64;
+            w.image_iova = hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_VID_DS16;
+            w.width = is_sec ? 28U : 32U; w.height = 45U; w.h_init = is_sec ? 32U : 0U; w.stride = 512U; w.frame_bytes = 512U * 64U;
+            (void)qcom_cam_ife780_emit_wm_config(&cbuf, &w);
+
+            /* WM4/5 DISP 1920x1080 Linear NV12 (L:960 h_init=0, R:960 h_init=960) */
+            if (disp_y != 0ULL && disp_uv != 0ULL && disp_st >= 1920U) {
+                (void)qcom_cam_ife780_emit_display_full_iosurface(&cbuf, disp_y, disp_st, disp_uv, disp_st, 1920U, 1080U, sg);
+            }
+            /* WM6 DISP_DS4 (240x135 full -> L:120 h_init=0, R:120 h_init=120) */
+            pipe_zero(&w, sizeof(w));
+            w.wm_id = (uint8_t)IFE780_WM_DISPLAY_DS4; w.fmt = IFE780_FMT_STATS_PLAIN64;
+            w.image_iova = hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_DISP_DS4;
+            w.width = 120U; w.height = 135U; w.h_init = is_sec ? 120U : 0U; w.stride = 2048U; w.frame_bytes = 2048U * 144U;
+            (void)qcom_cam_ife780_emit_wm_config(&cbuf, &w);
+            /* WM7 DISP_DS16 (60x34 full -> L:32 h_init=0, R:28 h_init=32) */
+            pipe_zero(&w, sizeof(w));
+            w.wm_id = (uint8_t)IFE780_WM_DISPLAY_DS16; w.fmt = IFE780_FMT_STATS_PLAIN64;
+            w.image_iova = hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_DISP_DS16;
+            w.width = is_sec ? 28U : 32U; w.height = 34U; w.h_init = is_sec ? 32U : 0U; w.stride = 512U; w.frame_bytes = 512U * 48U;
+            (void)qcom_cam_ife780_emit_wm_config(&cbuf, &w);
+            /* WM8/9 FD 640x480 NV12 (L:320 h_init=0, R:320 h_init=320) */
+            QcomCamIfe780StripeGeom fd_sg;
+            pipe_zero(&fd_sg, sizeof(fd_sg));
+            fd_sg.out_w = 320U; fd_sg.wm_h_init_y = is_sec ? 320U : 0U; fd_sg.wm_h_init_uv = is_sec ? 320U : 0U;
+            (void)qcom_cam_ife780_emit_fd_nv12_ex(&cbuf, hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_FD_Y8,
+                                                  hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_FD_C,
+                                                  640U, 480U, 30U, &fd_sg);
+        }
+
+        uint32_t grp_masks[IFE780_COMP_GROUP_COUNT] = { 0U, 0U, 0U, 0U, 0U };
+        rc = qcom_cam_ife780_emit_comp_groups(&cbuf, grp_masks, IFE780_BUS_IRQ0_RUP_DONE | IFE780_BUS_IRQ0_ERR_MASK, 0U);
+        if (rc != 0) return rc;
+        if (!is_initial && !is_sec) {
+            rc = qcom_cam_cdm_emit_csid_rup(&cbuf, core->csid_cam_base, CSID780_RUP_AUP_IPP);
+            if (rc != 0) return rc;
+        }
+        const uint8_t done_cookie = (uint8_t)(0x60U | (is_sec ? 0x10U : 0U) | (idx & 0x0FU));
+        rc = qcom_cam_cdm_emit_gen_irq(&cbuf, 0U, done_cookie, 1);
+        if (rc != 0) return rc;
+
+        QcomCamCdmBlEntry bl;
+        bl.iova     = iova;
+        bl.byte_len = qcom_cam_cdm_buf_bytes(&cbuf);
+        bl.arb_en   = 1U;
+        bl.pad[0] = bl.pad[1] = bl.pad[2] = 0U;
+        rc = qcom_cam_cdm_submit_bl(&p->cdm[cdm_idx], 0U, &bl, 1U);
+        if (is_initial || is_sec) {
+            for (uint32_t t = 0U; t < 200U; t++) {
+                uint32_t cst = p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_IRQ_STATUS(0U)) : 0U;
+                uint32_t cusr = p->ops.rd32 ? p->ops.rd32(p->ops.ctx, core->cdm_region, QCOM_CAM_CDM_USR_DATA) : 0U;
+                if ((cusr & 0xFFU) == done_cookie || (cst & 0x00070000U) != 0U) break;
+                if (p->ops.udelay) p->ops.udelay(p->ops.ctx, 50U);
+            }
+        }
+        if (rc != 0) return rc;
+        hw->cdm_submits++;
+    }
+    hw->cdm_seq++;
+    return 0;
+}
+
 static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
                                             int is_initial,
                                             const QcomCamZeroCopyTarget *disp_target,
@@ -445,6 +659,11 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(s->sensor_id);
     const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
     if (!d || !m || !p->cdm_ready || hw->route.is_lite) return -1;
+
+    if ((__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_GOLDEN_REPLAY) != 0U &&
+        hw->route.is_dual_ife && m->raw_width == 4096U && m->raw_height == 3072U) {
+        return pipeline_emit_golden_replay_cdm(p, idx, is_initial, disp_target, tp10_slot);
+    }
 
     const uint32_t bank = (uint32_t)(hw->cdm_bank & 1U);
     hw->cdm_bank ^= 1U;
@@ -580,6 +799,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             pcfg.lsc_grr_iova  = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_LSC_GRR;
             pcfg.lsc_gbb_iova  = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_LSC_GBB;
             pcfg.lsc_grid_iova = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_LSC_GRID;
+            pcfg.lsc_zero_iova = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_ZERO_4K;
             pcfg.gamma_r_iova  = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_R;
             pcfg.gamma_g_iova  = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_G;
             pcfg.gamma_b_iova  = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_B;
@@ -906,7 +1126,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             pipe_trace(p, 3360U, bl.iova, bl.byte_len);
         }
         rc = qcom_cam_cdm_submit_bl(&p->cdm[cdm_idx], 0U, &bl, 1U);
-        if (staged_init || is_sec) {
+        if (is_initial || is_sec) {
             uint32_t cdm_st = 0U, cusr = 0U;
             for (uint32_t t = 0U; t < 100U; t++) {
                 if (p->ops.rd32) {
