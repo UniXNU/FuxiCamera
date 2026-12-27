@@ -594,13 +594,15 @@ static void test_all_4_sensors_cdm_pipeline(void)
         assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_DISP_MNDS_Y + 0x10U) == sp.right.mnds_y_phase_init);
         assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_DISP_MNDS_Y + 0x1CU) == (6144U - 1U));
         assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_DISP_MNDS_Y + 0x20U) ==
-               (((uint32_t)sp.right.mnds_y_pixel_offset << 16) | ((uint32_t)sp.right.stripe_in_w - 1U)));
+               (((uint32_t)sp.right.mnds_y_pixel_offset << 16) | (uint32_t)sp.right.mnds_pre_last_x));
+        assert((sp.right.mnds_y_pixel_offset & 1U) == 0U && (sp.right.mnds_pre_last_x & 1U) == 1U);
+        assert((sp.left.mnds_out_w & 3U) == 0U && (sp.right.mnds_out_w & 3U) == 0U);
         assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_DISP_CROP + 0x04U) ==
                (((uint32_t)sp.right.out_crop_first_y << 16) | (uint32_t)sp.right.out_crop_last_y));
-        /* Dual-IFE FD_MNDS_Y MUST use striped FD geometry with golden 2-px right-edge pre-crop margin */
+        /* Dual-IFE FD_MNDS_Y MUST use exact solved pre-crop (even start, odd last, Y==2*C) */
         QcomCamIfe780StripePlan fd_sp;
         assert(qcom_cam_ife780_compute_stripes(8192U, 6144U, 640U, 480U, 0, 1, &fd_sp) == 0);
-        assert((mock_ife_rd(st_dual, 0U, IFE780_PATH_FD_MNDS_Y + 0x08U) >> 16) == (fd_sp.left.stripe_in_w - 3U));
+        assert((mock_ife_rd(st_dual, 0U, IFE780_PATH_FD_MNDS_Y + 0x08U) >> 16) == (uint32_t)fd_sp.left.mnds_pre_last_x);
         assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_FD_MNDS_Y + 0x10U) == fd_sp.right.mnds_y_phase_init);
         assert(mock_ife_rd(st_dual, 1U, IFE780_PATH_FD_CROP + 0x04U) ==
                (((uint32_t)fd_sp.right.out_crop_first_y << 16) | (uint32_t)fd_sp.right.out_crop_last_y));
