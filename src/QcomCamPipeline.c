@@ -1453,7 +1453,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     const uint32_t off_arr_ica   = slot_base + QCOM_CAM_ICPW_SLOT_CDM_ARR_ICA;
     const uint32_t off_cdm_iq    = slot_base + QCOM_CAM_ICPW_SLOT_IPE_CDM_IQ;
     const uint32_t off_cdm_ica   = slot_base + QCOM_CAM_ICPW_SLOT_IPE_CDM_ICA;
-    const uint32_t off_fw_cdm    = slot_base + QCOM_CAM_ICPW_SLOT_IPE_FW_CDM;
+    const uint32_t off_fw_cdm    = QCOM_CAM_ICPW_OFF_IPE_FW_CDM;
 
     /* Working IPE pass resolution = max(disp, video, app) so downscaler-only MNDS ALWAYS satisfies
      * pass_w >= disp_w AND pass_w >= video_w (e.g. 1080p Display + 4K Video -> 3840x2160 working pass!). */
