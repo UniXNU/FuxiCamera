@@ -1542,18 +1542,14 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     const uint32_t off_cdm_ica   = slot_base + QCOM_CAM_ICPW_SLOT_IPE_CDM_ICA;
     const uint32_t off_fw_cdm    = QCOM_CAM_ICPW_OFF_IPE_FW_CDM;
 
-    /* Working IPE pass resolution = max(disp, video, app) so downscaler-only MNDS ALWAYS satisfies
-     * pass_w >= disp_w AND pass_w >= video_w (e.g. 1080p Display + 4K Video -> 3840x2160 working pass!). */
-    uint32_t pass_w = target->width;
-    uint32_t pass_h = target->height;
-    if (target->video_y_iova != 0ULL && target->video_uv_iova != 0ULL) {
-        if (target->video_width  > pass_w) pass_w = target->video_width;
-        if (target->video_height > pass_h) pass_h = target->video_height;
-    }
-    if (target->app_y_iova != 0ULL && target->app_uv_iova != 0ULL) {
-        if (target->app_width  > pass_w) pass_w = target->app_width;
-        if (target->app_height > pass_h) pass_h = target->app_height;
-    }
+    /* Working IPE pass resolution MUST match IN_FULL (hw->tp10_layout) on Titan 780 3-pass
+     * (DS16->DS4->FULL) per 4/4 official Xiaomi 13 dumps (1920x1440 in/pass -> 1920x1080 disp,
+     * 320x240 aux). Live PR #107 proved pass_h=1080 != in_h=1440 triggers done_err=0x9 / BLPAC
+     * Exception 13 while pass_h=1440 passes cleanly with done_err=0! */
+    const uint32_t in_full_w = hw->tp10_layout.width  ? hw->tp10_layout.width  : m->raw_width;
+    const uint32_t in_full_h = hw->tp10_layout.height ? hw->tp10_layout.height : m->raw_height;
+    uint32_t pass_w = in_full_w ? in_full_w : target->width;
+    uint32_t pass_h = in_full_h ? in_full_h : target->height;
     pass_w = (pass_w + 1U) & ~1U;
     pass_h = (pass_h + 1U) & ~1U;
 

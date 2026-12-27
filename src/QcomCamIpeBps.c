@@ -1131,9 +1131,11 @@ int qcom_cam_ipe_build_config_io(const QcomCamIpeMultiOutCfg *cfg, QcomCamIpeCon
 
     /* Simultaneous zero-copy outputs: Display (slot 8) + Video (slot 9) + App (slot 51) */
     fill_image_desc_out(&io->images[QCOM_CAM_IPE_OUT_DISPLAY], &cfg->disp_out);
-    /* Official Xiaomi 13 R21/R27 (4/4 cameras): OUT_DISPLAY enableByteSwap (+0x318) = 1. */
+    /* iOS '420f'/'420v' expects NV12 (Cb, Cr) plane order; Xiaomi Android HAL3 sets
+     * enableByteSwap=1 for NV21 (Cr, Cb). Live silicon proof: R=128 gives (Y=39, b0=192, b1=106)
+     * with enableByteSwap=1 vs exact NV12 (Y=39, b0=106, b1=192) with enableByteSwap=0. */
     if (cfg->disp_out.enabled) {
-        io->images[QCOM_CAM_IPE_OUT_DISPLAY].info.enableByteSwap = 1U;
+        io->images[QCOM_CAM_IPE_OUT_DISPLAY].info.enableByteSwap = 0U;
     }
     fill_image_desc_out(&io->images[QCOM_CAM_IPE_OUT_VIDEO],   &cfg->video_out);
     fill_image_desc_out(&io->images[QCOM_CAM_IPE_OUT_APP],     &cfg->app_out);
