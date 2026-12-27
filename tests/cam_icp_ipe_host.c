@@ -878,7 +878,7 @@ static void test_ipe680_multi_output_and_iq(void)
     ica_cfg.in_w = 4384U; ica_cfg.in_h = 2464U; ica_cfg.out_w = 3840U; ica_cfg.out_h = 2160U;
     assert(qcom_cam_ipe_build_frame_process(&mo, &ring, 100U, 123456789ULL, QCOM_CAM_IPE_OP_RT,
                                             16666666U, 0xC0850000U, 0xC0860000U, 0xC0870000U, 0x8000U,
-                                            0xC0880000U, 0xC0890000U, 0xC08A0000U, &ica_cfg, fp) == 0);
+                                            0xC0880000U, 0x0400U, 0U, &ica_cfg, fp) == 0);
     assert(fp->cmdData.requestId == 100U);
     assert(qcom_cam_icp_u64_join(fp->cmdData.timestampLo, fp->cmdData.timestampHi) == 123456789ULL);
     assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_DISPLAY].bufferPtr[0] == 0xF8C00000U);
@@ -887,7 +887,11 @@ static void test_ipe680_multi_output_and_iq(void)
     assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_LTM_STATS].bufferPtr[0] == 0U);
     assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_IN_FULL_REF].bufferPtr[0]   == 0xC4000000U);
     assert(fp->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_FULL_REF].bufferPtr[0]  == 0xC5000000U);
-    assert(fp->cmdData.frameSets[0].cdmProgramArrayIca1Addr == 0xC0890000U);
+    assert(fp->cmdData.cdmProgramArrayBase == 0xC0880000U);
+    assert(fp->cmdData.cdmProgramArrayPreLtmAddr == 0x0100U);
+    assert(fp->cmdData.cdmProgramArrayPostLtmAddr == 0x0040U);
+    assert(fp->cmdData.frameSets[0].cdmProgramArrayIca1Addr == 0x0400U);
+    assert(fp->cmdData.frameSets[0].cdmProgramArrayIca2Addr == 0U);
     assert(fp->cmdData.frameSets[0].icaGeoParameters.ica1[0].forceWarpOn == 1U);
 
     /* Emit IPE IQ CDM + PPS bypass table */
