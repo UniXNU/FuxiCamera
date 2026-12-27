@@ -1148,9 +1148,12 @@ bool allocAndAttachHwWorkspace(uint32_t idx, const QcomCamSensorModeDesc *m)
             }
         }
 
+        /* Map ICP workspace (IPE/BPS ConfigIO, FrameProcess, IQ, striping, embedded CDM arrays) as
+         * Normal-NC/WC + NC_OS matching icpHfiUncached/cdm/lut so Xtensa never reads stale WB lines! */
         if (allocMappedDmaBuf(w.icp_work, QCOM_CAM_ICP_WORK_SLAB_BYTES,
                               QCOM_CAM_SMMU_CB_MASK_ICP,
-                              QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
+                              QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_NC_OS,
+                              static_cast<IOOptionBits>(kIOMapWriteCombineCache))) {
             bufs.icp_work_va    = w.icp_work.va;
             bufs.icp_work_iova  = static_cast<uint32_t>(w.icp_work.iova);
             bufs.icp_work_bytes = QCOM_CAM_ICP_WORK_SLAB_BYTES;
@@ -3076,6 +3079,96 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
-    snprintf(out, cap, "usage: r|w|cfg|perf|mem|latch|rup|sweep|ipe\n");
+    if (strcmp(tok[0], "q2") == 0) {
+        if (!gCam.pipe.icp.mem.qtbl_va || !gCam.pipe.icp.mem.q2_dbg_va) {
+            snprintf(out, cap, "err: q2 not mapped\n");
+            return 0;
+        }
+        const uint32_t qsz = gCam.pipe.icp.mem.qtbl_va->qhdr[2].qhdr_q_size;
+        const uint32_t qr  = gCam.pipe.icp.mem.qtbl_va->qhdr[2].qhdr_read_idx;
+        const uint32_t qw  = gCam.pipe.icp.mem.qtbl_va->qhdr[2].qhdr_write_idx;
+        const uint32_t scan_lim = (qsz > 0u && qsz <= QCOM_CAM_HFI_Q2_DBG_DWORDS) ? qsz : QCOM_CAM_HFI_Q2_DBG_DWORDS;
+        const uint32_t *ring = gCam.pipe.icp.mem.q2_dbg_va;
+        bool has_start = false;
+        uint32_t start = 0u;
+        if (nt >= 2) {
+            start = dbgParseU32(tok[1], &has_start);
+            if (!has_start || start >= scan_lim) start = 0u;
+        }
+        /* Keep offsets of the last 12 HFI_MSG_SYS_DEBUG packets (or first 12 after explicit start). */
+        uint32_t offs[12];
+        uint32_t nrec = 0u, total = 0u;
+        const uint32_t end_dw = (!has_start && qw > 0u && qw <= scan_lim) ? qw : scan_lim;
+        for (uint32_t i = start; i + 6u < end_dw; i++) {
+            if (ring[i + 1u] != QCOM_CAM_HFI_MSG_SYS_DEBUG) continue;
+            const uint32_t pbytes = ring[i];
+            if (pbytes < 28u || pbytes > 512u || (pbytes & 3u) != 0u) continue;
+            const uint32_t mlen = ring[i + 3u];
+            if (mlen == 0u || mlen > pbytes - 24u) continue;
+            if (has_start) {
+                if (nrec < 12u) offs[nrec++] = i;
+            } else {
+                offs[total % 12u] = i;
+                total++;
+            }
+            i += (pbytes >> 2) - 1u;
+        }
+        uint32_t pos = static_cast<uint32_t>(snprintf(out, cap, "q2 qr=%u qw=%u qsz=%u tot=%u\n",
+                                                      qr, qw, qsz, has_start ? nrec : total));
+        const uint32_t cnt = has_start ? nrec : ((total < 12u) ? total : 12u);
+        const uint32_t base_k = has_start ? 0u : ((total < 12u) ? 0u : total - 12u);
+        for (uint32_t k = 0u; k < cnt && pos + 20u < cap; k++) {
+            const uint32_t idx_dw = has_start ? offs[k] : offs[(base_k + k) % 12u];
+            const uint32_t pbytes = ring[idx_dw];
+            const uint32_t mlen   = ring[idx_dw + 3u];
+            const uint32_t avail  = pbytes - 24u;
+            uint32_t copy_n = (mlen < avail) ? mlen : avail;
+            if (copy_n > 140u) copy_n = 140u;
+            char line[144];
+            const uint8_t *mp = reinterpret_cast<const uint8_t *>(&ring[idx_dw + 6u]);
+            uint32_t c = 0u;
+            for (; c < copy_n; c++) {
+                const uint8_t ch = mp[c];
+                if (ch == 0u) break;
+                line[c] = (ch >= 0x20u && ch < 0x7fu) ? static_cast<char>(ch) : ' ';
+            }
+            line[c] = '\0';
+            pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "[%u] %s\n", idx_dw, line));
+        }
+        return 0;
+    }
+
+    if (strcmp(tok[0], "ipecfg") == 0) {
+        const uint8_t *va = gCam.hwWork[0].icp_work.va;
+        if (!va || gCam.hwWork[0].icp_work.bytes < QCOM_CAM_ICPW_OFF_IPE_CFG + sizeof(QcomCamIpeConfigIo)) {
+            snprintf(out, cap, "err: icp_work not mapped\n");
+            return 0;
+        }
+        const QcomCamIpeConfigIoData *io = &reinterpret_cast<const QcomCamIpeConfigIo *>(va + QCOM_CAM_ICPW_OFF_IPE_CFG)->cmdData;
+        uint32_t pos = static_cast<uint32_t>(snprintf(out, cap,
+            "iova=%#llx marg=%ux%u sec=%u up=%#x bat=%u mux=%u topo=%u ext=%u demo=%u\n",
+            static_cast<unsigned long long>(gCam.hwWork[0].icp_work.iova + QCOM_CAM_ICPW_OFF_IPE_CFG),
+            io->stabilizationMargins.widthPixels, io->stabilizationMargins.heightLines,
+            io->secureMode, io->icaMaxUpscalingQ16, io->maxBatchSize,
+            io->muxMode, io->topologyType, io->numExtraPasses, io->demoSrcSel));
+        uint8_t slots[7];
+        slots[0] = 0u; slots[1] = 4u; slots[2] = 8u; slots[3] = 9u; slots[4] = 10u; slots[5] = 16u; slots[6] = 51u;
+        for (uint32_t k = 0u; k < 7u && pos + 80u < cap; k++) {
+            const uint32_t sl = slots[k];
+            const QcomCamIcpImageDescriptor &d = io->images[sl];
+            if (d.info.format == 0u && sl != 0u && sl != 8u && sl != 16u) continue;
+            pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos,
+                "s%u: f=%u %ux%u uv=%u pa=%u h=%u b0=%u/%u b1=%u/%u m0=%u/%u m1=%u/%u\n",
+                sl, d.info.format, d.info.dimensions.widthPixels, d.info.dimensions.heightLines,
+                d.info.ubwcVersion, d.info.pixelPackingAlignment, d.info.isHDRContent,
+                d.bufferLayout[0].bufferStride, d.bufferLayout[0].bufferHeight,
+                d.bufferLayout[1].bufferStride, d.bufferLayout[1].bufferHeight,
+                d.metadataBufferLayout[0].bufferStride, d.metadataBufferLayout[0].bufferHeight,
+                d.metadataBufferLayout[1].bufferStride, d.metadataBufferLayout[1].bufferHeight));
+        }
+        return 0;
+    }
+
+    snprintf(out, cap, "usage: r|w|cfg|perf|mem|latch|rup|sweep|ipe|q2|ipecfg\n");
     return 0;
 }
