@@ -206,6 +206,11 @@ extern "C" {
 #define QCOM_CAM_DBG2_IN_UBWC_M18     (1U << 17) /* set M18 lossless UBWC metadata fields on IN_FULL */
 #define QCOM_CAM_DBG2_NO_MNDS_STRIPE  (1U << 18) /* zero stripe.mndsStripe[0..6] */
 #define QCOM_CAM_DBG2_NO_SCALE_OUT    (1U << 19) /* keep disp_out y_scanline=height (old behavior) */
+#define QCOM_CAM_DBG2_NO_PST          (1U << 20) /* TMP_CAMDBG: zero cdmProgramArrayPostLtmAddr */
+#define QCOM_CAM_DBG2_NO_ANR          (1U << 21) /* TMP_CAMDBG: zero cdmProgramArrayAnr*Addr */
+#define QCOM_CAM_DBG2_NO_LTM          (1U << 22) /* TMP_CAMDBG: zero cdmProgramArrayLtmMp*Addr */
+#define QCOM_CAM_DBG2_NO_TF_DSX_MFH   (1U << 23) /* TMP_CAMDBG: zero Tf, Dsx, Mfhdr CDM array addrs */
+#define QCOM_CAM_DBG2_SKIP_PST24      (1U << 24) /* TMP_CAMDBG: set PST[1](0x12)/PST[2](0x13) type=SKIP(0xFF) */
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,

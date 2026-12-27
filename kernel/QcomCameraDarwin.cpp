@@ -3256,6 +3256,9 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         const QcomCamIpeFrameProcessData *d = &reinterpret_cast<const QcomCamIpeFrameProcess *>(va + sb + QCOM_CAM_ICPW_SLOT_IPE_FP)->cmdData;
         const QcomCamIcpCdmProgramArray *aica = reinterpret_cast<const QcomCamIcpCdmProgramArray *>(va + sb + QCOM_CAM_ICPW_SLOT_CDM_ARR_ICA);
         const QcomCamIcpCdmProgramArray *apre = reinterpret_cast<const QcomCamIcpCdmProgramArray *>(va + sb + QCOM_CAM_ICPW_SLOT_CDM_ARR_IQ + QCOM_CAM_ICPW_SLOT_CDM_ARR_PRELTM_OFF);
+        const QcomCamIcpCdmProgramArray *apst = reinterpret_cast<const QcomCamIcpCdmProgramArray *>(va + sb + QCOM_CAM_ICPW_SLOT_CDM_ARR_IQ + 0x0198u);
+        const QcomCamIcpCdmProgramArray *aanr = reinterpret_cast<const QcomCamIcpCdmProgramArray *>(va + sb + QCOM_CAM_ICPW_SLOT_CDM_ARR_IQ + 0x0D48u);
+        const QcomCamIcpCdmProgramArray *altm = reinterpret_cast<const QcomCamIcpCdmProgramArray *>(va + sb + QCOM_CAM_ICPW_SLOT_CDM_ARR_IQ + 0x0A80u);
         const uint32_t *icacdm = reinterpret_cast<const uint32_t *>(va + sb + QCOM_CAM_ICPW_SLOT_IPE_CDM_ICA);
         const QcomCamIfe780UbwcLayout &lay = gCam.pipe.streams[0].hw.tp10_layout;
         const QcomCamIcpFrameBuffers &b0 = d->frameSets[0].buffers[QCOM_CAM_IPE_IN_FULL];
@@ -3277,6 +3280,7 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             "lay: ym=%#x yd=%#x uvm=%#x uvd=%#x tot=%#x slot_b=%#x\n"
             "walk: yd=%d uvd=%d ym=%d uvm=%d d8=%d s16=%d str=%d fw=%d\n"
             "pre: n=%u b=%#x l=%#x t=%#x  ica: n=%u b=%#x l=%#x t=%#x\n"
+            "pst: n=%u t=[%#x,%#x,%#x] anr: n=%u t=%#x ltm: n=%u t=%#x\n"
             "icacdm: %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
             d->stripingLibOutAddr, d->iqSettingsAddr, d->cdmBufferAddress, d->cdmBufferSize, d->cdmProgramArrayBase,
             b0.bufferPtr[0], b0.bufferPtr[1], b0.metadataBufferPtr[0], b0.metadataBufferPtr[1],
@@ -3286,6 +3290,8 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             w_yd, w_uvd, w_ym, w_uvm, w_d8, w_s16, w_str, w_fw,
             apre->numPrograms, apre->programs[0].base, apre->programs[0].lenAndReserved, apre->programs[0].programType,
             aica->numPrograms, aica->programs[0].base, aica->programs[0].lenAndReserved, aica->programs[0].programType,
+            apst->numPrograms, apst->programs[0].programType, apst->programs[1].programType, apst->programs[2].programType,
+            aanr->numPrograms, aanr->programs[0].programType, altm->numPrograms, altm->programs[0].programType,
             icacdm[0], icacdm[1], icacdm[2], icacdm[3], icacdm[4], icacdm[5], icacdm[6], icacdm[7], icacdm[8]);
         return 0;
     }
