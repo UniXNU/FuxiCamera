@@ -195,7 +195,8 @@ extern "C" {
 #define IFE780_PACKER_UBWC_NV12            0x03U /* PACKER_FMT_VER3_PLAIN_8_LSB_MSB_10 */
 #define IFE780_PACKER_PLAIN16_10           0x05U /* PACKER_FMT_VER3_PLAIN_16_10BPP */
 #define IFE780_PACKER_PLAIN16_12           0x06U /* PACKER_FMT_VER3_PLAIN_16_12BPP */
-#define IFE780_PACKER_PLAIN_32             0x09U /* PACKER_FMT_VER3_PLAIN_32 (LTM_STATS WM26) */
+#define IFE780_PACKER_PLAIN_16             0x08U /* PACKER_FMT_VER3_PLAIN_16 (STATS_IHIST WM19, golden pk_fmt=8) */
+#define IFE780_PACKER_PLAIN_32             0x09U /* PACKER_FMT_VER3_PLAIN_32 (STATS_RS WM18 / LTM_STATS WM26) */
 #define IFE780_PACKER_PLAIN_64             0x0AU /* PACKER_FMT_VER3_PLAIN_64 (AWB_BFW/ALSC/PD10) */
 #define IFE780_PACKER_PLAIN32_TP10         0x0BU /* PACKER_FMT_VER3_TP_10 */
 #define IFE780_PACKER_UBWC_TP10            0x0BU /* PACKER_FMT_VER3_TP_10 */
@@ -409,7 +410,8 @@ typedef enum QcomCamIfe780SurfaceFmt {
     IFE780_FMT_STATS_PLAIN32   = 5,
     IFE780_FMT_STATS_PLAIN64   = 6,
     IFE780_FMT_STATS_PLAIN128  = 7,
-    IFE780_FMT_STATS_PLAIN8    = 8
+    IFE780_FMT_STATS_PLAIN8    = 8,
+    IFE780_FMT_STATS_PLAIN16   = 9
 } QcomCamIfe780SurfaceFmt;
 
 typedef struct QcomCamIfe780UbwcLayout {
@@ -578,6 +580,7 @@ typedef struct QcomCamIfe780PipeCfg {
     uint8_t                 enable_vid_ds;      /* 1 = emit VID DSX (0xA060) + DS16 (0xA860) matching official firmware */
     uint8_t                 enable_disp_ds;     /* 1 = emit DISP DS4 (0x8860) + DS16 (0x9060) matching official firmware */
     uint8_t                 enable_fd_chroma;   /* 1 = emit FD chroma MNDS/RNDCLAMP (0x7A60/0x7E60) matching official firmware */
+    uint8_t                 enable_raw_out;     /* 1 = emit 0x7660 RAW_OUT ONLY when WM10 is active (else backpressures VFE!) */
     int16_t                 custom_ccm_q10[9];
     /* Optional stripe geometry overrides for Dual-IFE (primary/VID, DISP, FD sharing same CSID window) */
     const QcomCamIfe780StripeGeom *stripe_geom;
