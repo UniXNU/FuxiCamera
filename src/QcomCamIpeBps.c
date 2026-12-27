@@ -1055,7 +1055,11 @@ static void fill_image_desc_out(QcomCamIcpImageDescriptor *d, const QcomCamIpeOu
     d->info.dimensions.widthPixels     = p->width;
     d->info.dimensions.heightLines     = p->height;
     d->info.pixelPackingAlignment      = (p->format == QCOM_CAM_ICP_FMT_LINEAR_P010) ? 1U : 0U;
-    d->info.ubwcVersion                = QCOM_CAM_ICP_UBWC_V4;
+    /* Live Xiaomi 13 M14 CFG (+0x31c/+0x37c): linear NV12/P010 outputs MUST keep ubwcVersion = 0. */
+    d->info.ubwcVersion                = (p->format == QCOM_CAM_ICP_FMT_UBWC_TP_10 ||
+                                          p->format == QCOM_CAM_ICP_FMT_UBWC_NV12 ||
+                                          p->format == QCOM_CAM_ICP_FMT_UBWC_P010)
+                                             ? QCOM_CAM_ICP_UBWC_V4 : 0U;
     d->info.isHDRContent               = (p->format == QCOM_CAM_ICP_FMT_LINEAR_P010 ||
                                           p->format == QCOM_CAM_ICP_FMT_UBWC_P010) ? 1U : 0U;
     d->bufferLayout[0].bufferStride    = p->y_stride;
@@ -1142,6 +1146,9 @@ int qcom_cam_ipe_build_iq_blob(const QcomCamIpeIqParams *params, const QcomCamIp
     w[0x0004U / 4U] = mo->input_full.height;
     w[0x0010U / 4U] = mo->input_full.width;
     w[0x0014U / 4U] = mo->input_full.height;
+    /* Live Xiaomi 13 M14 IQ0: ICA1 (+0x34/+0x44) and ICA2 (+0x280/+0x290) enable/config flags. */
+    w[0x0034U / 4U] = 1U;
+    w[0x0044U / 4U] = 1U;
     w[0x00B0U / 4U] = params->ica_enable ? 1U : 0U;
     w[0x00C0U / 4U] = (uint32_t)(params->ica_grid_geom & 1U);
     w[0x00C4U / 4U] = 0U;
@@ -1150,6 +1157,8 @@ int qcom_cam_ipe_build_iq_blob(const QcomCamIpeIqParams *params, const QcomCamIp
     /* ICA2 (+0x024C): TNR ref alignment only when TNR is active AND prior ref buffer is valid
      * (never enable ICA2 on frame 0 when FrameSet.buffers[4] IN_FULL_REF is unbound!). */
     const int ica2_on = (params->tf_enable && !params->tf_invalid_ref && params->ica_enable) ? 1 : 0;
+    w[0x0280U / 4U] = 1U;
+    w[0x0290U / 4U] = 1U;
     w[(0x024CU + 0x00B0U) / 4U] = ica2_on ? 1U : 0U;
     w[(0x024CU + 0x00C0U) / 4U] = (uint32_t)(params->ica_grid_geom & 1U);
     w[(0x024CU + 0x00C4U) / 4U] = 0U;
@@ -1764,10 +1773,11 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
     mf->recalculate    = 1U;
     /* Populate input/output port formats (previously all 0 = IMAGE_FORMAT_INVALID, causing
      * CAMERA_ICP.elf IcaConfigurator_FormatTranslation assert at ipeicaconfigurator.c:857). */
-    mf->formats[QCOM_CAM_IPE_STRIPE_PORT_MAIN_FETCH] = (int16_t)QCOM_CAM_ICP_FMT_UBWC_TP_10;
-    mf->formats[QCOM_CAM_IPE_STRIPE_PORT_REF_FETCH]  = (int16_t)QCOM_CAM_ICP_FMT_UBWC_TP_10;
-    mf->formats[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT]   = (int16_t)QCOM_CAM_ICP_FMT_LINEAR_NV12;
-    mf->formats[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT]  = (int16_t)QCOM_CAM_ICP_FMT_LINEAR_NV12;
+    /* Live Xiaomi 13 M14 MFFMT (0x000..0x035): formats = [20, 20, 0..0, 10, 10, 0..0]. */
+    mf->formats[0U]  = 20;
+    mf->formats[1U]  = 20;
+    mf->formats[19U] = 10;
+    mf->formats[20U] = 10;
     mf->numStripesUsed = (uint16_t)total_stripes;
     mf->numStripesMax  = (uint16_t)total_stripes;
     mf->totalSize      = total_bytes;
@@ -1789,8 +1799,13 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
         pp->right_stripe_count = (int16_t)((ns > 1U) ? (ns - 1U) : 0U);
         pp->stripesArrayOffset = stripe_cursor - pass_off;
         pp->formatsArrayOffset = pass_off - (uint32_t)offsetof(QcomCamIpeStripingOutMultiFrame, formats);
-        pp->LTMDCEnable        = (p == 0U) ? 1 : 0;
-        pp->LTMIPEnable        = (p == 0U) ? 1 : 0;
+        /* Authentic live Xiaomi 13 M14 PASS: LTMDCEnable=0, LTMIPEnable=0 (+0x2d4). */
+        pp->LTMDCEnable        = 0;
+        pp->LTMIPEnable        = 0;
+        /* Authentic live Xiaomi 13 M14 PASS zoomWindow (+0x1e0..+0x1ec): (ph<<16)|pw, pw<<16, ph. */
+        *(uint32_t *)(void *)(pp->zoomWindow + 0x04U) = (ph << 16) | pw;
+        *(uint32_t *)(void *)(pp->zoomWindow + 0x0CU) = (pw << 16);
+        *(uint32_t *)(void *)(pp->zoomWindow + 0x10U) = ph;
 
         const uint32_t disp_on = (p == 0U && cfg->disp_width > 0U && cfg->disp_height > 0U) ? 1U : 0U;
         const uint32_t vid_on  = (p == 0U && cfg->video_width > 0U && cfg->video_height > 0U) ? 1U : 0U;
@@ -1890,10 +1905,11 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
                 st->pixelRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][0] = sp->out_first;
                 st->pixelRange[QCOM_CAM_IPE_STRIPE_PORT_DISP_OUT][1] = sp->out_last;
             }
+            /* Authentic live Xiaomi 13 M14 S0/SL (+0x0a8): stripe[0]={is_first,is_last}, stripe[1]={0,0}. */
             st->stripe[0][0]        = sp->is_first;
             st->stripe[0][1]        = sp->is_last;
-            st->stripe[1][0]        = sp->is_first;
-            st->stripe[1][1]        = sp->is_last;
+            st->stripe[1][0]        = 0U;
+            st->stripe[1][1]        = 0U;
             {
                 const uint32_t core_w = (uint32_t)(sp->out_last - sp->out_first + 1U);
                 const uint32_t in_w   = (uint32_t)(sp->in_last - sp->in_first + 1U);
