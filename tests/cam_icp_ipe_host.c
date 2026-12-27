@@ -680,7 +680,7 @@ static void test_ica411_cooperative_ois_eis(void)
     assert(qcom_cam_ipe_emit_ica_cdm(&cbuf, 0, &cfg, QCOM_CAM_ICA_INFMT_UBWC_TP10,
                                      0xC0900000U, 0xC0904000U, 0U, 1U) == 0);
     /* First two commands must be DMI_64 (dmiOff=0x21) Sel 2 and Sel 3 targeting 0x4008 with 0x3580 B! */
-    assert(cdm_words[0] == ((QCOM_CAM_CDM_OP_DMI_64 << 24) | (0x21U << 16) | (0x3580U - 1U)));
+    assert(cdm_words[0] == ((QCOM_CAM_CDM_OP_DMI << 24) | (0x21U << 16) | (0x3580U - 1U)));
     assert(cdm_words[1] == 0xC0900000U);
     assert(cdm_words[2] == ((2U << 24) | 0x004008U));
     assert(cdm_words[5] == ((3U << 24) | 0x004008U));

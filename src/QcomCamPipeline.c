@@ -1255,7 +1255,10 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
     mo->eis_margin_y    = hw->eis_enabled ? (lay->height / 10U) : 0U;
     mo->max_batch_size  = 1U;
     mo->topology        = QCOM_CAM_IPE_TOPO_DEFAULT;
-    mo->tnr_enable      = (s->isp_cfg.use_tnr && hw->tnr_active && (!target || !target->is_still)) ? 1U : 0U;
+    /* Disable TF22 TNR ref slots (4/10) until DS4/DS16/DS64 ref pyramid slots (5..7/11..13) are
+     * bound too: live PR #81 dbg=0x4000 proved enabling slots 4/10 alone hits
+     * CAMERA_ICP.elf IcaConfigurator_FormatTranslation assert (ipeicaconfigurator.c:857). */
+    mo->tnr_enable      = 0U;
 }
 
 static int pipeline_ipe_cfg_matches(const QcomCamStreamHwState *hw, const QcomCamIpeMultiOutCfg *mo)
@@ -1567,8 +1570,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     arr_ica->programs[0].uID        = hw->next_req_id + 1U;
 
     /* 2. Compile IPE 680 IQ (ANR14, TF22, LTM20, ASF35 0.45x Wide/Ultra, CC14 GBR+Q9) */
-    const int tnr_en = (s->isp_cfg.use_tnr && hw->tnr_active && !target->is_still &&
-                        !(dbgf_ipe & QCOM_CAM_DBG_IPE_NO_TNR)) ? 1 : 0;
+    const int tnr_en = 0;
     QcomCamIpeIqParams iqp;
     pipe_zero(&iqp, sizeof(iqp));
     iqp.sensor_id       = s->sensor_id;

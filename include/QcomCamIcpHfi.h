@@ -335,9 +335,11 @@ typedef enum QcomCamIcpCdmProgType {
     QCOM_CAM_ICP_PROG_SKIP             = 255U,
 } QcomCamIcpCdmProgType;
 
-/* CdmProgram word 1 length encoding (DIE 0x25888): bits [31:12] = byte length, [11:0] = 0 */
-#define QCOM_CAM_ICP_CDM_PACK_LEN(byte_len) (((uint32_t)(byte_len) & 0xFFFFFU) << 12)
-#define QCOM_CAM_ICP_CDM_UNPACK_LEN(word1)  (((uint32_t)(word1)) >> 12)
+/* CdmProgram word 1 length encoding (DIE 0x25888 & golden PKT #2 pat[1] 11/11):
+ * bits [31:12] = (byte_len - 1), [11:0] = 0! (Passing byte_len reads 4 trailing zeros.) */
+#define QCOM_CAM_ICP_CDM_PACK_LEN(byte_len) \
+    ((byte_len) > 0U ? ((((uint32_t)(byte_len) - 1U) & 0xFFFFFU) << 12) : 0U)
+#define QCOM_CAM_ICP_CDM_UNPACK_LEN(word1)  ((((uint32_t)(word1)) >> 12) + 1U)
 
 /* ============================================================================
  * Byte-Exact DWARF Shared-Memory Queue Table & HFI Packet Structs
