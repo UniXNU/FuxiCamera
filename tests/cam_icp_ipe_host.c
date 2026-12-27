@@ -892,7 +892,7 @@ static void test_ipe680_multi_output_and_iq(void)
     assert(fp->cmdData.cdmProgramArrayPostLtmAddr == 0x0040U);
     assert(fp->cmdData.frameSets[0].cdmProgramArrayIca1Addr == 0x0400U);
     assert(fp->cmdData.frameSets[0].cdmProgramArrayIca2Addr == 0U);
-    assert(fp->cmdData.frameSets[0].icaGeoParameters.ica1[0].forceWarpOn == 1U);
+    assert(fp->cmdData.frameSets[0].icaGeoParameters.ica1[0].forceWarpOn == 0U);
 
     /* Emit IPE IQ CDM + PPS bypass table */
     uint32_t cdm_words[256];

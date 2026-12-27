@@ -1346,6 +1346,9 @@ static int pipeline_ensure_ipe_configured(QcomCamPipeline *p, uint32_t idx,
 
     QcomCamIpeMultiOutCfg mo;
     pipeline_build_ipe_multi_out(s, hw, 0U, use_bps_tp10, target, &mo);
+    if ((__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_IPE_NO_TNR) != 0U) {
+        mo.tnr_enable = 0U;
+    }
 
     /* Fast path: reuse active IPE_CONFIG_IO only when dims, format, strides, TNR, and EIS margin match */
     if (st_now == QCOM_CAM_ICP_SESS_CONFIGURED && pipeline_ipe_cfg_matches(hw, &mo)) {
@@ -1548,20 +1551,24 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
                                     0U, lut_bank);
 
     /* Contiguous per-slot CDMProgramArray table slab starting at off_arr_iq (0x39400..0x3A000).
-     * Golden Xiaomi 13 cam_packets.bin uses byte offsets relative to cdmProgramArrayBase:
+     * Golden Xiaomi 13 hal3_dump PKT #2 uses byte offsets relative to cdmProgramArrayBase:
      *   +0x0040: empty {0, 0} array (disabled passes)
      *   +0x0100: Pre-LTM IQ CDM program array (programType = 0x48 GENERIC)
-     *   +0x0400: ICA1 CDM program array (programType = 0xFF SKIP, matching golden ICP[0/1] @0xa438) */
+     *   +0x0400: ICA1 CDM program array (programType = 0x0F IPE_ICA1_LUT) */
+    const uint32_t dbgf_ipe = __atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE);
     pipe_zero(hw->bufs.icp_work_va + off_arr_iq, (size_t)(off_cdm_iq - off_arr_iq));
     QcomCamIcpCdmProgramArray *arr_ica = (QcomCamIcpCdmProgramArray *)(void *)(hw->bufs.icp_work_va + off_arr_ica);
     arr_ica->numPrograms            = 1U;
     arr_ica->programs[0].base       = hw->bufs.icp_work_iova + off_cdm_ica;
     arr_ica->programs[0].lenAndReserved = QCOM_CAM_ICP_CDM_PACK_LEN(qcom_cam_cdm_buf_bytes(&ica_cbuf));
-    arr_ica->programs[0].programType = QCOM_CAM_ICP_PROG_SKIP;
+    arr_ica->programs[0].programType = (dbgf_ipe & QCOM_CAM_DBG_IPE_ICA_SKIP)
+                                           ? QCOM_CAM_ICP_PROG_SKIP
+                                           : QCOM_CAM_ICP_PROG_IPE_ICA1_LUT;
     arr_ica->programs[0].uID        = hw->next_req_id + 1U;
 
     /* 2. Compile IPE 680 IQ (ANR14, TF22, LTM20, ASF35 0.45x Wide/Ultra, CC14 GBR+Q9) */
-    const int tnr_en = (s->isp_cfg.use_tnr && hw->tnr_active && !target->is_still) ? 1 : 0;
+    const int tnr_en = (s->isp_cfg.use_tnr && hw->tnr_active && !target->is_still &&
+                        !(dbgf_ipe & QCOM_CAM_DBG_IPE_NO_TNR)) ? 1 : 0;
     QcomCamIpeIqParams iqp;
     pipe_zero(&iqp, sizeof(iqp));
     iqp.sensor_id       = s->sensor_id;
@@ -1573,7 +1580,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     iqp.tf_invalid_ref  = (!tnr_en || hw->tnr_ring.valid_count == 0U) ? 1U : 0U;
     iqp.ltm_enable      = s->isp_cfg.use_ltm;
     iqp.asf_enable      = s->isp_cfg.use_asf;
-    iqp.ica_enable      = 1U;
+    iqp.ica_enable      = (dbgf_ipe & QCOM_CAM_DBG_IPE_NO_ICA_EN) ? 0U : 1U;
     iqp.ica_rotation_en = (wcfg.roll_deg == 90U || wcfg.roll_deg == 270U) ? 1U : 0U;
     iqp.ica_grid_geom   = wcfg.grid_geometry;
     iqp.ltm_stats_16x12 = s->last_stats.valid ? s->last_stats.ltm_luma_16x12 : NULL;
@@ -1604,6 +1611,9 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     /* 3. Build Multi-Output IPE Config, IQ Blob, Striping Blob, and FrameProcess Packet */
     QcomCamIpeMultiOutCfg mo;
     pipeline_build_ipe_multi_out(s, hw, tp10_slot, use_bps_tp10, target, &mo);
+    if ((dbgf_ipe & QCOM_CAM_DBG_IPE_NO_TNR) != 0U) {
+        mo.tnr_enable = 0U;
+    }
 
     QcomCamIpeIqSettingsBlob *iq_blob = (QcomCamIpeIqSettingsBlob *)(void *)(hw->bufs.icp_work_va + off_iq);
     (void)qcom_cam_ipe_build_iq_blob(&iqp, &mo, iq_blob);
@@ -1620,7 +1630,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     scfg.video_height    = target->video_height;
     scfg.app_width       = target->app_width;
     scfg.app_height      = target->app_height;
-    scfg.num_passes      = 1U;
+    scfg.num_passes      = (dbgf_ipe & QCOM_CAM_DBG_IPE_4PASS) ? 4U : 1U;
     scfg.ica_rotation_en = iqp.ica_rotation_en;
     scfg.lightweight_ipe = (m->max_fps >= 60U) ? 1U : 0U;
     scfg.ubwc_output     = 0U;
@@ -1630,6 +1640,15 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
                                          QCOM_CAM_ICPW_CAP_IPE_STRIPE,
                                          &stripe_bytes, &full_stripes) != 0) {
         return -4;
+    }
+    if ((dbgf_ipe & QCOM_CAM_DBG_IPE_GOLDEN_FMT) != 0U) {
+        QcomCamIpeStripingOutMultiFrame *mf = (QcomCamIpeStripingOutMultiFrame *)(void *)(hw->bufs.icp_work_va + off_stripe);
+        mf->recalculate = 1U;
+        mf->formats[0]  = 20;
+        mf->formats[1]  = 20;
+        mf->formats[19] = 10;
+        mf->formats[20] = 10;
+        mf->formats[21] = 0;
     }
 
     const uint32_t req_id = ++hw->next_req_id;
