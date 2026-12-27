@@ -1245,30 +1245,30 @@ int qcom_cam_ipe_build_frame_process(const QcomCamIpeMultiOutCfg *mo,
     d->numFrameSetsInBatch      = 1U;
 
     QcomCamIpeFrameSet *fs = &d->frameSets[0];
-    /* Input Full UBWC 4.0 TP10 */
-    fs->buffers[QCOM_CAM_IPE_IN_FULL].bufferPtr[0]         = mo->input_full.y_data_iova;
-    fs->buffers[QCOM_CAM_IPE_IN_FULL].bufferPtr[1]         = mo->input_full.uv_data_iova;
-    fs->buffers[QCOM_CAM_IPE_IN_FULL].metadataBufferPtr[0] = mo->input_full.y_meta_iova;
-    fs->buffers[QCOM_CAM_IPE_IN_FULL].metadataBufferPtr[1] = mo->input_full.uv_meta_iova;
+    /* Input Full UBWC 4.0 TP10 (live Xiaomi 13 M11/M12: QcomCamIcpFrameBuffers stores IOVA >> 8) */
+    fs->buffers[QCOM_CAM_IPE_IN_FULL].bufferPtr[0]         = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(mo->input_full.y_data_iova);
+    fs->buffers[QCOM_CAM_IPE_IN_FULL].bufferPtr[1]         = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(mo->input_full.uv_data_iova);
+    fs->buffers[QCOM_CAM_IPE_IN_FULL].metadataBufferPtr[0] = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(mo->input_full.y_meta_iova);
+    fs->buffers[QCOM_CAM_IPE_IN_FULL].metadataBufferPtr[1] = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(mo->input_full.uv_meta_iova);
 
     /* Parallel zero-copy Linear NV12 IOSurface outputs */
     if (mo->disp_out.enabled) {
-        fs->buffers[QCOM_CAM_IPE_OUT_DISPLAY].bufferPtr[0] = mo->disp_out.y_iova;
-        fs->buffers[QCOM_CAM_IPE_OUT_DISPLAY].bufferPtr[1] = mo->disp_out.uv_iova;
+        fs->buffers[QCOM_CAM_IPE_OUT_DISPLAY].bufferPtr[0] = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(mo->disp_out.y_iova);
+        fs->buffers[QCOM_CAM_IPE_OUT_DISPLAY].bufferPtr[1] = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(mo->disp_out.uv_iova);
     }
     if (mo->video_out.enabled) {
-        fs->buffers[QCOM_CAM_IPE_OUT_VIDEO].bufferPtr[0] = mo->video_out.y_iova;
-        fs->buffers[QCOM_CAM_IPE_OUT_VIDEO].bufferPtr[1] = mo->video_out.uv_iova;
+        fs->buffers[QCOM_CAM_IPE_OUT_VIDEO].bufferPtr[0] = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(mo->video_out.y_iova);
+        fs->buffers[QCOM_CAM_IPE_OUT_VIDEO].bufferPtr[1] = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(mo->video_out.uv_iova);
     }
     if (mo->app_out.enabled) {
-        fs->buffers[QCOM_CAM_IPE_OUT_APP].bufferPtr[0] = mo->app_out.y_iova;
-        fs->buffers[QCOM_CAM_IPE_OUT_APP].bufferPtr[1] = mo->app_out.uv_iova;
+        fs->buffers[QCOM_CAM_IPE_OUT_APP].bufferPtr[0] = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(mo->app_out.y_iova);
+        fs->buffers[QCOM_CAM_IPE_OUT_APP].bufferPtr[1] = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(mo->app_out.uv_iova);
     }
 
     /* Scratch (slot 16); slot 60 (BLTM_STATS) is Bayer-only and omitted on YUV TOPOLOGY_TYPE_DEFAULT! */
-    fs->buffers[QCOM_CAM_IPE_IO_SCRATCH].bufferPtr[0] = mo->scratch_iova;
+    fs->buffers[QCOM_CAM_IPE_IO_SCRATCH].bufferPtr[0] = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(mo->scratch_iova);
     if (mo->topology != QCOM_CAM_IPE_TOPO_DEFAULT && mo->ltm_stats_iova != 0U) {
-        fs->buffers[QCOM_CAM_IPE_OUT_LTM_STATS].bufferPtr[0] = mo->ltm_stats_iova;
+        fs->buffers[QCOM_CAM_IPE_OUT_LTM_STATS].bufferPtr[0] = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(mo->ltm_stats_iova);
     }
 
     /* TNR reference ping-pong ring (only bound when TNR is enabled) */
@@ -1462,17 +1462,17 @@ int qcom_cam_bps_build_frame_process(const QcomCamBpsJobCfg *cfg,
     d->numFrameSetsInBatch      = 1U;
 
     QcomCamBpsFrameSet *fs = &d->frameSets[0];
-    fs->frameBuffers[QCOM_CAM_BPS_IN_RAW].bufferPtr[0]             = cfg->raw_iova;
-    fs->frameBuffers[QCOM_CAM_BPS_OUT_FULL].bufferPtr[0]           = cfg->out_y_iova;
-    fs->frameBuffers[QCOM_CAM_BPS_OUT_FULL].bufferPtr[1]           = cfg->out_uv_iova;
-    fs->frameBuffers[QCOM_CAM_BPS_OUT_FULL].metadataBufferPtr[0]   = cfg->out_y_meta_iova;
-    fs->frameBuffers[QCOM_CAM_BPS_OUT_FULL].metadataBufferPtr[1]   = cfg->out_uv_meta_iova;
-    fs->frameBuffers[QCOM_CAM_BPS_OUT_DS4].bufferPtr[0]            = cfg->out_ds4_iova;
-    fs->frameBuffers[QCOM_CAM_BPS_OUT_DS16].bufferPtr[0]           = cfg->out_ds16_iova;
-    fs->frameBuffers[QCOM_CAM_BPS_OUT_DS64].bufferPtr[0]           = cfg->out_ds64_iova;
-    fs->frameBuffers[QCOM_CAM_BPS_OUT_STATS_BG].bufferPtr[0]       = cfg->stats_bg_iova;
-    fs->frameBuffers[QCOM_CAM_BPS_OUT_STATS_BHIST].bufferPtr[0]    = cfg->stats_bhist_iova;
-    fs->frameBuffers[QCOM_CAM_BPS_IO_SCRATCH].bufferPtr[0]         = cfg->scratch_iova;
+    fs->frameBuffers[QCOM_CAM_BPS_IN_RAW].bufferPtr[0]             = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(cfg->raw_iova);
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_FULL].bufferPtr[0]           = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(cfg->out_y_iova);
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_FULL].bufferPtr[1]           = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(cfg->out_uv_iova);
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_FULL].metadataBufferPtr[0]   = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(cfg->out_y_meta_iova);
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_FULL].metadataBufferPtr[1]   = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(cfg->out_uv_meta_iova);
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_DS4].bufferPtr[0]            = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(cfg->out_ds4_iova);
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_DS16].bufferPtr[0]           = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(cfg->out_ds16_iova);
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_DS64].bufferPtr[0]           = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(cfg->out_ds64_iova);
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_STATS_BG].bufferPtr[0]       = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(cfg->stats_bg_iova);
+    fs->frameBuffers[QCOM_CAM_BPS_OUT_STATS_BHIST].bufferPtr[0]    = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(cfg->stats_bhist_iova);
+    fs->frameBuffers[QCOM_CAM_BPS_IO_SCRATCH].bufferPtr[0]         = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(cfg->scratch_iova);
     return 0;
 }
 

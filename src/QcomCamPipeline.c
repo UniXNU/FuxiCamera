@@ -2759,11 +2759,14 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
                 pipe_zero(tnr_slots, sizeof(tnr_slots));
                 for (uint32_t k = 0U; k < QCOM_CAM_IPE_TNR_RING_SLOTS; k++) {
                     const uint32_t src_slot = k % hw->bufs.tnr_slots;
-                    const uint32_t base = (uint32_t)hw->bufs.tnr_iova[src_slot];
-                    tnr_slots[k].metadataBufferPtr[0] = base;
-                    tnr_slots[k].bufferPtr[0]         = base + hw->tp10_layout.y_meta_size;
-                    tnr_slots[k].metadataBufferPtr[1] = tnr_slots[k].bufferPtr[0] + hw->tp10_layout.y_data_size;
-                    tnr_slots[k].bufferPtr[1]         = tnr_slots[k].metadataBufferPtr[1] + hw->tp10_layout.uv_meta_size;
+                    const uint64_t base = hw->bufs.tnr_iova[src_slot];
+                    const uint64_t yd   = base + (uint64_t)hw->tp10_layout.y_meta_size;
+                    const uint64_t uvm  = yd + (uint64_t)hw->tp10_layout.y_data_size;
+                    const uint64_t uvd  = uvm + (uint64_t)hw->tp10_layout.uv_meta_size;
+                    tnr_slots[k].metadataBufferPtr[0] = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(base);
+                    tnr_slots[k].bufferPtr[0]         = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(yd);
+                    tnr_slots[k].metadataBufferPtr[1] = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(uvm);
+                    tnr_slots[k].bufferPtr[1]         = QCOM_CAM_ICP_IOVA_TO_BUF_PTR(uvd);
                 }
                 qcom_cam_ipe_tnr_ring_init(&hw->tnr_ring, tnr_slots);
                 hw->tnr_active = 1U;

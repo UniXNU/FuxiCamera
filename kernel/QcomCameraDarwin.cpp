@@ -3231,12 +3231,12 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         const QcomCamIcpFrameBuffers &b8 = d->frameSets[0].buffers[QCOM_CAM_IPE_OUT_DISPLAY];
         const QcomCamIcpFrameBuffers &b16 = d->frameSets[0].buffers[QCOM_CAM_IPE_IO_SCRATCH];
         uint64_t pa = 0ull, pte = 0ull;
-        const int w_yd  = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, b0.bufferPtr[0], &pa, &pte);
-        const int w_uvd = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, b0.bufferPtr[1], &pa, &pte);
-        const int w_ym  = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, b0.metadataBufferPtr[0], &pa, &pte);
-        const int w_uvm = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, b0.metadataBufferPtr[1], &pa, &pte);
-        const int w_d8  = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, b8.bufferPtr[0], &pa, &pte);
-        const int w_s16 = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, b16.bufferPtr[0], &pa, &pte);
+        const int w_yd  = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, QCOM_CAM_ICP_BUF_PTR_TO_IOVA(b0.bufferPtr[0]), &pa, &pte);
+        const int w_uvd = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, QCOM_CAM_ICP_BUF_PTR_TO_IOVA(b0.bufferPtr[1]), &pa, &pte);
+        const int w_ym  = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, QCOM_CAM_ICP_BUF_PTR_TO_IOVA(b0.metadataBufferPtr[0]), &pa, &pte);
+        const int w_uvm = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, QCOM_CAM_ICP_BUF_PTR_TO_IOVA(b0.metadataBufferPtr[1]), &pa, &pte);
+        const int w_d8  = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, QCOM_CAM_ICP_BUF_PTR_TO_IOVA(b8.bufferPtr[0]), &pa, &pte);
+        const int w_s16 = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, QCOM_CAM_ICP_BUF_PTR_TO_IOVA(b16.bufferPtr[0]), &pa, &pte);
         const int w_str = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, d->stripingLibOutAddr, &pa, &pte);
         const int w_fw  = qcom_cam_smmu_walk_iova(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, d->cdmBufferAddress, &pa, &pte);
         snprintf(out, cap,

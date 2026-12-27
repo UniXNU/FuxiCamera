@@ -715,7 +715,7 @@ int main()
         const uint32_t cdm1 = fp1->cmdData.cdmBufferAddress;
         assert(scr0 != 0U && cdm0 != 0U && cdm1 != 0U);
         assert(cdm0 == cdm1); /* Single per-handle FW CDM buffer matching camera.ko */
-        assert(cdm0 >= scr0 + QCOM_CAM_ICPW_CAP_IPE_SCRATCH);
+        assert(QCOM_CAM_ICP_BUF_PTR_TO_IOVA(scr0) + QCOM_CAM_ICPW_CAP_IPE_SCRATCH <= (uint64_t)cdm0);
         assert(fp0 != fp1);
         assert(fp0->cmdData.cdmBufferSize == QCOM_CAM_ICPW_CAP_IPE_FW_CDM);
         assert(fp0->cmdData.frameSets[0].buffers[QCOM_CAM_IPE_OUT_LTM_STATS].bufferPtr[0] == 0U);
