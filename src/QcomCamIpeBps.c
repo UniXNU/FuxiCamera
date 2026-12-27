@@ -1812,14 +1812,16 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
              *   - cropPass[6..11] (p2+0x338..0x37F) hold pre-MNDS {enable=1, 0, ph-1 / ph/2-1}
              *   - chroma mndsPass/mndsStripe [2,4,6] use FULL luma input_l (ph / core_w), NOT >>1
              *     (e.g. 1:1 NV12 VIDEO_C has in=1440, out=720, step=0x400000 (2x Q21), en=1)! */
-            const uint32_t ph_c     = (ph     > 1U) ? (ph     >> 1) : 1U;
             const uint32_t disp_h_c = (disp_h > 1U) ? (disp_h >> 1) : 1U;
             const uint32_t vid_h_c  = (vid_h  > 1U) ? (vid_h  >> 1) : 1U;
             const uint32_t app_h_c  = (app_h  > 1U) ? (app_h  >> 1) : 1U;
+            /* Golden Xiaomi 13 hal3_dump PKT#2 p2 proves cropPass[6..11] use output heights
+             * (DISP_Y/C=239/119, VID_Y/C=1439/719, APP_Y/C=1439/719), and cropPass[13]=ph-1. */
+            const uint32_t cp_h[6] = { disp_h, disp_h_c, vid_h, vid_h_c, app_h, app_h_c };
             for (uint32_t ci = 0U; ci < 6U; ci++) {
                 pp->cropPass[6U + ci].enable   = 1;
                 pp->cropPass[6U + ci].firstOut = 0;
-                pp->cropPass[6U + ci].lastOut  = (int16_t)(((ci & 1U) ? ph_c : ph) - 1U);
+                pp->cropPass[6U + ci].lastOut  = (int16_t)((cp_h[ci] > 0U ? cp_h[ci] : 1U) - 1U);
             }
             pp->cropPass[13U].enable   = 1;
             pp->cropPass[13U].firstOut = 0;
