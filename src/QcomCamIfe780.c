@@ -1965,8 +1965,10 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
             if (rc != 0) return rc;
         }
 
-        /* 11c. CLC_CROP_RND_CLAMP_PIXEL_RAW_OUT (0x7660..0x7694) — enabled in 14/14 golden Xiaomi 13 modes */
-        {
+        /* 11c. CLC_CROP_RND_CLAMP_PIXEL_RAW_OUT (0x7660..0x7694) — MUST ONLY be enabled when WM10
+         *      is active! Enabling 0x7660 with WM10 disabled causes IPP violation 0x1a & backpressures
+         *      the entire VFE0/VFE1 pixel pipe after ~2 lines! */
+        if (cfg->enable_raw_out) {
             const int raw_is_dual = (cfg->dual_ife_stripe != 0U && cfg->stripe_geom != NULL) ? 1 : 0;
             uint32_t raw_cfg = raw_is_dual ? 0x00000E01U : 0x00000C01U;
             rc = qcom_cam_cdm_emit_reg_cont(buf, 0x7660U, &raw_cfg, 1U);
@@ -1990,6 +1992,10 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
             raw_rc[1] = 0x06U;
             raw_rc[6] = 0x3FFFU;
             rc = qcom_cam_cdm_emit_reg_cont(buf, 0x7670U, raw_rc, 10U);
+            if (rc != 0) return rc;
+        } else {
+            uint32_t raw_off = 0U;
+            rc = qcom_cam_cdm_emit_reg_cont(buf, 0x7660U, &raw_off, 1U);
             if (rc != 0) return rc;
         }
 
@@ -2206,18 +2212,20 @@ int qcom_cam_ife780_emit_wm_config(QcomCamCdmBuf *buf, const QcomCamIfe780WmCfg 
         packer    = IFE780_PACKER_PLAIN_128;
     } else if (cfg->fmt == IFE780_FMT_STATS_PLAIN8) {
         packer    = IFE780_PACKER_PLAIN_8;
+    } else if (cfg->fmt == IFE780_FMT_STATS_PLAIN16) {
+        packer    = IFE780_PACKER_PLAIN_16;
     }
 
     const uint32_t frame_bytes = cfg->frame_bytes
                                      ? cfg->frame_bytes
                                      : (cfg->is_1d_mode ? cfg->width : (cfg->stride * cfg->height));
     const uint32_t wm_cfg = IFE780_WM_CFG_EN | (cfg->is_1d_mode ? IFE780_WM_CFG_MODE_1D : IFE780_WM_CFG_MODE_2D);
-    /* Verified verbatim in Xiaomi 13 camera.ko cam_vfe_bus_ver3_acquire_vfe_out (0xaf3c4..0xaf3d4):
-     *   - 1D frame-based WMs (stats): IMAGE_CFG_0 = 0x00000000 (width=0, height=0), stride = 1!
-     *     Passing non-zero height/width triggers BUS_IRQ_STATUS_0 bit 30 (IMAGE_SIZE_VIOLATION)!
+    /* Verified verbatim in Xiaomi 13 camera.ko & live golden kmsg (cam_vfe_bus_ver3_update_wm):
+     *   - 1D frame-based WMs (stats): IMAGE_CFG_0 = 0x00000000, IMAGE_CFG_2 (stride) = full frame_bytes
+     *     (e.g. WM11=0xA0000, WM18=0x10000, WM19=0x1000)!
      *   - 2D line-based WMs: IMAGE_CFG_0 = (height << 16) | width, stride = aligned stride. */
     const uint32_t img_cfg0   = cfg->is_1d_mode ? 0U : (((cfg->height & 0xFFFFU) << 16) | (cfg->width & 0xFFFFU));
-    const uint32_t img_stride = cfg->is_1d_mode ? 1U : (cfg->stride & 0xFFFFU);
+    const uint32_t img_stride = cfg->is_1d_mode ? (frame_bytes ? frame_bytes : 1U) : (cfg->stride & 0xFFFFU);
     /* Exact Xiaomi 13 camera.ko cam_vfe_bus_ver3_update_hfr:
      *   irq_subsample_period=0, irq_subsample_pattern=1, framedrop_pattern=1 (NEVER 0xFFFFFFFF!). */
     const uint32_t fd_pat = cfg->framedrop_pattern ? cfg->framedrop_pattern : 1U;
@@ -2863,7 +2871,7 @@ int qcom_cam_ife780_emit_caf10_stats(QcomCamCdmBuf *buf, const QcomCamIfe780Caf1
         ife780_zero_mem(&wm, sizeof(wm));
         wm.wm_id       = (uint8_t)IFE780_WM_STATS_CAF;
         wm.is_1d_mode  = 1U;
-        wm.fmt         = IFE780_FMT_STATS_PLAIN32;
+        wm.fmt         = IFE780_FMT_STATS_PLAIN64;
         wm.image_iova  = cfg->dma_iova;
         wm.width       = (tot_bytes <= 0xFFFFU) ? tot_bytes : 0xFFFFU;
         wm.height      = 1U;
@@ -2901,7 +2909,7 @@ int qcom_cam_ife780_emit_bhist_stats(QcomCamCdmBuf *buf, int is_bhist0, uint32_t
         ife780_zero_mem(&wm, sizeof(wm));
         wm.wm_id       = wm_id;
         wm.is_1d_mode  = 1U;
-        wm.fmt         = IFE780_FMT_STATS_PLAIN32;
+        wm.fmt         = IFE780_FMT_STATS_PLAIN64;
         wm.image_iova  = dma_iova;
         wm.width       = IFE780_BHIST_BYTES;
         wm.height      = 1U;
@@ -2955,7 +2963,7 @@ int qcom_cam_ife780_emit_ihist_stats_win(QcomCamCdmBuf *buf, uint32_t full_w, ui
         ife780_zero_mem(&wm, sizeof(wm));
         wm.wm_id       = (uint8_t)IFE780_WM_STATS_IHIST;
         wm.is_1d_mode  = 1U;
-        wm.fmt         = IFE780_FMT_STATS_PLAIN32;
+        wm.fmt         = IFE780_FMT_STATS_PLAIN16;
         wm.image_iova  = dma_iova;
         wm.width       = IFE780_IHIST_BYTES;
         wm.height      = 1U;

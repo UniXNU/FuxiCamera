@@ -536,20 +536,31 @@ static int pipeline_emit_golden_replay_cdm(QcomCamPipeline *p, uint32_t idx,
             rc = pipeline_emit_reg_pairs_cont(&cbuf, diff, diff_cnt);
             if (rc != 0) return rc;
 
+            /* Always bypass LCAC (0x5460, no calibrated LCAC DMI LUT) & RAW_OUT (0x7660, WM10 disabled)
+             * and force Bank 0 LUT_BANK_SEL matching the Bank 0 DMI LUT uploads below! */
+            {
+                uint32_t z0 = 0U;
+                uint32_t z2[2] = { 0U, 0U };
+                (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x5460U, &z0, 1U);
+                (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x7660U, &z0, 1U);
+                (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x4358U, z2, 2U);
+                (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x5F58U, z2, 2U);
+                (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x6358U, z2, 2U);
+                (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0xA058U, z2, 2U);
+                (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0xA258U, z2, 2U);
+            }
+
             /* If MINIMAL_IFE (0x002) is also set (0x402), bypass optional pre-demosaic DMI modules */
             if ((dbgf & QCOM_CAM_DBG_MINIMAL_IFE) != 0U) {
                 uint32_t z0 = 0U;
                 (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x3D60U, &z0, 1U);
                 (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x4760U, &z0, 1U);
                 (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x4960U, &z0, 1U);
-                (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x5460U, &z0, 1U);
                 (void)qcom_cam_cdm_emit_reg_cont(&cbuf, 0x5A60U, &z0, 1U);
             } else if (hw->bufs.lut_iova != 0U) {
                 (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, z_iova, 512U, 1U, 0x3D08U);
                 (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, z_iova, 512U, 1U, 0x4708U);
                 (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, z_iova, 256U, 1U, 0x4908U);
-                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, z_iova, 68U,  1U, 0x5408U);
-                (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, z_iova, 68U,  2U, 0x5408U);
                 (void)qcom_cam_cdm_emit_dmi(&cbuf, QCOM_CAM_CDM_OP_DMI, z_iova, 2048U, 1U, 0x5A08U);
             }
 
@@ -786,6 +797,8 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         pcfg.enable_fd_out       = (hw->bufs.stats_iova != 0ULL && in_w >= 640U && in_h >= 480U &&
                                     (!no_stats || has_aux_ds)) ? 1U : 0U;
         pcfg.enable_fd_chroma    = (pcfg.enable_fd_out && has_aux_ds) ? 1U : 0U;
+        pcfg.enable_raw_out      = ((dbgf & QCOM_CAM_DBG_ENABLE_WM10_RAW) != 0U && !is_sec &&
+                                    hw->bufs.tp10_iova[0] != 0ULL) ? 1U : 0U;
         pcfg.dual_ife_stripe     = hw->route.is_dual_ife ? (is_sec ? 2U : 1U) : 0U;
         pcfg.disp_out_w          = disp_w;
         pcfg.disp_out_h          = disp_h;
@@ -940,9 +953,9 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             }
         }
 
-        /* TMP_CAMDBG: optional WM10 PIXEL_RAW tap before Demosaic */
-        if ((dbgf & QCOM_CAM_DBG_ENABLE_WM10_RAW) != 0U && !is_sec && hw->bufs.tp10_iova[0] != 0ULL) {
-            const uint32_t w10_w = sgeom ? (uint32_t)sgeom->stripe_in_w : in_w;
+        /* TMP_CAMDBG: optional WM10 PIXEL_RAW tap before Demosaic (matches 0x7660 cropped width!) */
+        if (pcfg.enable_raw_out) {
+            const uint32_t w10_w = sgeom ? (uint32_t)sgeom->stats_h_width : in_w;
             QcomCamIfe780WmCfg w10;
             pipe_zero(&w10, sizeof(w10));
             w10.wm_id       = (uint8_t)IFE780_WM_PIXEL_RAW;

@@ -1023,9 +1023,9 @@ bool allocAndAttachHwWorkspace(uint32_t idx, const QcomCamSensorModeDesc *m)
     StreamHwWorkspace &w = gCam.hwWork[idx];
     QcomCamStreamHwBuffers bufs{};
 
-    /* 1. Reusable scratch sink (WB-IS, CB_IFE | CB_ICP): IFE MNDS23 scales down to <= 1280x720 on empty queue */
-    const uint32_t sw = (m->raw_width > 1280u) ? 1280u : (m->raw_width & ~1u);
-    const uint32_t sh = (m->raw_height > 720u) ? 720u  : (m->raw_height & ~1u);
+    /* 1. Reusable scratch sink (WB-IS, CB_IFE | CB_ICP): IFE MNDS23 scales down to <= 1920x1080 on empty queue */
+    const uint32_t sw = (m->raw_width > 1920u) ? 1920u : (m->raw_width & ~1u);
+    const uint32_t sh = (m->raw_height > 1080u) ? 1080u : (m->raw_height & ~1u);
     const uint32_t s_str = align64(sw);
     const size_t y_bytes = static_cast<size_t>(s_str) * static_cast<size_t>(sh);
     const size_t uv_off  = align4k(y_bytes);
