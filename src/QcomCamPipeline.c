@@ -1417,6 +1417,11 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         __atomic_store_n(&p->dbg_ipe_work_bytes, hw->bufs.icp_work_bytes, __ATOMIC_RELAXED);
         return -1;
     }
+    if ((__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_IPE_ONE_SHOT) != 0U &&
+        __atomic_load_n(&p->dbg_ipe_done_cnt, __ATOMIC_ACQUIRE) >= 1U &&
+        __atomic_load_n(&p->dbg_ipe_done_err, __ATOMIC_ACQUIRE) != 0U) {
+        return -9;
+    }
     __atomic_store_n(&p->dbg_ipe_tgt_y, (uint32_t)target->y_iova, __ATOMIC_RELAXED);
     __atomic_store_n(&p->dbg_ipe_tgt_uv, (uint32_t)target->uv_iova, __ATOMIC_RELAXED);
     __atomic_store_n(&p->dbg_ipe_tgt_wh, ((target->width & 0xFFFFU) << 16) | (target->height & 0xFFFFU), __ATOMIC_RELAXED);
@@ -1602,18 +1607,83 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     /* Omit LTM20 (0x15508) / Gamma15 (0x14E08) OP_DMI uploads from PreLtm (type=0x48):
      * live PR #83 dbg=0x200000 proved emitting them in PreLtm triggers CDMPrivate.c:156,
      * and golden hal3_dump PKT #2 PreLtm[0] (type=0x48) contains REG_CONT only! */
+    static const uint32_t kGoldenPreLtm0[96] QCOM_CAM_RO_DATA = {
+        0x03000030U, 0x00010268U, 0x80808000U, 0x80808080U, 0x80808080U, 0x80808080U, 0x80808080U, 0x80808080U,
+        0x80808080U, 0x80808080U, 0x00000080U, 0x00021021U, 0x00000204U, 0x20820820U, 0x20820820U, 0x20820820U,
+        0x20820820U, 0x20820820U, 0x22016466U, 0x08070effU, 0x14cd463bU, 0x00000000U, 0x00000000U, 0x00000000U,
+        0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+        0x00000000U, 0x00000200U, 0x00290200U, 0x005c01e0U, 0x00a401c0U, 0x01710180U, 0x028f0140U, 0x00000000U,
+        0x057e000aU, 0x0472000bU, 0x0581000bU, 0x046c000cU, 0x053a000cU, 0x3c403d30U, 0x0015f900U, 0x00002e08U,
+        0x00020000U, 0x00021020U, 0x03000008U, 0x00010330U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+        0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x03000008U, 0x00010370U, 0x00000000U, 0x00000000U,
+        0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x03000004U, 0x00010a68U,
+        0xf0000000U, 0x0000000aU, 0x0a000000U, 0x0a000000U, 0x03000012U, 0x00011068U, 0x1e9e0400U, 0x00001d22U,
+        0x00000000U, 0x00000000U, 0x00000000U, 0xfffc0000U, 0x071e0400U, 0x00000000U, 0x00000000U, 0x40000000U,
+        0x00000000U, 0xfffc0000U, 0x00000400U, 0x000005a1U, 0x00000000U, 0x40000000U, 0x00000000U, 0xfffc0000U,
+    };
+    static const uint32_t kGoldenPostLtm0[177] QCOM_CAM_RO_DATA = {
+        0x03000013U, 0x00011468U, 0x00000001U, 0x00000000U, 0x00000000U, 0x00000000U, 0x000007ffU, 0x000007ffU,
+        0x00000001U, 0x00000001U, 0x00000010U, 0x0000003aU, 0x00000099U, 0x00000000U, 0x000007ffU, 0x000007ffU,
+        0x000007ffU, 0x00000001U, 0x00000001U, 0x00000001U, 0x00000000U, 0x03000001U, 0x000114c0U, 0x00000001U,
+        0x03000001U, 0x000114e0U, 0x00000000U, 0x03000001U, 0x00015760U, 0x00000001U, 0x0300000aU, 0x00015768U,
+        0x0fab00a9U, 0x00000fa7U, 0x00df0ff5U, 0x0000001cU, 0x0ff70fe3U, 0x000000bdU, 0x00000000U, 0x00000000U,
+        0x00000000U, 0x00000000U, 0x0300000aU, 0x00015794U, 0x00000080U, 0x00000000U, 0x00800000U, 0x00000000U,
+        0x00000000U, 0x00000080U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x03000009U, 0x00011668U,
+        0x00000000U, 0x0096004dU, 0x0000001dU, 0x00800080U, 0x0fa90fa9U, 0x00800080U, 0x0fd70fd7U, 0x10000000U,
+        0x10000000U, 0x03000002U, 0x00011c68U, 0x7f8061f4U, 0x7f800000U, 0x03000002U, 0x00011c74U, 0x0000b480U,
+        0x00005555U, 0x0300000aU, 0x00011c7cU, 0x00000000U, 0x03ff0000U, 0x03e703feU, 0x035303aaU, 0x07b0074cU,
+        0x00080004U, 0x0010000cU, 0x00180010U, 0x00240020U, 0x00400030U, 0x03000006U, 0x00011cb0U, 0x00fc00ffU,
+        0x00f000faU, 0x00dc01e8U, 0x00100004U, 0x00400018U, 0x00900060U, 0x03000006U, 0x00011cd4U, 0x3d303c40U,
+        0x00000465U, 0x00000697U, 0x000008caU, 0x00002e08U, 0x0015f900U, 0x03000012U, 0x00011cecU, 0x00000100U,
+        0x00000100U, 0x00000100U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000002U, 0x00000002U, 0x00000002U,
+        0x00000100U, 0x00000100U, 0x00000100U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000002U, 0x00000002U,
+        0x00000002U, 0x03000002U, 0x00011d34U, 0x00300000U, 0x08000800U, 0x03000003U, 0x00011d3cU, 0x01a36680U,
+        0x401c1ce6U, 0x0d404080U, 0x0300000cU, 0x00011d48U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+        0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+        0x03000001U, 0x00011d80U, 0x70808080U, 0x03000003U, 0x00011d84U, 0x00000000U, 0x00000000U, 0x00000000U,
+        0x03000003U, 0x00011d90U, 0x0080003fU, 0x00200020U, 0x00000004U, 0x03000008U, 0x00011da0U, 0x00000000U,
+        0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x03000008U,
+        0x00011dc8U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+        0x00000000U,
+    };
+    const int gold_cdm = (dbgf_ipe & QCOM_CAM_DBG_IPE_GOLD_CDM) != 0U;
     uint32_t *iq_cdm_va = (uint32_t *)(void *)(hw->bufs.icp_work_va + off_cdm_iq);
     QcomCamCdmBuf iq_cbuf;
     qcom_cam_cdm_buf_init(&iq_cbuf, iq_cdm_va, 1536U);
-    (void)qcom_cam_ipe_emit_iq_cdm(&iq_cbuf, &iqp, &compiled, lut_bank, 0U, 0U, 0U, 0U);
+    uint32_t pre_bytes = 0U;
+    if (gold_cdm) {
+        memcpy(iq_cdm_va, kGoldenPreLtm0, sizeof(kGoldenPreLtm0));
+        pre_bytes = (uint32_t)sizeof(kGoldenPreLtm0);
+        memcpy(iq_cdm_va + 256U, kGoldenPostLtm0, sizeof(kGoldenPostLtm0));
+        pipe_zero(iq_cdm_va + 512U, 0x40U);
+    } else {
+        (void)qcom_cam_ipe_emit_iq_cdm(&iq_cbuf, &iqp, &compiled, lut_bank, 0U, 0U, 0U, 0U);
+        pre_bytes = qcom_cam_cdm_buf_bytes(&iq_cbuf);
+    }
 
     QcomCamIcpCdmProgramArray *arr_iq = (QcomCamIcpCdmProgramArray *)(void *)(hw->bufs.icp_work_va + off_arr_iq + QCOM_CAM_ICPW_SLOT_CDM_ARR_PRELTM_OFF);
     if ((dbgf_ipe & QCOM_CAM_DBG_IPE_EMPTY_PRELTM) == 0U) {
         arr_iq->numPrograms             = 1U;
         arr_iq->programs[0].base        = hw->bufs.icp_work_iova + off_cdm_iq;
-        arr_iq->programs[0].lenAndReserved = QCOM_CAM_ICP_CDM_PACK_LEN(qcom_cam_cdm_buf_bytes(&iq_cbuf));
+        arr_iq->programs[0].lenAndReserved = QCOM_CAM_ICP_CDM_PACK_LEN(pre_bytes);
         arr_iq->programs[0].programType = QCOM_CAM_ICP_PROG_GENERIC;
         arr_iq->programs[0].uID         = 0U;
+    }
+    if (gold_cdm) {
+        /* +0x0198: PostLtm (1 entry: kGoldenPostLtm0, 0x2c4 B, type=0x48)
+         * +0x0350: ICA2    (1 entry: 0x24 B zeroed, type=0xFF SKIP) */
+        QcomCamIcpCdmProgramArray *arr_post = (QcomCamIcpCdmProgramArray *)(void *)(hw->bufs.icp_work_va + off_arr_iq + 0x0198U);
+        arr_post->numPrograms             = 1U;
+        arr_post->programs[0].base        = hw->bufs.icp_work_iova + off_cdm_iq + 0x0400U;
+        arr_post->programs[0].lenAndReserved = QCOM_CAM_ICP_CDM_PACK_LEN((uint32_t)sizeof(kGoldenPostLtm0));
+        arr_post->programs[0].programType = QCOM_CAM_ICP_PROG_GENERIC;
+        arr_post->programs[0].uID         = 0U;
+        QcomCamIcpCdmProgramArray *arr_ica2 = (QcomCamIcpCdmProgramArray *)(void *)(hw->bufs.icp_work_va + off_arr_iq + 0x0350U);
+        arr_ica2->numPrograms             = 1U;
+        arr_ica2->programs[0].base        = hw->bufs.icp_work_iova + off_cdm_iq + 0x0800U;
+        arr_ica2->programs[0].lenAndReserved = QCOM_CAM_ICP_CDM_PACK_LEN(0x24U);
+        arr_ica2->programs[0].programType = QCOM_CAM_ICP_PROG_SKIP;
+        arr_ica2->programs[0].uID         = 0U;
     }
 
     /* 3. Build Multi-Output IPE Config, IQ Blob, Striping Blob, and FrameProcess Packet */
@@ -1688,8 +1758,14 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
                                          QCOM_CAM_ICPW_CAP_IPE_FW_CDM,
                                          hw->bufs.icp_work_iova + off_arr_iq,
                                          QCOM_CAM_ICPW_SLOT_CDM_ARR_ICA_OFF,
-                                         0U, &wcfg, fp) != 0) {
+                                         gold_cdm ? 0x0350U : 0U, &wcfg, fp) != 0) {
         return -5;
+    }
+    if (gold_cdm) {
+        fp->cmdData.cdmProgramArrayPostLtmAddr = 0x0198U;
+        fp->cmdData.extraPassRunMask = 1U;
+        fp->cmdData.extraPassParams[0].isRunBefore = 1U;
+        fp->cmdData.extraPassParams[0].cdmProgramArrayAddr = 0x0040U;
     }
     if ((dbgf_ipe & QCOM_CAM_DBG_IPE_NO_PP_EMPTY) != 0U) {
         QcomCamIpeFrameProcessData *d = &fp->cmdData;

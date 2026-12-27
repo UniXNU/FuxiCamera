@@ -174,6 +174,8 @@ extern "C" {
 #define QCOM_CAM_DBG_IPE_MIN_IQ       (1U << 22)/* TMP_CAMDBG: disable ANR/LTM/ASF/TF in IpeIQSettings + PreLtm */
 #define QCOM_CAM_DBG_IPE_RTL_STRIPES  (1U << 23)/* TMP_CAMDBG: right-to-left stripe order + rsc=1 + recalculate=1 */
 #define QCOM_CAM_DBG_IPE_NO_PP_EMPTY  (1U << 24)/* TMP_CAMDBG: leave disabled cdmProgramArray*Addr=0 (not empty_off) */
+#define QCOM_CAM_DBG_IPE_GOLD_CDM     (1U << 25)/* TMP_CAMDBG: exact golden hal3_dump PreLtm[0]+PostLtm[0]+ICA2 */
+#define QCOM_CAM_DBG_IPE_ONE_SHOT     (1U << 26)/* TMP_CAMDBG: halt IPE resubmission after first done_err != 0 */
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,
