@@ -168,9 +168,12 @@ int qcom_cam_csid_configure_pxl(const QcomCamOps *ops, uint32_t region, uint8_t 
         ops->wr32(ops->ctx, region, CSID780_PXL_CFG0(base), cfg0);
     }
     ops->wr32(ops->ctx, region, CSID780_PXL_ERR_REC_CFG0(base), CSID780_PXL_ERR_REC_CFG0_DEF);
-    /* Exact Xiaomi 13 CSID CDM (CMD[5]/CMD[6]): CAMIF_FRAME_CFG, EPOCH0[15:0], IRQ_SUB, FMT_MEAS */
+    /* Exact Xiaomi 13 CSID CDM (CMD[5]/CMD[6]): CAMIF_FRAME_CFG, EPOCH0[15:0], FRM_DROP, IRQ_SUB, FMT_MEAS.
+     * FRM_DROP_PAT (0x0374) resets to 0x0 on silicon, which drops all frames after Frame 0! */
     ops->wr32(ops->ctx, region, CSID780_PXL_CAMIF_FRM_CFG(base), ((uint32_t)(cfg->bayer_hw & 0x7U)) << 24);
     ops->wr32(ops->ctx, region, CSID780_PXL_EPOCH_IRQ_CFG(base), epoch0 & 0xFFFFU);
+    ops->wr32(ops->ctx, region, CSID780_PXL_FRM_DROP_PAT(base), 0xFFFFFFFFU);
+    ops->wr32(ops->ctx, region, CSID780_PXL_FRM_DROP_PER(base), 0U);
     ops->wr32(ops->ctx, region, CSID780_PXL_IRQ_SUB_PAT(base), 1U);
     ops->wr32(ops->ctx, region, CSID780_PXL_IRQ_SUB_PER(base), 0U);
     if (full_w != 0U && full_h != 0U) {

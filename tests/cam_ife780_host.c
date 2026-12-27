@@ -733,7 +733,7 @@ static void test_bus_wr_ubwc_iosurface_and_irq(void)
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_ADDR_CFG) == 0U);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_DEBUG_STATUS_CFG) == 0x0B00U);
 
-    /* Verify Xiaomi 13 IMX800 4096x3072 TP10 partial-tile UBWC_CTRL_2 = (40 << 23) = 0x14000000
+    /* Verify Xiaomi 13 IMX800 4096x3072 TP10 UBWC_CTRL_2 = 0x12 (tile-aligned h_init=0, matching all 14 golden modes)
      * and SetupUBWCPlanes meta_stride = 2048, meta_scanlines = 48 / 24 */
     qcom_cam_cdm_buf_init(&buf, words, 512U);
     assert(qcom_cam_cdm_emit_change_base(&buf, QCOM_CAM_RT_CDM_BASE_IFE0) == 0);
@@ -744,8 +744,8 @@ static void test_bus_wr_ubwc_iosurface_and_irq(void)
     assert(tp10_4k.y_data_stride == 5632U && tp10_4k.uv_data_stride == 5632U);
     mock_cdm_replay(st, &buf);
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_META_CFG) == 2048U);
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_CTRL_2) == ((40U << 23) | 0x12U));
-    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_UBWC_CTRL_2) == ((40U << 23) | 0x12U));
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(0U) + IFE780_WM_UBWC_CTRL_2) == 0x12U);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(1U) + IFE780_WM_UBWC_CTRL_2) == 0x12U);
 
     /* Verify FD WM[8] 640x480 Y8 15Hz (period=3 @ 60fps) & WM[9] disabled */
     assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(8U) + IFE780_WM_FRAMEDROP_PER) == 3U);
