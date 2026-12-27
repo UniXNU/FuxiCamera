@@ -1166,16 +1166,15 @@ int qcom_cam_ipe_build_config_io(const QcomCamIpeMultiOutCfg *cfg, QcomCamIpeCon
     /* Slot 60 (IPE_OUTPUT_IMAGE_BLTM_STATS) is Bayer-only: NEVER enable on YUV TOPOLOGY_TYPE_DEFAULT! */
     if (cfg->ltm_stats_bytes > 0U && cfg->topology != QCOM_CAM_IPE_TOPO_DEFAULT) {
         io->images[QCOM_CAM_IPE_OUT_LTM_STATS].info.format                 = QCOM_CAM_ICP_FMT_LTM_DC_STATS;
+        io->images[QCOM_CAM_IPE_OUT_LTM_STATS].info.ubwcVersion            = QCOM_CAM_ICP_UBWC_V4;
         io->images[QCOM_CAM_IPE_OUT_LTM_STATS].bufferLayout[0].bufferStride = cfg->ltm_stats_bytes;
         io->images[QCOM_CAM_IPE_OUT_LTM_STATS].bufferLayout[0].bufferHeight = 1U;
     }
 
-    /* Slot 16: Per-handle scratch buffer */
-    if (cfg->scratch_bytes > 0U) {
-        io->images[QCOM_CAM_IPE_IO_SCRATCH].info.format                 = QCOM_CAM_ICP_FMT_LINEAR_PLAIN_8;
-        io->images[QCOM_CAM_IPE_IO_SCRATCH].bufferLayout[0].bufferStride = cfg->scratch_bytes;
-        io->images[QCOM_CAM_IPE_IO_SCRATCH].bufferLayout[0].bufferHeight = 1U;
-    }
+    /* Slot 16 (IPE_INPUT_OUTPUT_SCRATCHBUFFER) MUST remain zero (IMAGE_FORMAT_INVALID) in
+     * IPE_CONFIG_IO: firmware computes and returns scratchMemSize in IpeConfigIoResult, and
+     * setting LINEAR_PLAIN_8 with ubwcVersion=0 trips IPETP error 0x000A0003! The scratch IOVA
+     * is bound per-frame in IPE_FRAME_PROCESS FrameSet.buffers[16]. */
 
     io->stabilizationMargins.widthPixels = cfg->eis_margin_x;
     io->stabilizationMargins.heightLines = cfg->eis_margin_y;
@@ -1434,6 +1433,7 @@ int qcom_cam_bps_build_config_io(const QcomCamBpsJobCfg *cfg, QcomCamBpsConfigIo
     in->info.dimensions.widthPixels = cfg->raw_width;
     in->info.dimensions.heightLines = cfg->raw_height;
     in->info.bayerOrder             = cfg->bayer_order & 3U;
+    in->info.ubwcVersion            = QCOM_CAM_ICP_UBWC_V4;
     in->bufferLayout[0].bufferStride = cfg->raw_stride;
     in->bufferLayout[0].bufferHeight = cfg->raw_height;
 
@@ -1458,6 +1458,7 @@ int qcom_cam_bps_build_config_io(const QcomCamBpsJobCfg *cfg, QcomCamBpsConfigIo
             ds->info.format                 = QCOM_CAM_ICP_FMT_LINEAR_NV12;
             ds->info.dimensions.widthPixels = dw;
             ds->info.dimensions.heightLines = dh;
+            ds->info.ubwcVersion            = QCOM_CAM_ICP_UBWC_V4;
             ds->bufferLayout[0].bufferStride = (dw + 63U) & ~63U;
             ds->bufferLayout[0].bufferHeight = dh;
             ds->bufferLayout[1].bufferStride = (dw + 63U) & ~63U;
@@ -1467,18 +1468,16 @@ int qcom_cam_bps_build_config_io(const QcomCamBpsJobCfg *cfg, QcomCamBpsConfigIo
 
     /* Optional BG & BHIST stats (slots 5 & 6) */
     if (cfg->stats_bg_iova != 0U) {
-        io->images[QCOM_CAM_BPS_OUT_STATS_BG].info.format = QCOM_CAM_ICP_FMT_STATS_BG;
+        io->images[QCOM_CAM_BPS_OUT_STATS_BG].info.format      = QCOM_CAM_ICP_FMT_STATS_BG;
+        io->images[QCOM_CAM_BPS_OUT_STATS_BG].info.ubwcVersion = QCOM_CAM_ICP_UBWC_V4;
     }
     if (cfg->stats_bhist_iova != 0U) {
-        io->images[QCOM_CAM_BPS_OUT_STATS_BHIST].info.format = QCOM_CAM_ICP_FMT_STATS_BHIST;
+        io->images[QCOM_CAM_BPS_OUT_STATS_BHIST].info.format      = QCOM_CAM_ICP_FMT_STATS_BHIST;
+        io->images[QCOM_CAM_BPS_OUT_STATS_BHIST].info.ubwcVersion = QCOM_CAM_ICP_UBWC_V4;
     }
 
-    /* Slot 11: Scratch buffer */
-    if (cfg->scratch_bytes > 0U) {
-        io->images[QCOM_CAM_BPS_IO_SCRATCH].info.format                 = QCOM_CAM_ICP_FMT_LINEAR_PLAIN_8;
-        io->images[QCOM_CAM_BPS_IO_SCRATCH].bufferLayout[0].bufferStride = cfg->scratch_bytes;
-        io->images[QCOM_CAM_BPS_IO_SCRATCH].bufferLayout[0].bufferHeight = 1U;
-    }
+    /* Slot 11 (BPS scratch) stays zero (IMAGE_FORMAT_INVALID) in BPS_CONFIG_IO; firmware
+     * returns required scratchMemSize in BpsConfigIoResult and host binds IOVA per-frame. */
 
     io->secureMode    = 0U;
     io->cadlNumPasses = 0U;
