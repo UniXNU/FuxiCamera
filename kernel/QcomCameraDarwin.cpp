@@ -28,6 +28,7 @@ extern "C" int snprintf(char *, size_t, const char *, ...);
 #endif
 
 #include "QcomCameraDarwin.h"
+#include "QcomCamM14Replay.h"
 
 extern "C" {
 bool sm8550_apps_smmu_lock(void) __attribute__((weak_import));
@@ -3302,6 +3303,242 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
-    snprintf(out, cap, "usage: r|w|cfg|perf|mem|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry\n");
+    if (strcmp(tok[0], "fwcdm") == 0 && nt >= 2) {
+        const uint8_t *va = gCam.hwWork[0].icp_work.va;
+        if (!va || gCam.hwWork[0].icp_work.bytes < QCOM_CAM_ICPW_OFF_IPE_FW_CDM + 0x1000u) {
+            snprintf(out, cap, "err: icp_work not mapped\n");
+            return 0;
+        }
+        bool oko = false, okc = false;
+        const uint32_t off = dbgParseU32(tok[1], &oko) & ~3u;
+        uint32_t cnt = (nt >= 3) ? dbgParseU32(tok[2], &okc) : 16u;
+        if (!oko || cnt < 1u) cnt = 16u;
+        if (cnt > 32u) cnt = 32u;
+        if (QCOM_CAM_ICPW_OFF_IPE_FW_CDM + off + cnt * 4u > gCam.hwWork[0].icp_work.bytes) {
+            snprintf(out, cap, "err: off oob\n");
+            return 0;
+        }
+        const uint32_t *w = reinterpret_cast<const uint32_t *>(va + QCOM_CAM_ICPW_OFF_IPE_FW_CDM + off);
+        uint32_t pos = 0u;
+        for (uint32_t i = 0u; i < cnt && pos + 24u < cap; i++) {
+            pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%s%06x=%08x",
+                                                  (i % 4u == 0u) ? (i ? "\n" : "") : " ", off + i * 4u, w[i]));
+        }
+        if (pos + 2u < cap) { out[pos++] = '\n'; out[pos] = '\0'; }
+        return 0;
+    }
+
+    if (strcmp(tok[0], "fwscan") == 0) {
+        const uint8_t *va = gCam.hwWork[0].icp_work.va;
+        if (!va || gCam.hwWork[0].icp_work.bytes < QCOM_CAM_ICPW_OFF_IPE_FW_CDM + 0x80000u) {
+            snprintf(out, cap, "err: icp_work not mapped\n");
+            return 0;
+        }
+        const uint32_t *fw = reinterpret_cast<const uint32_t *>(va + QCOM_CAM_ICPW_OFF_IPE_FW_CDM);
+        uint32_t pos = static_cast<uint32_t>(snprintf(out, cap,
+            "fw=%#llx h: %08x %08x %08x %08x %08x\n",
+            static_cast<unsigned long long>(gCam.hwWork[0].icp_work.iova + QCOM_CAM_ICPW_OFF_IPE_FW_CDM),
+            fw[0], fw[1], fw[2], fw[3], fw[4]));
+        uint32_t nblk = 0u;
+        for (uint32_t o = 0x18000u; o < 0x80000u && nblk < 20u && pos + 96u < cap; o += 4u) {
+            const uint32_t w0 = fw[o / 4u];
+            if ((w0 & 0xFF000000u) == 0x04000000u) {
+                const uint32_t cnt = w0 & 0xFFFFu;
+                const uint32_t r0 = fw[o / 4u + 1u];
+                if (cnt >= 1u && cnt <= 512u && r0 <= 0x020000u && (r0 & 3u) == 0u) {
+                    const uint32_t v0 = fw[o / 4u + 2u];
+                    const uint32_t r1 = (cnt > 1u) ? fw[o / 4u + 3u] : 0u;
+                    const uint32_t v1 = (cnt > 1u) ? fw[o / 4u + 4u] : 0u;
+                    pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos,
+                        "RND +%06x cnt=%u %06x=%08x %06x=%08x\n", o, cnt, r0, v0, r1, v1));
+                    nblk++;
+                    o += cnt * 8u;
+                }
+            }
+        }
+        if (pos + 24u < cap) snprintf(out + pos, cap - pos, "nblk=%u\n", nblk);
+        return 0;
+    }
+
+    if (strcmp(tok[0], "fwreg") == 0 && nt >= 2) {
+        const uint8_t *va = gCam.hwWork[0].icp_work.va;
+        if (!va || gCam.hwWork[0].icp_work.bytes < QCOM_CAM_ICPW_OFF_IPE_FW_CDM + 0x80000u) {
+            snprintf(out, cap, "err: icp_work not mapped\n");
+            return 0;
+        }
+        bool oko = false, oks = false;
+        const uint32_t off = dbgParseU32(tok[1], &oko) & ~3u;
+        const uint32_t start_i = (nt >= 3) ? dbgParseU32(tok[2], &oks) : 0u;
+        if (!oko || off >= 0x7F000u) { snprintf(out, cap, "err: bad off\n"); return 0; }
+        const uint32_t *fw = reinterpret_cast<const uint32_t *>(va + QCOM_CAM_ICPW_OFF_IPE_FW_CDM + off);
+        const uint32_t hdr = fw[0];
+        const uint32_t cnt = hdr & 0xFFFFu;
+        if ((hdr & 0xFF000000u) != 0x04000000u || cnt == 0u || cnt > 512u) {
+            snprintf(out, cap, "err: not OP_REG_RANDOM hdr=%08x\n", hdr);
+            return 0;
+        }
+        uint32_t pos = static_cast<uint32_t>(snprintf(out, cap, "hdr=%08x cnt=%u from=%u\n", hdr, cnt, start_i));
+        for (uint32_t i = start_i; i < cnt && pos + 24u < cap; i++) {
+            pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%06x=%08x%s",
+                                                  fw[1u + i * 2u], fw[2u + i * 2u],
+                                                  (((i - start_i) & 3u) == 3u) ? "\n" : " "));
+        }
+        if (pos + 2u < cap) { out[pos++] = '\n'; out[pos] = '\0'; }
+        return 0;
+    }
+
+    if (strcmp(tok[0], "m14replay") == 0) {
+        QcomCamStreamHwState *hw = &gCam.pipe.streams[0].hw;
+        uint8_t *wva = gCam.hwWork[0].icp_work.va;
+        uint8_t *tva = gCam.hwWork[0].tp10[0].va;
+        if (!wva || !tva || gCam.hwWork[0].icp_work.bytes < QCOM_CAM_ICP_WORK_SLAB_BYTES ||
+            gCam.hwWork[0].tp10[0].bytes < 0xAC0000u || hw->icp_ipe_sess >= QCOM_CAM_ICP_MAX_SESSIONS) {
+            snprintf(out, cap, "err: m14replay precond w=%p t=%p sess=%u\n",
+                     wva, tva, hw->icp_ipe_sess);
+            return 0;
+        }
+        const uint32_t wiova = static_cast<uint32_t>(gCam.hwWork[0].icp_work.iova);
+        const uint32_t tiova = static_cast<uint32_t>(gCam.hwWork[0].tp10[0].iova);
+        /* Clear stale SMMU fault + in-flight tracking */
+        QcomCamSmmuFaultInfo fi0{};
+        (void)qcom_cam_smmu_read_fault(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, 1, &fi0);
+        for (uint32_t k = 0u; k < 4u; k++) {
+            __atomic_store_n(&hw->inflight_ipe_valid[k], 0u, __ATOMIC_RELEASE);
+        }
+        /* 1. Copy verbatim Xiaomi 13 M14 ConfigIO (62 non-zero words, 1920x1440 3-pass) */
+        uint8_t *cfg_va = wva + QCOM_CAM_ICPW_OFF_IPE_CFG;
+        memset(cfg_va, 0, sizeof(QcomCamIpeConfigIo));
+        for (uint32_t i = 0u; i < sizeof(kM14Cfg) / sizeof(kM14Cfg[0]); i++) {
+            *reinterpret_cast<uint32_t *>(cfg_va + kM14Cfg[i].off) = kM14Cfg[i].val;
+        }
+        __atomic_store_n(&hw->ipe_io_configured, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&gCam.pipe.dbg_ipe_cfg_err, 0xFFFFFFFFu, __ATOMIC_RELEASE);
+        const int cfg_rc = qcom_cam_icp_config_io(&gCam.pipe.icp, hw->icp_ipe_sess,
+                                                  wiova + QCOM_CAM_ICPW_OFF_IPE_CFG, 9001ULL);
+        for (uint32_t u = 0u; u < 50u; u++) {
+            QcomCamIcpIrqEvent iev{};
+            (void)qcom_cam_icp_handle_irq(&gCam.pipe.icp, &iev);
+            if (__atomic_load_n(&gCam.pipe.dbg_ipe_cfg_err, __ATOMIC_ACQUIRE) != 0xFFFFFFFFu) break;
+            opsMsleep(&gCam, 1u);
+        }
+        const uint32_t cfg_err = __atomic_load_n(&gCam.pipe.dbg_ipe_cfg_err, __ATOMIC_ACQUIRE);
+        const uint32_t sreq    = __atomic_load_n(&gCam.pipe.dbg_ipe_scratch_req, __ATOMIC_ACQUIRE);
+        const uint32_t creq    = __atomic_load_n(&gCam.pipe.dbg_ipe_cdm_req, __ATOMIC_ACQUIRE);
+        if (cfg_rc != 0 || cfg_err != 0u) {
+            snprintf(out, cap, "M14 CFG FAILED rc=%d err=%#x sreq=%#x creq=%#x\n",
+                     cfg_rc, cfg_err, sreq, creq);
+            return 0;
+        }
+        /* 2. Build verbatim M14 3-pass (DS16->DS4->FULL) slot 0 (0xF50000) + zero DMI slot 1 (0xF90000) */
+        const uint32_t s0_off = QCOM_CAM_ICPW_IPE_SLOTS_BASE;
+        const uint32_t s1_off = QCOM_CAM_ICPW_IPE_SLOTS_BASE + 0x40000u;
+        memset(wva + s0_off, 0, 0x40000u);
+        memset(wva + s1_off, 0, 0x40000u);
+        uint8_t *fp_va  = wva + s0_off + 0x00000u;
+        uint8_t *iq_va  = wva + s0_off + 0x01000u;
+        uint8_t *cb_va  = wva + s0_off + 0x03000u;
+        uint8_t *bl_va  = wva + s0_off + 0x04000u;
+        uint8_t *str_va = wva + s0_off + 0x10000u;
+        const uint32_t fp_iova  = wiova + s0_off + 0x00000u;
+        const uint32_t iq_iova  = wiova + s0_off + 0x01000u;
+        const uint32_t cb_iova  = wiova + s0_off + 0x03000u;
+        const uint32_t bl_iova  = wiova + s0_off + 0x04000u;
+        const uint32_t str_iova = wiova + s0_off + 0x10000u;
+        const uint32_t dmi_iova = wiova + s1_off;
+        for (uint32_t i = 0u; i < sizeof(kM14Iq) / sizeof(kM14Iq[0]); i++)
+            *reinterpret_cast<uint32_t *>(iq_va + kM14Iq[i].off) = kM14Iq[i].val;
+        for (uint32_t i = 0u; i < sizeof(kM14Mfh) / sizeof(kM14Mfh[0]); i++)
+            *reinterpret_cast<uint32_t *>(str_va + kM14Mfh[i].off) = kM14Mfh[i].val;
+        for (uint32_t i = 0u; i < sizeof(kM14Mft) / sizeof(kM14Mft[0]); i++)
+            *reinterpret_cast<uint32_t *>(str_va + kM14Mft[i].off) = kM14Mft[i].val;
+        for (uint32_t i = 0u; i < sizeof(kM14StrPS) / sizeof(kM14StrPS[0]); i++)
+            *reinterpret_cast<uint32_t *>(str_va + kM14StrPS[i].off) = kM14StrPS[i].val;
+        /* Copy BLs and relocate every OP_DMI address to zeroed readable dmi_iova in CB_ICP */
+        auto copy_dmi_bl = [&](uint32_t off_in_bl, const uint32_t *src, uint32_t nw) {
+            uint32_t *dst = reinterpret_cast<uint32_t *>(bl_va + off_in_bl);
+            for (uint32_t k = 0u; k < nw; k++) dst[k] = src[k];
+            for (uint32_t k = 0u; k + 2u < nw; k += 3u) {
+                if ((dst[k] & 0xFF000000u) == 0x01000000u) dst[k + 1u] = dmi_iova;
+            }
+        };
+        memcpy(bl_va + 0x0000u, kM14Pre0, sizeof(kM14Pre0));
+        copy_dmi_bl(0x0200u, kM14Pre2, static_cast<uint32_t>(sizeof(kM14Pre2) / 4u));
+        memcpy(bl_va + 0x0400u, kM14Pst0, sizeof(kM14Pst0));
+        copy_dmi_bl(0x0A00u, kM14Pst2, static_cast<uint32_t>(sizeof(kM14Pst2) / 4u));
+        copy_dmi_bl(0x0C00u, kM14Pst4, static_cast<uint32_t>(sizeof(kM14Pst4) / 4u));
+        copy_dmi_bl(0x0E00u, kM14Ic1,  static_cast<uint32_t>(sizeof(kM14Ic1) / 4u));
+        /* Populate CDMProgramArrays at exact R21 offsets relative to cb_iova */
+        auto set_prog = [&](uint32_t arr_off, uint32_t nprog, uint32_t idx, uint32_t base, uint32_t blen, uint32_t ptype) {
+            uint32_t *a = reinterpret_cast<uint32_t *>(cb_va + arr_off);
+            a[1] = nprog;
+            a[2 + idx * 3u] = base;
+            a[3 + idx * 3u] = QCOM_CAM_ICP_CDM_PACK_LEN(blen);
+            a[4 + idx * 3u] = ptype;
+        };
+        set_prog(0x100u, 4u, 0u, bl_iova + 0x0000u, static_cast<uint32_t>(sizeof(kM14Pre0)), 0x48u);
+        set_prog(0x100u, 4u, 2u, bl_iova + 0x0200u, static_cast<uint32_t>(sizeof(kM14Pre2)), 0xFFu);
+        set_prog(0x198u, 5u, 0u, bl_iova + 0x0400u, static_cast<uint32_t>(sizeof(kM14Pst0)), 0x48u);
+        set_prog(0x198u, 5u, 2u, bl_iova + 0x0A00u, static_cast<uint32_t>(sizeof(kM14Pst2)), 0x12u);
+        set_prog(0x198u, 5u, 4u, bl_iova + 0x0C00u, static_cast<uint32_t>(sizeof(kM14Pst4)), 0x13u);
+        set_prog(0x330u, 1u, 0u, bl_iova + 0x0E00u, static_cast<uint32_t>(sizeof(kM14Ic1)),  0xFFu);
+        set_prog(0x350u, 1u, 0u, bl_iova + 0x1000u, 0x24u, 0xFFu);
+        set_prog(0x370u, 3u, 0u, bl_iova + 0x1000u, 0x120u, 0xFFu);
+        set_prog(0x3c0u, 3u, 0u, bl_iova + 0x1000u, 0x120u, 0xFFu);
+        set_prog(0x410u, 3u, 0u, bl_iova + 0x1000u, 0x120u, 0xFFu);
+        set_prog(0xa80u, 2u, 0u, bl_iova + 0x1000u, 0xE8u, 0xFFu);
+        set_prog(0xab8u, 2u, 0u, bl_iova + 0x1000u, 0xE8u, 0xFFu);
+        set_prog(0xaf0u, 2u, 0u, bl_iova + 0x1000u, 0xE8u, 0xFFu);
+        set_prog(0xb28u, 2u, 0u, bl_iova + 0x1000u, 0xE8u, 0xFFu);
+        /* Zero DS4/DS16/OUT_DISPLAY slices in tp10[0] (keep IN_FULL zero/valid UBWC4 solid tile) */
+        memset(tva, 0, 0xAC0000u);
+        /* Populate exact R21 FP with relocated SHARED ptrs and real IOVA>>8 buf ptrs */
+        auto wrfp = [&](uint32_t o, uint32_t v) { *reinterpret_cast<uint32_t *>(fp_va + o) = v; };
+        wrfp(0x0000u, str_iova);
+        wrfp(0x0004u, iq_iova);
+        wrfp(0x0010u, wiova + QCOM_CAM_ICPW_OFF_IPE_FW_CDM);
+        wrfp(0x0014u, QCOM_CAM_ICPW_CAP_IPE_FW_CDM);
+        wrfp(0x0018u, 1u);
+        wrfp(0x001cu, 0x07f28160u);
+        wrfp(0x0020u, cb_iova);
+        wrfp(0x0024u, 0x100u);  wrfp(0x0028u, 0x198u);
+        wrfp(0x002cu, 0xd48u);  wrfp(0x0030u, 0xd80u);  wrfp(0x0034u, 0xdb8u);  wrfp(0x0038u, 0xdf0u);
+        wrfp(0x003cu, 0xe28u);  wrfp(0x0040u, 0xe60u);  wrfp(0x0044u, 0xe98u);  wrfp(0x0048u, 0xed0u);
+        wrfp(0x004cu, 0x370u);  wrfp(0x0050u, 0x3c0u);  wrfp(0x0054u, 0x410u);
+        wrfp(0x0058u, 0x248u);  wrfp(0x005cu, 0x2f8u);
+        wrfp(0x006cu, 0xa80u);  wrfp(0x0070u, 0xab8u);  wrfp(0x0074u, 0xaf0u);  wrfp(0x0078u, 0xb28u);
+        wrfp(0x00a8u, 1u);      wrfp(0x00acu, 0x12345678u); wrfp(0x00b0u, 9001u); wrfp(0x00b8u, 1u);
+        wrfp(0x00bcu, QCOM_CAM_ICP_IOVA_TO_BUF_PTR(tiova + 0x006000u)); /* IN_FULL Y data */
+        wrfp(0x00c0u, QCOM_CAM_ICP_IOVA_TO_BUF_PTR(tiova + 0x38D000u)); /* IN_FULL UV data */
+        wrfp(0x00c4u, QCOM_CAM_ICP_IOVA_TO_BUF_PTR(tiova + 0x000000u)); /* IN_FULL Y meta */
+        wrfp(0x00c8u, QCOM_CAM_ICP_IOVA_TO_BUF_PTR(tiova + 0x38A000u)); /* IN_FULL UV meta */
+        wrfp(0x00ccu, QCOM_CAM_ICP_IOVA_TO_BUF_PTR(tiova + 0x560000u)); /* IN_DS4 */
+        wrfp(0x00dcu, QCOM_CAM_ICP_IOVA_TO_BUF_PTR(tiova + 0x660000u)); /* IN_DS16 */
+        wrfp(0x013cu, QCOM_CAM_ICP_IOVA_TO_BUF_PTR(tiova + 0x6A0000u)); /* OUT_DISPLAY Y */
+        wrfp(0x0140u, QCOM_CAM_ICP_IOVA_TO_BUF_PTR(tiova + 0x952000u)); /* OUT_DISPLAY UV */
+        wrfp(0x01bcu, QCOM_CAM_ICP_IOVA_TO_BUF_PTR(wiova + QCOM_CAM_ICPW_OFF_IPE_SCRATCH));
+        wrfp(0x04fcu, 0x330u);  wrfp(0x0500u, 0x350u);
+        /* Submit 1:1 M14 3-pass frame */
+        const uint32_t d0 = __atomic_load_n(&gCam.pipe.dbg_ipe_done_cnt, __ATOMIC_ACQUIRE);
+        __atomic_store_n(&gCam.pipe.dbg_ipe_done_err, 0xFFFFFFFFu, __ATOMIC_RELEASE);
+        const int sub_rc = qcom_cam_icp_submit_frame_indirect(&gCam.pipe.icp, hw->icp_ipe_sess,
+                                                              fp_iova, 9001u, 0x9001ULL);
+        for (uint32_t u = 0u; u < 200u; u++) {
+            QcomCamIcpIrqEvent iev{};
+            (void)qcom_cam_icp_handle_irq(&gCam.pipe.icp, &iev);
+            if (__atomic_load_n(&gCam.pipe.dbg_ipe_done_cnt, __ATOMIC_ACQUIRE) != d0) break;
+            opsMsleep(&gCam, 1u);
+        }
+        QcomCamSmmuFaultInfo fi{};
+        (void)qcom_cam_smmu_read_fault(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, 0, &fi);
+        snprintf(out, cap,
+            "M14 REPLAY: cfg_rc=%d cfg_err=%#x sreq=%#x creq=%#x sub_rc=%d done=%u->%u done_err=%#x smmu=%#x/%#x/%#x far=%#llx\n",
+            cfg_rc, cfg_err, sreq, creq, sub_rc, d0,
+            __atomic_load_n(&gCam.pipe.dbg_ipe_done_cnt, __ATOMIC_ACQUIRE),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_done_err, __ATOMIC_ACQUIRE),
+            fi.fsr, fi.fsynr0, fi.fsynr1, static_cast<unsigned long long>(fi.far));
+        return 0;
+    }
+
+    snprintf(out, cap, "usage: r|w|cfg|perf|mem|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay\n");
     return 0;
 }
