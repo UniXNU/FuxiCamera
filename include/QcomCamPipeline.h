@@ -180,6 +180,7 @@ extern "C" {
 #define QCOM_CAM_DBG_IPE_EN_CROPSTRIPE (1U << 28)/* TMP_CAMDBG: re-enable cropStripe[0] */
 #define QCOM_CAM_DBG_IPE_NO_EIS_MARG  (1U << 29)/* TMP_CAMDBG: zero eis_margin_x/y */
 #define QCOM_CAM_DBG_IPE_SWAP_DV      (1U << 30)/* TMP_CAMDBG: swap DISP(20)/VIDEO(21) port indices matching golden p2 */
+#define QCOM_CAM_DBG_IPE_OLD_MNDS     (1U << 31)/* TMP_CAMDBG: restore PR#88 chroma in_len>>1 + pw/pixel_offset MNDS */
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,

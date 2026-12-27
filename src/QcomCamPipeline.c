@@ -1727,6 +1727,44 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
                                          &stripe_bytes, &full_stripes) != 0) {
         return -4;
     }
+    if ((dbgf_ipe & QCOM_CAM_DBG_IPE_OLD_MNDS) != 0U) {
+        QcomCamIpeStripingOutMultiFrame *mf = (QcomCamIpeStripingOutMultiFrame *)(void *)(hw->bufs.icp_work_va + off_stripe);
+        for (uint32_t pi = 0U; pi < mf->frame.numPassesUsed; pi++) {
+            QcomCamIpeStripingOutPass *pp = &mf->frame.passes[pi];
+            pipe_zero(pp->mndsPass, sizeof(pp->mndsPass));
+            if (pi == 0U && pass_h > 0U && target->height > 0U) {
+                const uint32_t dh = target->height, dhc = (dh > 1U) ? (dh >> 1) : 1U, phc = (pass_h > 1U) ? (pass_h >> 1) : 1U;
+                QcomCamStripingMnds1d *m1 = &pp->mndsPass[1], *m2 = &pp->mndsPass[2];
+                m1->cropParams.enable = 1; m1->cropParams.lastOut = (int16_t)(dh - 1U);
+                m1->phase_step = (uint32_t)(((uint64_t)pass_h << 21) / dh);
+                m1->en = (pass_h != dh) ? 1U : 0U; m1->input_l = (uint16_t)pass_h; m1->output_l = (uint16_t)dh; m1->interp_reso = 3U;
+                m2->cropParams.enable = 1; m2->cropParams.lastOut = (int16_t)(dhc - 1U);
+                m2->phase_step = (uint32_t)(((uint64_t)phc << 21) / dhc);
+                m2->en = (phc != dhc) ? 1U : 0U; m2->input_l = (uint16_t)phc; m2->output_l = (uint16_t)dhc; m2->interp_reso = 3U;
+            }
+            QcomCamIpeStripingOutStripe *s_arr = (QcomCamIpeStripingOutStripe *)(void *)((uint8_t *)pp + pp->stripesArrayOffset);
+            for (uint32_t si = 0U; si < pp->numStripes; si++) {
+                pipe_zero(s_arr[si].mndsStripe, sizeof(s_arr[si].mndsStripe));
+                if (pi == 0U && pass_w > 0U && target->width > 0U) {
+                    const uint32_t s0 = s_arr[si].pixelRange[20][0], s1 = (uint32_t)s_arr[si].pixelRange[20][1] + 1U;
+                    const uint32_t inf = s_arr[si].pixelRange[0][0];
+                    const uint32_t dlen = (s1 > s0) ? (s1 - s0) : 1U;
+                    const uint32_t dlenc = (dlen > 1U) ? (dlen >> 1) : 1U;
+                    const uint32_t pwc = (pass_w > 1U) ? (pass_w >> 1) : 1U;
+                    const uint32_t dwc = (target->width > 1U) ? (target->width >> 1) : 1U;
+                    QcomCamStripingMnds1d *m1 = &s_arr[si].mndsStripe[1], *m2 = &s_arr[si].mndsStripe[2];
+                    m1->cropParams.enable = 1; m1->cropParams.firstOut = (int16_t)s0; m1->cropParams.lastOut = (int16_t)(s1 - 1U);
+                    m1->phase_step = (uint32_t)(((uint64_t)pass_w << 21) / target->width);
+                    m1->en = (pass_w != target->width) ? 1U : 0U; m1->input_l = (uint16_t)pass_w; m1->output_l = (uint16_t)dlen;
+                    m1->pixel_offset = (uint16_t)inf; m1->overlap = (uint16_t)((s0 >= inf) ? (s0 - inf) : 0U); m1->interp_reso = 3U;
+                    m2->cropParams.enable = 1; m2->cropParams.firstOut = (int16_t)(s0 >> 1); m2->cropParams.lastOut = (int16_t)((s0 >> 1) + dlenc - 1U);
+                    m2->phase_step = (uint32_t)(((uint64_t)pwc << 21) / dwc);
+                    m2->en = (pwc != dwc) ? 1U : 0U; m2->input_l = (uint16_t)pwc; m2->output_l = (uint16_t)dlenc;
+                    m2->pixel_offset = (uint16_t)(inf >> 1); m2->overlap = (uint16_t)(m1->overlap >> 1); m2->interp_reso = 3U;
+                }
+            }
+        }
+    }
     if ((dbgf_ipe & QCOM_CAM_DBG_IPE_NO_CROPPASS) != 0U) {
         QcomCamIpeStripingOutMultiFrame *mf = (QcomCamIpeStripingOutMultiFrame *)(void *)(hw->bufs.icp_work_va + off_stripe);
         for (uint32_t pi = 0U; pi < mf->frame.numPassesUsed; pi++) {
