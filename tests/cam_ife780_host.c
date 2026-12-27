@@ -761,7 +761,7 @@ static void test_bus_wr_ubwc_iosurface_and_irq(void)
     assert(mock_ife_rd(st, 0U, IFE780_BUS_UBWC_STATIC_CFG) == IFE780_UBWC_STATIC_CFG_HBB16);
     assert(mock_ife_rd(st, 0U, IFE780_BUS_IRQ_MASK_0) == 0x0003003FU);
     assert(mock_ife_rd(st, 0U, IFE780_TOP_IRQ_MASK_0) == (IFE780_TOP_IRQ0_BUS_WR | IFE780_TOP_IRQ0_ERR_MASK));
-    assert(mock_ife_rd(st, 0U, IFE780_TOP_IRQ_MASK_1) == (IFE780_TOP_IRQ1_PP_SOF | IFE780_TOP_IRQ1_PP_EOF));
+    assert(mock_ife_rd(st, 0U, IFE780_TOP_IRQ_MASK_1) == 0U);
     free(st);
 
     /* Verify VFE780 top init/reset (camera.ko cam_vfe_top_ver4_reset is a no-op; checks HW_VERSION) */

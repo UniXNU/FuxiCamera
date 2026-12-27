@@ -68,9 +68,9 @@ int main(void)
     assert(ctbl && ncphy == 109U);
     memset(&fp, 0, sizeof(fp));
     qcom_cam_csiphy_enable_cphy(&ops, QCOM_CAM_REG_CSIPHY2);
-    /* CMN_CTRL0(0x01) + 109 table + CMN_CTRL5(0x2A) + CMN_CTRL0(0x0E) = 112 writes */
+    /* CMN_CTRL0(0x01) + CMN_CTRL5(0x2A) + 109 table + CMN_CTRL0(0x0E) = 112 writes */
     assert(fp.count == 112U);
-    assert(fp.addr[fp.count - 2U] == CSIPHY_SM8550_CMN_CTRL(5U) && fp.val[fp.count - 2U] == 0x2AU);
+    assert(fp.addr[1] == CSIPHY_SM8550_CMN_CTRL(5U) && fp.val[1] == 0x2AU);
     assert(fp.addr[fp.count - 1U] == CSIPHY_SM8550_CMN_CTRL(0U) && fp.val[fp.count - 1U] == 0x0EU);
 
     printf("PASS cam_csiphy_host\n");

@@ -1749,37 +1749,27 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_SFE_HDR_MUX_CFG, &sfe_mux, 1U);
         if (rc != 0) return rc;
 
-        /* Exact camera.qcom.so UpdateSubsampleConfig (0xd09a80..0xd09aac) & cam_vfe_top_ver4_start:
-         *   0x008C PERIOD_CFG = 0, 0x0090 IRQ_SUB_PATTERN_CFG = 1, 0x009C EPOCH_HEIGHT_CFG = in_h/2,
-         *   0x0050 DIAG_CONFIG = 1, 0x00FC TOP_DEBUG_CFG = 3. */
+        /* Exact live Xiaomi 13 VFE1/VFE2 readback across all 4 cameras / 14 modes:
+         *   0x008C PERIOD_CFG = 0, 0x0090 IRQ_SUB_PATTERN_CFG = 1, 0x009C EPOCH_HEIGHT_CFG = (in_h/2)-1,
+         *   0x00FC TOP_DEBUG_CFG = 3, 0x0C58 BUS_UBWC_STATIC_CFG = 0x1036.
+         *   DIAG_CONFIG (0x0050 = 0x00400000), BUS_CGC_OVERRIDE (0x0C08 = 0), and
+         *   BUS_DEBUG_STATUS_TOP_CFG (0x0C54 = 0) MUST remain at silicon defaults! */
         uint32_t sub_regs[2];
         sub_regs[0] = 0U;
         sub_regs[1] = 1U;
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_PERIOD_CFG, sub_regs, 2U);
         if (rc != 0) return rc;
 
-        uint32_t epoch_h = cfg->in_h / 2U;
+        uint32_t epoch_h = (cfg->in_h > 1U) ? ((cfg->in_h / 2U) - 1U) : 0U;
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_EPOCH_HEIGHT_CFG, &epoch_h, 1U);
-        if (rc != 0) return rc;
-
-        uint32_t diag_en = 1U;
-        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_DIAG_CONFIG, &diag_en, 1U);
         if (rc != 0) return rc;
 
         uint32_t dbg_en = 3U;
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_TOP_DEBUG_CFG, &dbg_en, 1U);
         if (rc != 0) return rc;
 
-        /* Pre-program BUS_CGC_OVERRIDE, BUS_UBWC_STATIC_CFG (0x1036 HBB=16), and BUS_DEBUG_STATUS
-         * BEFORE any Write Master starts (exact cam_vfe_bus_ver3_start_vfe_out ordering). */
-        uint32_t bus_cgc = IFE780_BUS_CGC_OVERRIDE_ALL;
-        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_BUS_CGC_OVERRIDE, &bus_cgc, 1U);
-        if (rc != 0) return rc;
         uint32_t ubwc_static = IFE780_UBWC_STATIC_CFG_HBB16;
         rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_BUS_UBWC_STATIC_CFG, &ubwc_static, 1U);
-        if (rc != 0) return rc;
-        uint32_t bus_dbg_en = 1U;
-        rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_BUS_DEBUG_STATUS_TOP_CFG, &bus_dbg_en, 1U);
         if (rc != 0) return rc;
     }
 
@@ -2324,13 +2314,13 @@ int qcom_cam_ife780_emit_wm_config(QcomCamCdmBuf *buf, const QcomCamIfe780WmCfg 
     rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_DEBUG_STATUS_CFG, &dbg, 1U);
     if (rc != 0) return rc;
 
-    /* 2. Subsample / framedrop (+0x30..+0x3C) matching cam_vfe_bus_ver3_update_hfr */
+    /* 2. Framedrop / IRQ subsample (+0x30..+0x3C) matching vfe780_bus_hw_info & cam_vfe_bus_ver3_update_hfr */
     uint32_t drop_regs[4];
-    drop_regs[0] = 0U;
-    drop_regs[1] = 1U;
-    drop_regs[2] = cfg->framedrop_period;
-    drop_regs[3] = fd_pat;
-    rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_IRQ_SUB_PER, drop_regs, 4U);
+    drop_regs[0] = cfg->framedrop_period; /* +0x30 FRAMEDROP_PER */
+    drop_regs[1] = fd_pat;                /* +0x34 FRAMEDROP_PAT */
+    drop_regs[2] = 0U;                    /* +0x38 IRQ_SUB_PER */
+    drop_regs[3] = 1U;                    /* +0x3C IRQ_SUB_PAT */
+    rc = qcom_cam_cdm_emit_reg_cont(buf, base + IFE780_WM_FRAMEDROP_PER, drop_regs, 4U);
     if (rc != 0) return rc;
 
     /* 3. Per-frame WM update in exact cam_vfe_bus_ver3_update_wm order:
@@ -2644,18 +2634,11 @@ int qcom_cam_ife780_emit_comp_groups(QcomCamCdmBuf *buf,
     if (!buf || !group_wm_masks) return -1;
     (void)group_wm_masks; /* Titan 780 BUS_WR comp_grp assignments are hardwired per WM (vfe780_bus_hw_info)! */
 
-    uint32_t cgc = IFE780_BUS_CGC_OVERRIDE_ALL;
-    int rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_BUS_CGC_OVERRIDE, &cgc, 1U);
-    if (rc != 0) return rc;
-
-    /* Verified verbatim in Xiaomi 13 camera.ko cam_vfe_bus_ver3_start_vfe_out (0xb0d28) & kalama-camera.dtsi:
-     * Write fuxi LPDDR5X (HBB=16) UBWC static config (0x1036) to BUS_UBWC_STATIC_CFG (0x0C58). */
+    /* Verified verbatim in live Xiaomi 13 VFE1/VFE2 readback & cam_vfe_bus_ver3_start_vfe_out:
+     *   - BUS_UBWC_STATIC_CFG (0x0C58) = 0x1036 (HBB=16); NEVER override BUS_CGC (0x0C08=0) or 0x0C54=0!
+     *   - TOP_IRQ_MASK_0 (0x0034) = 0x0007F1D1, TOP_IRQ_MASK_1 (0x0038) = 0x00000000! */
     uint32_t ubwc_static = IFE780_UBWC_STATIC_CFG_HBB16;
-    rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_BUS_UBWC_STATIC_CFG, &ubwc_static, 1U);
-    if (rc != 0) return rc;
-
-    uint32_t bus_dbg_en = 1U;
-    rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_BUS_DEBUG_STATUS_TOP_CFG, &bus_dbg_en, 1U);
+    int rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_BUS_UBWC_STATIC_CFG, &ubwc_static, 1U);
     if (rc != 0) return rc;
 
     uint32_t masks[2];
@@ -2664,11 +2647,9 @@ int qcom_cam_ife780_emit_comp_groups(QcomCamCdmBuf *buf,
     rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_BUS_IRQ_MASK_0, masks, 2U);
     if (rc != 0) return rc;
 
-    /* Unmask TOP_IRQ_MASK_0 (BUS_WR + error_irq_mask 0x7F1D0) & TOP_IRQ_MASK_1 (PP_SOF | PP_EOF)
-     * verbatim from cam_vfe_top_ver4.c (1618..1643) & vfe780_bus_hw_info (top_irq_shift=0). */
     uint32_t top_masks[2];
     top_masks[0] = IFE780_TOP_IRQ0_BUS_WR | IFE780_TOP_IRQ0_ERR_MASK;
-    top_masks[1] = IFE780_TOP_IRQ1_PP_SOF | IFE780_TOP_IRQ1_PP_EOF;
+    top_masks[1] = 0U;
     return qcom_cam_cdm_emit_reg_cont(buf, IFE780_TOP_IRQ_MASK_0, top_masks, 2U);
 }
 
@@ -2701,6 +2682,16 @@ int qcom_cam_ife780_handle_bus_irq(const QcomCamOps *ops, uint32_t vfe_region,
     out_ev->status0 = st0;
     out_ev->status1 = st1;
     if (top0 == 0U && top1 == 0U && st0 == 0U && st1 == 0U) return 0;
+
+    /* Latch exact offending WM violation bitmasks BEFORE clearing IRQ status! */
+    if ((st0 & IFE780_BUS_IRQ0_ERR_MASK) != 0U) {
+        out_ev->ccif_status = ops->rd32(ops->ctx, vfe_region, IFE780_BUS_CCIF_VIOLATION_STATUS);
+        out_ev->ovf_status  = ops->rd32(ops->ctx, vfe_region, IFE780_BUS_OVERFLOW_STATUS);
+        out_ev->isz_status  = ops->rd32(ops->ctx, vfe_region, IFE780_BUS_IMAGE_SIZE_VIOLATION);
+    }
+    if ((top0 & IFE780_TOP_IRQ0_ERR_MASK) != 0U) {
+        out_ev->top_err = ops->rd32(ops->ctx, vfe_region, 0x0064U);
+    }
 
     if (st0 != 0U || st1 != 0U) {
         ops->wr32(ops->ctx, vfe_region, IFE780_BUS_IRQ_CLEAR_0, st0);

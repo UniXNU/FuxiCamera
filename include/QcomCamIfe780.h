@@ -162,10 +162,10 @@ extern "C" {
 #define IFE780_WM_BW_LIMITER               0x1CU /* vfe780_bus_hw_info.bw_limiter_addr / ubwc_regs.bw_limit */
 #define IFE780_WM_UBWC_FRAME_HDR           IFE780_WM_BW_LIMITER
 #define IFE780_WM_FRAME_HDR_CFG            0x28U /* vfe780_bus_hw_info.frame_header_cfg */
-#define IFE780_WM_IRQ_SUB_PER              0x30U
-#define IFE780_WM_IRQ_SUB_PAT              0x34U
-#define IFE780_WM_FRAMEDROP_PER            0x38U
-#define IFE780_WM_FRAMEDROP_PAT            0x3CU
+#define IFE780_WM_FRAMEDROP_PER            0x30U
+#define IFE780_WM_FRAMEDROP_PAT            0x34U
+#define IFE780_WM_IRQ_SUB_PER              0x38U
+#define IFE780_WM_IRQ_SUB_PAT              0x3CU
 #define IFE780_WM_UBWC_META_ADDR           0x40U /* (meta_iova >> 8), 256B aligned */
 #define IFE780_WM_UBWC_META_CFG            0x44U /* meta_stride ONLY (sb_cols * 1024 per SetupUBWCPlanes / cam_vfe_bus_ver3) */
 #define IFE780_WM_UBWC_MODE_CFG            0x48U
@@ -523,8 +523,12 @@ typedef struct QcomCamIfe780WmCfg {
 typedef struct QcomCamIfe780BusIrqEvent {
     uint32_t top_status0;
     uint32_t top_status1;
+    uint32_t top_err;
     uint32_t status0;
     uint32_t status1;
+    uint32_t ccif_status;     /* 0x0C64: CCIF_VIOLATION_STATUS */
+    uint32_t ovf_status;      /* 0x0C68: OVERFLOW_STATUS */
+    uint32_t isz_status;      /* 0x0C70: IMAGE_SIZE_VIOLATION_STATUS */
     uint32_t comp_group_mask; /* Bits [4:0] = Comp Groups 0..4 completed */
     uint32_t wm_done_mask;    /* Bits [26:0] = individual WM[0..26] completed */
     int      rup_done;

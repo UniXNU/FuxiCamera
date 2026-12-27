@@ -51,6 +51,7 @@ extern "C" {
 #define QCOM_CAM_SMMU_S2CR_TYPE_TRANS   0U
 #define QCOM_CAM_SMMU_S2CR_TYPE_BYPASS  1U
 #define QCOM_CAM_SMMU_S2CR_TYPE_FAULT   2U
+#define QCOM_CAM_SMMU_S2CR_SHCFG_NSH    (3U << 8) /* 0x00000300: exact live Xiaomi 13 SM8550 S2CR */
 #define QCOM_CAM_SMMU_S2CR_CBNDX_MASK   0x000000FFU
 
 /* GR1 offsets (relative to gr1_base = page_size) */

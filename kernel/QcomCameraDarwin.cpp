@@ -2853,6 +2853,63 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
+    if (strcmp(tok[0], "latch") == 0) {
+        if (nt >= 2 && strcmp(tok[1], "clr") == 0) {
+            for (uint32_t v = 0u; v < 2u; v++) {
+                __atomic_store_n(&gCam.pipe.vfe_top_st0_seen[v], 0u, __ATOMIC_RELAXED);
+                __atomic_store_n(&gCam.pipe.vfe_top_st1_seen[v], 0u, __ATOMIC_RELAXED);
+                __atomic_store_n(&gCam.pipe.vfe_top_err_seen[v], 0u, __ATOMIC_RELAXED);
+                __atomic_store_n(&gCam.pipe.vfe_bus_st0_seen[v], 0u, __ATOMIC_RELAXED);
+                __atomic_store_n(&gCam.pipe.vfe_bus_st1_seen[v], 0u, __ATOMIC_RELAXED);
+                __atomic_store_n(&gCam.pipe.vfe_ccif_seen[v],    0u, __ATOMIC_RELAXED);
+                __atomic_store_n(&gCam.pipe.vfe_ovf_seen[v],     0u, __ATOMIC_RELAXED);
+                __atomic_store_n(&gCam.pipe.vfe_isz_seen[v],     0u, __ATOMIC_RELAXED);
+                __atomic_store_n(&gCam.pipe.vfe_latch_cnt[v],    0u, __ATOMIC_RELAXED);
+                __atomic_store_n(&gCam.pipe.vfe_err_cnt[v],      0u, __ATOMIC_RELAXED);
+                for (uint32_t w = 0u; w < 10u; w++) {
+                    __atomic_store_n(&gCam.pipe.vfe_wm_err_dbg1[v][w], 0u, __ATOMIC_RELAXED);
+                    __atomic_store_n(&gCam.pipe.vfe_wm_as0_seen[v][w], 0u, __ATOMIC_RELAXED);
+                    __atomic_store_n(&gCam.pipe.vfe_wm_as3_seen[v][w], 0u, __ATOMIC_RELAXED);
+                }
+                for (uint32_t k = 0u; k < 4u; k++) {
+                    __atomic_store_n(&gCam.pipe.vfe_wm_stats_as0[v][k], 0u, __ATOMIC_RELAXED);
+                }
+            }
+            snprintf(out, cap, "latch cleared\n");
+            return 0;
+        }
+        uint32_t pos = 0u;
+        for (uint32_t v = 0u; v < 2u && pos + 160u < cap; v++) {
+            pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos,
+                "vfe%u: lc=%u ec=%u t0=%#x t1=%#x te=%#x b0=%#x b1=%#x ccif=%#x ovf=%#x isz=%#x st=%#x/%#x/%#x/%#x\n",
+                v,
+                __atomic_load_n(&gCam.pipe.vfe_latch_cnt[v], __ATOMIC_RELAXED),
+                __atomic_load_n(&gCam.pipe.vfe_err_cnt[v], __ATOMIC_RELAXED),
+                __atomic_load_n(&gCam.pipe.vfe_top_st0_seen[v], __ATOMIC_RELAXED),
+                __atomic_load_n(&gCam.pipe.vfe_top_st1_seen[v], __ATOMIC_RELAXED),
+                __atomic_load_n(&gCam.pipe.vfe_top_err_seen[v], __ATOMIC_RELAXED),
+                __atomic_load_n(&gCam.pipe.vfe_bus_st0_seen[v], __ATOMIC_RELAXED),
+                __atomic_load_n(&gCam.pipe.vfe_bus_st1_seen[v], __ATOMIC_RELAXED),
+                __atomic_load_n(&gCam.pipe.vfe_ccif_seen[v], __ATOMIC_RELAXED),
+                __atomic_load_n(&gCam.pipe.vfe_ovf_seen[v], __ATOMIC_RELAXED),
+                __atomic_load_n(&gCam.pipe.vfe_isz_seen[v], __ATOMIC_RELAXED),
+                __atomic_load_n(&gCam.pipe.vfe_wm_stats_as0[v][0], __ATOMIC_RELAXED),
+                __atomic_load_n(&gCam.pipe.vfe_wm_stats_as0[v][1], __ATOMIC_RELAXED),
+                __atomic_load_n(&gCam.pipe.vfe_wm_stats_as0[v][2], __ATOMIC_RELAXED),
+                __atomic_load_n(&gCam.pipe.vfe_wm_stats_as0[v][3], __ATOMIC_RELAXED)));
+            for (uint32_t w = 0u; w < 10u && pos + 64u < cap; w++) {
+                const uint32_t d1  = __atomic_load_n(&gCam.pipe.vfe_wm_err_dbg1[v][w], __ATOMIC_RELAXED);
+                const uint32_t as0 = __atomic_load_n(&gCam.pipe.vfe_wm_as0_seen[v][w], __ATOMIC_RELAXED);
+                const uint32_t as3 = __atomic_load_n(&gCam.pipe.vfe_wm_as3_seen[v][w], __ATOMIC_RELAXED);
+                if (d1 || as0 || as3) {
+                    pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos,
+                        "  v%u.w%u: d1=%#x as0=%#x as3=%#x\n", v, w, d1, as0, as3));
+                }
+            }
+        }
+        return 0;
+    }
+
     if (!__atomic_load_n(&gCam.hwPowered, __ATOMIC_ACQUIRE)) {
         snprintf(out, cap, "err: hwPowered=0 (open Camera first)\n");
         return 0;
@@ -2963,6 +3020,6 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
-    snprintf(out, cap, "usage: r|w|cfg|perf|mem|rup|sweep\n");
+    snprintf(out, cap, "usage: r|w|cfg|perf|mem|latch|rup|sweep\n");
     return 0;
 }

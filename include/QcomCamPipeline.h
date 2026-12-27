@@ -154,6 +154,9 @@ extern "C" {
 #define QCOM_CAM_DBG_NO_DS            (1U << 8) /* Skip DSX/DS4/DS16 R2PD sub-paths & WM2/3/6/7 */
 #define QCOM_CAM_DBG_FORCE_SINGLE_IFE (1U << 9) /* Force single-IFE even for >3264 px modes */
 #define QCOM_CAM_DBG_GOLDEN_REPLAY    (1U << 10)/* Replay verbatim Xiaomi 13 imx800_photo_4096x3072 Dual-IFE regs */
+#define QCOM_CAM_DBG_UNMASK_WM_DONE   (1U << 11)/* Unmask BUS_IRQ_MASK_1 (0x07FFFFFF) to capture per-WM done IRQs */
+#define QCOM_CAM_DBG_NO_VID_WM        (1U << 12)/* TMP_CAMDBG: skip WM0/1 VIDEO_FULL so WM4/5 never shares scratch */
+#define QCOM_CAM_DBG_NO_DISP_WM       (1U << 13)/* TMP_CAMDBG: skip WM4/5 DISPLAY_FULL */
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,
@@ -701,6 +704,21 @@ typedef struct QcomCamPipeline {
     uint32_t               dbg_flags;
     uint32_t               dbg_perf0;
     uint32_t               dbg_perf1;
+    /* TMP_CAMDBG ISR-latched VFE0/VFE1 error & WM status (index 0=VFE0/VFE2, 1=VFE1) */
+    uint32_t               vfe_top_st0_seen[2];
+    uint32_t               vfe_top_st1_seen[2];
+    uint32_t               vfe_top_err_seen[2];
+    uint32_t               vfe_bus_st0_seen[2];
+    uint32_t               vfe_bus_st1_seen[2];
+    uint32_t               vfe_ccif_seen[2];
+    uint32_t               vfe_ovf_seen[2];
+    uint32_t               vfe_isz_seen[2];
+    uint32_t               vfe_wm_err_dbg1[2][10];
+    uint32_t               vfe_wm_as0_seen[2][10];
+    uint32_t               vfe_wm_as3_seen[2][10];
+    uint32_t               vfe_wm_stats_as0[2][4];
+    uint32_t               vfe_latch_cnt[2];
+    uint32_t               vfe_err_cnt[2];
 } QcomCamPipeline;
 
 void qcom_cam_pipeline_init(QcomCamPipeline *p, const QcomCamOps *ops);
