@@ -1967,6 +1967,17 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
             uint32_t cc_off = 0U;
             rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_CC141_CFG, &cc_off, 1U);
             if (rc != 0) return rc;
+        } else if (cfg->cc141_identity_q7) {
+            /* Exact 14/14 golden Xiaomi 13 SM8550 IFECC141 Q7 identity (IPE0 Pst0 0x15768 applies CCM). */
+            static const uint32_t kIfeCc141IdQ7[10] QCOM_CAM_RO_DATA = {
+                0x00000080U, 0x00000000U, 0x00800000U, 0x00000000U, 0x00000000U,
+                0x00000080U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+            };
+            uint32_t cc_en = 1U;
+            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_CC141_CFG, &cc_en, 1U);
+            if (rc != 0) return rc;
+            rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_CC141_CFG + 0x08U, kIfeCc141IdQ7, 10U);
+            if (rc != 0) return rc;
         } else {
             const int is_p3 = (cfg->color_space == IFE780_CS_DISPLAY_P3_FULL ||
                                cfg->color_space == IFE780_CS_DISPLAY_P3_VIDEO) ? 1 : 0;

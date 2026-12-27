@@ -581,6 +581,7 @@ typedef struct QcomCamIfe780PipeCfg {
     uint32_t                dsx_c_iova;
     /* Optional custom CCM override (if custom_ccm_valid == 1) */
     uint8_t                 custom_ccm_valid;
+    uint8_t                 cc141_identity_q7;  /* 1 = emit exact golden 14/14 IFE CC141 Q7 identity (when IPE applies CC14) */
     uint8_t                 enable_vid_ds;      /* 1 = emit VID DSX (0xA060) + DS16 (0xA860) matching official firmware */
     uint8_t                 enable_disp_ds;     /* 1 = emit DISP DS4 (0x8860) + DS16 (0x9060) matching official firmware */
     uint8_t                 enable_fd_chroma;   /* 1 = emit FD chroma MNDS/RNDCLAMP (0x7A60/0x7E60) matching official firmware */
