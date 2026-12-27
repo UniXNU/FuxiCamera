@@ -2750,16 +2750,16 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         snprintf(out, cap, "err: not initialized\n");
         return 0;
     }
-    char buf[160];
+    char buf[512];
     size_t clen = cmd ? strlen(cmd) : 0u;
     if (clen >= sizeof(buf)) clen = sizeof(buf) - 1u;
     memcpy(buf, cmd ? cmd : "", clen);
     buf[clen] = '\0';
 
-    char *tok[8]{};
+    char *tok[36]{};
     int nt = 0;
     char *p = buf;
-    while (*p && nt < 8) {
+    while (*p && nt < 36) {
         while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
         if (!*p) break;
         tok[nt++] = p;
@@ -3565,6 +3565,255 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
-    snprintf(out, cap, "usage: r|w|cfg|perf|mem|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay\n");
+    /* TMP_CAMDBG hot-injection suite: icpinfo / icpclear / icpw / icph / icpzero / icpr /
+     * icptpw / icptph / icptpz / icptpr / icpgo — iterate on ANY IPE/BPS/DMI/striping/BL blob
+     * over SSH in <1s with ZERO CI rebuilds! (Removed in Phase C.) */
+    auto dbgHexNibble = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+
+    if (strcmp(tok[0], "icpinfo") == 0) {
+        QcomCamStreamHwState *hw = &gCam.pipe.streams[0].hw;
+        QcomCamSmmuFaultInfo fi{};
+        (void)qcom_cam_smmu_read_fault(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, 0, &fi);
+        snprintf(out, cap,
+            "w=%#llx/%#x t0=%#llx/%#x ipe_s=%u bps_s=%u\n"
+            "ipe_cfg=%#x bps_cfg=%#x bps_fp=%#x bps_iq=%#x bps_str=%#x bps_cdm=%#x bps_arr=%#x\n"
+            "bps_scr=%#x/%#x bps_fw=%#x/%#x ipe_scr=%#x/%#x ipe_dmi=%#x/%#x ipe_fw=%#x/%#x\n"
+            "slots=%#x/%#x aux=%#x/%#x\n"
+            "ipe: cfg_e=%#x sreq=%#x creq=%#x done=%u done_e=%#x\n"
+            "bps: cfg_e=%#x sreq=%#x creq=%#x done=%u done_e=%#x\n"
+            "smmu=%#x/%#x/%#x far=%#llx\n",
+            static_cast<unsigned long long>(gCam.hwWork[0].icp_work.iova),
+            static_cast<uint32_t>(gCam.hwWork[0].icp_work.bytes),
+            static_cast<unsigned long long>(gCam.hwWork[0].tp10[0].iova),
+            static_cast<uint32_t>(gCam.hwWork[0].tp10[0].bytes),
+            hw->icp_ipe_sess, hw->icp_bps_sess,
+            QCOM_CAM_ICPW_OFF_IPE_CFG, QCOM_CAM_ICPW_OFF_BPS_CFG, QCOM_CAM_ICPW_OFF_BPS_FP,
+            QCOM_CAM_ICPW_OFF_BPS_IQ, QCOM_CAM_ICPW_OFF_BPS_STRIPE, QCOM_CAM_ICPW_OFF_BPS_CDM,
+            QCOM_CAM_ICPW_OFF_CDM_ARR_BPS,
+            QCOM_CAM_ICPW_OFF_BPS_SCRATCH, QCOM_CAM_ICPW_CAP_BPS_SCRATCH,
+            QCOM_CAM_ICPW_OFF_BPS_FW_CDM, QCOM_CAM_ICPW_CAP_BPS_FW_CDM,
+            QCOM_CAM_ICPW_OFF_IPE_SCRATCH, QCOM_CAM_ICPW_CAP_IPE_SCRATCH,
+            QCOM_CAM_ICPW_OFF_IPE_DMI, QCOM_CAM_ICPW_CAP_IPE_DMI,
+            QCOM_CAM_ICPW_OFF_IPE_FW_CDM, QCOM_CAM_ICPW_CAP_IPE_FW_CDM,
+            QCOM_CAM_ICPW_IPE_SLOTS_BASE, QCOM_CAM_ICPW_IPE_SLOT_STRIDE,
+            QCOM_CAM_ICPW_OFF_IPE_AUX_VID, QCOM_CAM_ICPW_CAP_IPE_AUX_VID,
+            __atomic_load_n(&gCam.pipe.dbg_ipe_cfg_err, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_scratch_req, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_cdm_req, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_done_cnt, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_done_err, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_bps_cfg_err, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_bps_scratch_req, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_bps_cdm_req, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_bps_done_cnt, __ATOMIC_RELAXED),
+            __atomic_load_n(&gCam.pipe.dbg_bps_done_err, __ATOMIC_RELAXED),
+            fi.fsr, fi.fsynr0, fi.fsynr1, static_cast<unsigned long long>(fi.far));
+        return 0;
+    }
+
+    if (strcmp(tok[0], "icpclear") == 0) {
+        QcomCamStreamHwState *hw = &gCam.pipe.streams[0].hw;
+        QcomCamSmmuFaultInfo fi{};
+        (void)qcom_cam_smmu_read_fault(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, 1, &fi);
+        for (uint32_t k = 0u; k < 4u; k++) {
+            __atomic_store_n(&hw->inflight_ipe_valid[k], 0u, __ATOMIC_RELEASE);
+        }
+        __atomic_store_n(&gCam.pipe.dbg_ipe_cfg_err, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&gCam.pipe.dbg_ipe_done_err, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&gCam.pipe.dbg_bps_cfg_err, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&gCam.pipe.dbg_bps_done_err, 0u, __ATOMIC_RELEASE);
+        snprintf(out, cap, "cleared smmu=%#x/%#x far=%#llx\n",
+                 fi.fsr, fi.fsynr0, static_cast<unsigned long long>(fi.far));
+        return 0;
+    }
+
+    const bool is_tp_cmd = (strcmp(tok[0], "icptpw") == 0 || strcmp(tok[0], "icptph") == 0 ||
+                            strcmp(tok[0], "icptpz") == 0 || strcmp(tok[0], "icptpr") == 0);
+    if (is_tp_cmd || strcmp(tok[0], "icpw") == 0 || strcmp(tok[0], "icph") == 0 ||
+        strcmp(tok[0], "icpzero") == 0 || strcmp(tok[0], "icpr") == 0) {
+        uint8_t *base_va = is_tp_cmd ? gCam.hwWork[0].tp10[0].va : gCam.hwWork[0].icp_work.va;
+        const size_t base_sz = is_tp_cmd ? gCam.hwWork[0].tp10[0].bytes : gCam.hwWork[0].icp_work.bytes;
+        if (!base_va || base_sz == 0u) {
+            snprintf(out, cap, "err: buf not mapped\n");
+            return 0;
+        }
+        if (nt < 2) { snprintf(out, cap, "err: missing off\n"); return 0; }
+        bool oko = false;
+        const uint32_t off = dbgParseU32(tok[1], &oko);
+        if (!oko || off >= base_sz) { snprintf(out, cap, "err: bad off\n"); return 0; }
+        const char *sub = is_tp_cmd ? (tok[0] + 5) : (tok[0] + 3); /* w / h / z / zero / r */
+        if (strcmp(sub, "w") == 0) {
+            if (nt < 3 || (off & 3u) != 0u) { snprintf(out, cap, "err: need aligned off and vals\n"); return 0; }
+            uint32_t nw = 0u;
+            for (int i = 2; i < nt; i++) {
+                bool okv = false;
+                const uint32_t v = dbgParseU32(tok[i], &okv);
+                if (!okv || static_cast<size_t>(off) + (nw + 1u) * 4u > base_sz) {
+                    snprintf(out, cap, "err: bad val/oob at %d\n", i);
+                    return 0;
+                }
+                *reinterpret_cast<uint32_t *>(base_va + off + nw * 4u) = v;
+                nw++;
+            }
+            snprintf(out, cap, "ok w off=%#x nw=%u\n", off, nw);
+            return 0;
+        }
+        if (strcmp(sub, "h") == 0) {
+            if (nt < 3) { snprintf(out, cap, "err: missing hex\n"); return 0; }
+            const char *hs = tok[2];
+            const size_t hl = strlen(hs);
+            if (hl == 0u || (hl & 1u) != 0u || static_cast<size_t>(off) + hl / 2u > base_sz) {
+                snprintf(out, cap, "err: bad hex len=%zu\n", hl);
+                return 0;
+            }
+            for (size_t i = 0u; i < hl; i += 2u) {
+                const int hi = dbgHexNibble(hs[i]);
+                const int lo = dbgHexNibble(hs[i + 1u]);
+                if (hi < 0 || lo < 0) { snprintf(out, cap, "err: bad hex char at %zu\n", i); return 0; }
+                base_va[off + i / 2u] = static_cast<uint8_t>((hi << 4) | lo);
+            }
+            snprintf(out, cap, "ok h off=%#x nb=%zu\n", off, hl / 2u);
+            return 0;
+        }
+        if (strcmp(sub, "zero") == 0 || strcmp(sub, "z") == 0) {
+            if (nt < 3) { snprintf(out, cap, "err: missing len\n"); return 0; }
+            bool okl = false;
+            const uint32_t len = dbgParseU32(tok[2], &okl);
+            if (!okl || static_cast<size_t>(off) + len > base_sz) { snprintf(out, cap, "err: bad len/oob\n"); return 0; }
+            memset(base_va + off, 0, len);
+            snprintf(out, cap, "ok zero off=%#x len=%#x\n", off, len);
+            return 0;
+        }
+        if (strcmp(sub, "r") == 0) {
+            bool okc = false;
+            uint32_t cnt = (nt >= 3) ? dbgParseU32(tok[2], &okc) : 8u;
+            if (cnt < 1u) cnt = 8u;
+            if (cnt > 32u) cnt = 32u;
+            if ((off & 3u) != 0u || static_cast<size_t>(off) + cnt * 4u > base_sz) {
+                snprintf(out, cap, "err: bad off/oob\n");
+                return 0;
+            }
+            const uint32_t *w = reinterpret_cast<const uint32_t *>(base_va + off);
+            uint32_t pos = 0u;
+            for (uint32_t i = 0u; i < cnt && pos + 24u < cap; i++) {
+                pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%s%06x=%08x",
+                                                      (i % 4u == 0u) ? (i ? "\n" : "") : " ", off + i * 4u, w[i]));
+            }
+            if (pos + 2u < cap) { out[pos++] = '\n'; out[pos] = '\0'; }
+            return 0;
+        }
+    }
+
+    if (strcmp(tok[0], "icpgo") == 0 && nt >= 4) {
+        QcomCamStreamHwState *hw = &gCam.pipe.streams[0].hw;
+        uint8_t *wva = gCam.hwWork[0].icp_work.va;
+        uint8_t *tva = gCam.hwWork[0].tp10[0].va;
+        if (!wva || gCam.hwWork[0].icp_work.bytes < QCOM_CAM_ICP_WORK_SLAB_BYTES) {
+            snprintf(out, cap, "err: icp_work not ready\n");
+            return 0;
+        }
+        const bool is_bps = (strcmp(tok[1], "bps") == 0);
+        if (!is_bps && strcmp(tok[1], "ipe") != 0) {
+            snprintf(out, cap, "err: icpgo <ipe|bps> <cfg_off|-> <fp_off|-> [out_tp10_off] [req_id] [wait_ms]\n");
+            return 0;
+        }
+        uint32_t sess = is_bps ? hw->icp_bps_sess : hw->icp_ipe_sess;
+        if (sess >= QCOM_CAM_ICP_MAX_SESSIONS) {
+            uint32_t ns = 0u;
+            const QcomCamHfiHandleType ht = is_bps ? QCOM_CAM_HFI_HANDLE_BPS : QCOM_CAM_HFI_HANDLE_IPE_RT;
+            const int crc = qcom_cam_icp_create_handle(&gCam.pipe.icp, ht, 0ULL, &ns);
+            if (crc != 0) { snprintf(out, cap, "err: create %s sess rc=%d\n", is_bps ? "bps" : "ipe", crc); return 0; }
+            if (is_bps) hw->icp_bps_sess = ns;
+            else        hw->icp_ipe_sess = ns;
+            sess = ns;
+            for (uint32_t u = 0u; u < 50u; u++) {
+                QcomCamIcpIrqEvent iev{};
+                (void)qcom_cam_icp_handle_irq(&gCam.pipe.icp, &iev);
+                if (__atomic_load_n(&gCam.pipe.icp.sessions[sess].state, __ATOMIC_ACQUIRE) >= QCOM_CAM_ICP_SESS_READY) break;
+                opsMsleep(&gCam, 1u);
+            }
+        }
+        if (sess >= QCOM_CAM_ICP_MAX_SESSIONS) {
+            snprintf(out, cap, "err: sess=%u not ready\n", sess);
+            return 0;
+        }
+        const uint32_t wiova = static_cast<uint32_t>(gCam.hwWork[0].icp_work.iova);
+        QcomCamSmmuFaultInfo fi0{};
+        (void)qcom_cam_smmu_read_fault(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, 1, &fi0);
+        for (uint32_t k = 0u; k < 4u; k++) __atomic_store_n(&hw->inflight_ipe_valid[k], 0u, __ATOMIC_RELEASE);
+
+        uint32_t *cfg_err_p = is_bps ? &gCam.pipe.dbg_bps_cfg_err     : &gCam.pipe.dbg_ipe_cfg_err;
+        uint32_t *sreq_p    = is_bps ? &gCam.pipe.dbg_bps_scratch_req : &gCam.pipe.dbg_ipe_scratch_req;
+        uint32_t *creq_p    = is_bps ? &gCam.pipe.dbg_bps_cdm_req     : &gCam.pipe.dbg_ipe_cdm_req;
+        uint32_t *done_c_p  = is_bps ? &gCam.pipe.dbg_bps_done_cnt    : &gCam.pipe.dbg_ipe_done_cnt;
+        uint32_t *done_e_p  = is_bps ? &gCam.pipe.dbg_bps_done_err    : &gCam.pipe.dbg_ipe_done_err;
+
+        int cfg_rc = 0;
+        uint32_t cfg_err = 0u, sreq = 0u, creq = 0u;
+        if (strcmp(tok[2], "-") != 0) {
+            bool okc = false;
+            const uint32_t cfg_off = dbgParseU32(tok[2], &okc);
+            if (!okc || cfg_off >= gCam.hwWork[0].icp_work.bytes) { snprintf(out, cap, "err: bad cfg_off\n"); return 0; }
+            __atomic_store_n(cfg_err_p, 0xFFFFFFFFu, __ATOMIC_RELEASE);
+            cfg_rc = qcom_cam_icp_config_io(&gCam.pipe.icp, sess, wiova + cfg_off, 9101ULL);
+            for (uint32_t u = 0u; u < 80u; u++) {
+                QcomCamIcpIrqEvent iev{};
+                (void)qcom_cam_icp_handle_irq(&gCam.pipe.icp, &iev);
+                if (__atomic_load_n(cfg_err_p, __ATOMIC_ACQUIRE) != 0xFFFFFFFFu) break;
+                opsMsleep(&gCam, 1u);
+            }
+            cfg_err = __atomic_load_n(cfg_err_p, __ATOMIC_ACQUIRE);
+            sreq    = __atomic_load_n(sreq_p, __ATOMIC_ACQUIRE);
+            creq    = __atomic_load_n(creq_p, __ATOMIC_ACQUIRE);
+        }
+
+        int sub_rc = 0;
+        const uint32_t d0 = __atomic_load_n(done_c_p, __ATOMIC_ACQUIRE);
+        uint32_t d1 = d0, done_err = 0xFFFFFFFFu;
+        bool ok_out = false;
+        const uint32_t out_off = (nt >= 5) ? dbgParseU32(tok[4], &ok_out) : 0x6A0000u;
+        bool ok_req = false;
+        const uint32_t req_id  = (nt >= 6) ? dbgParseU32(tok[5], &ok_req) : 9101u;
+        bool ok_wt  = false;
+        uint32_t wait_ms = (nt >= 7) ? dbgParseU32(tok[6], &ok_wt) : 250u;
+        if (wait_ms < 20u) wait_ms = 20u;
+        if (wait_ms > 2000u) wait_ms = 2000u;
+
+        if (strcmp(tok[3], "-") != 0 && cfg_rc == 0 && cfg_err == 0u) {
+            bool okf = false;
+            const uint32_t fp_off = dbgParseU32(tok[3], &okf);
+            if (!okf || fp_off >= gCam.hwWork[0].icp_work.bytes) { snprintf(out, cap, "err: bad fp_off\n"); return 0; }
+            __atomic_store_n(done_e_p, 0xFFFFFFFFu, __ATOMIC_RELEASE);
+            const uint64_t cookie = ((is_bps ? 1ULL : 0ULL) << 56) | (0ULL << 48) | (3ULL << 40) | static_cast<uint64_t>(req_id);
+            sub_rc = qcom_cam_icp_submit_frame_indirect(&gCam.pipe.icp, sess, wiova + fp_off, req_id, cookie);
+            for (uint32_t u = 0u; u < wait_ms; u++) {
+                QcomCamIcpIrqEvent iev{};
+                (void)qcom_cam_icp_handle_irq(&gCam.pipe.icp, &iev);
+                if (__atomic_load_n(done_c_p, __ATOMIC_ACQUIRE) != d0) break;
+                opsMsleep(&gCam, 1u);
+            }
+            d1       = __atomic_load_n(done_c_p, __ATOMIC_ACQUIRE);
+            done_err = __atomic_load_n(done_e_p, __ATOMIC_ACQUIRE);
+        }
+        QcomCamSmmuFaultInfo fi{};
+        (void)qcom_cam_smmu_read_fault(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, 0, &fi);
+        uint32_t oy[4]{};
+        if (tva && static_cast<size_t>(out_off) + 16u <= gCam.hwWork[0].tp10[0].bytes) {
+            memcpy(oy, tva + out_off, sizeof(oy));
+        }
+        snprintf(out, cap,
+            "GO %s: cfg_rc=%d cfg_err=%#x sreq=%#x creq=%#x sub_rc=%d done=%u->%u done_err=%#x outY=%08x/%08x/%08x/%08x smmu=%#x/%#x/%#x far=%#llx\n",
+            is_bps ? "bps" : "ipe", cfg_rc, cfg_err, sreq, creq, sub_rc, d0, d1, done_err,
+            oy[0], oy[1], oy[2], oy[3],
+            fi.fsr, fi.fsynr0, fi.fsynr1, static_cast<unsigned long long>(fi.far));
+        return 0;
+    }
+
+    snprintf(out, cap, "usage: r|w|cfg|cfg2|perf|mem|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
     return 0;
 }

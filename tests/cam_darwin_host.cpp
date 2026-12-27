@@ -141,11 +141,12 @@ static void testPipelineP0UnitGuards()
     /* P1-4: Verify QCOM_CAM_HW_DONE_RING_CAP == 512 (comfortably exceeds 4 x 68 = 272 max flush items!) */
     static_assert(QCOM_CAM_HW_DONE_RING_CAP == 512U, "done_ring must hold >= 512 completions");
 
-    /* P0-6: Static layout proof that BPS scratch, BPS FW CDM, IPE scratch, and all 4 IPE FW CDM slices
-     * are strictly non-overlapping and fit cleanly inside 2 MiB QCOM_CAM_ICP_WORK_SLAB_BYTES! */
+    /* P0-6: Static layout proof that BPS scratch, BPS FW CDM, IPE scratch, DMI, and all 4 IPE FW CDM slices
+     * are strictly non-overlapping and fill the exact 58.5 MiB 4096x3072 QCOM_CAM_ICP_WORK_SLAB_BYTES! */
     static_assert(QCOM_CAM_ICPW_OFF_BPS_SCRATCH + QCOM_CAM_ICPW_CAP_BPS_SCRATCH <= QCOM_CAM_ICPW_OFF_BPS_FW_CDM, "BPS scratch disjoint from BPS FW CDM");
     static_assert(QCOM_CAM_ICPW_OFF_BPS_FW_CDM + QCOM_CAM_ICPW_CAP_BPS_FW_CDM <= QCOM_CAM_ICPW_OFF_IPE_SCRATCH, "BPS FW CDM disjoint from IPE scratch");
-    static_assert(QCOM_CAM_ICPW_OFF_IPE_SCRATCH + QCOM_CAM_ICPW_CAP_IPE_SCRATCH <= QCOM_CAM_ICPW_OFF_IPE_FW_CDM, "IPE scratch disjoint from per-handle IPE FW CDM");
+    static_assert(QCOM_CAM_ICPW_OFF_IPE_SCRATCH + QCOM_CAM_ICPW_CAP_IPE_SCRATCH <= QCOM_CAM_ICPW_OFF_IPE_DMI, "IPE scratch disjoint from IPE DMI");
+    static_assert(QCOM_CAM_ICPW_OFF_IPE_DMI + QCOM_CAM_ICPW_CAP_IPE_DMI <= QCOM_CAM_ICPW_OFF_IPE_FW_CDM, "IPE DMI disjoint from per-handle IPE FW CDM");
     static_assert(QCOM_CAM_ICPW_OFF_IPE_FW_CDM + QCOM_CAM_ICPW_CAP_IPE_FW_CDM <= QCOM_CAM_ICPW_IPE_SLOTS_BASE, "per-handle IPE FW CDM disjoint from IPE slots");
     static_assert(QCOM_CAM_ICPW_SLOT_BASE(QCOM_CAM_IPE_INFLIGHT_SLOTS - 1U) + QCOM_CAM_ICPW_IPE_SLOT_STRIDE == QCOM_CAM_ICPW_OFF_IPE_AUX_VID, "slots end at AUX_VID slab");
     static_assert(QCOM_CAM_ICPW_OFF_IPE_AUX_VID + QCOM_CAM_ICPW_CAP_IPE_AUX_VID == QCOM_CAM_ICP_WORK_SLAB_BYTES, "AUX_VID fills exact ICP work slab");
