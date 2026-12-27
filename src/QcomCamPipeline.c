@@ -1720,36 +1720,42 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
             if ((dw[k] & 0xFF000000U) == 0x01000000U) dw[k + 1U] = dmi_iova;
         }
     }
-    /* Write CDMProgramArray entries matching R26 ARR_* exactly */
+    /* Write CDMProgramArray entries via typed 24-byte QcomCamIcpCdmProgram (DIE 0x257c4)!
+     * NOTE: Prior idx*3U wrote 12 B stride (corrupting half-structs and leaving programType=0,
+     * which caused BLPAC:Unsupported programType skipped spam and Exception 13 @ PC 0x58863). */
     #define PIPE_SET_CDM_PROG(arr_off, nprog, idx, base_iova, byte_len, ptype) do { \
-        uint32_t *_a = (uint32_t *)(void *)(arr_base_va + (arr_off)); \
-        _a[1] = (nprog); \
-        _a[2U + (idx) * 3U] = (base_iova); \
-        _a[3U + (idx) * 3U] = QCOM_CAM_ICP_CDM_PACK_LEN(byte_len); \
-        _a[4U + (idx) * 3U] = (ptype); \
+        QcomCamIcpCdmProgramArray *_pa = (QcomCamIcpCdmProgramArray *)(void *)(arr_base_va + (arr_off)); \
+        _pa->allocator = 0U; \
+        _pa->numPrograms = (nprog); \
+        _pa->programs[(idx)].base = (base_iova); \
+        _pa->programs[(idx)].lenAndReserved = QCOM_CAM_ICP_CDM_PACK_LEN(byte_len); \
+        _pa->programs[(idx)].programType = (ptype); \
+        _pa->programs[(idx)].uID = 0U; \
+        _pa->programs[(idx)].hasSingleReg = 0U; \
+        _pa->programs[(idx)].bufferAllocatedInternally = 0U; \
     } while (0)
-    PIPE_SET_CDM_PROG(0x0100U, 4U, 0U, bl_iova + 0x0000U, (uint32_t)sizeof(kFuxiIpePre0),  QCOM_CAM_ICP_PROG_GENERIC);
-    PIPE_SET_CDM_PROG(0x0100U, 4U, 2U, bl_iova + 0x0200U, (uint32_t)sizeof(kFuxiIpePre2),  QCOM_CAM_ICP_PROG_SKIP);
-    PIPE_SET_CDM_PROG(0x0198U, 5U, 0U, bl_iova + 0x0400U, (uint32_t)sizeof(kFuxiIpePst0),  QCOM_CAM_ICP_PROG_GENERIC);
-    PIPE_SET_CDM_PROG(0x0198U, 5U, 2U, bl_iova + 0x0A00U, (uint32_t)sizeof(kFuxiIpePst2),  0x12U);
-    PIPE_SET_CDM_PROG(0x0198U, 5U, 4U, bl_iova + 0x0C00U, (uint32_t)sizeof(kFuxiIpePst4),  0x13U);
+    PIPE_SET_CDM_PROG(0x0100U, 2U, 0U, bl_iova + 0x0000U, (uint32_t)sizeof(kFuxiIpePre0),   QCOM_CAM_ICP_PROG_GENERIC);
+    PIPE_SET_CDM_PROG(0x0100U, 2U, 1U, bl_iova + 0x0200U, (uint32_t)sizeof(kFuxiIpePre2),   QCOM_CAM_ICP_PROG_SKIP);
+    PIPE_SET_CDM_PROG(0x0198U, 3U, 0U, bl_iova + 0x0400U, (uint32_t)sizeof(kFuxiIpePst0),   QCOM_CAM_ICP_PROG_GENERIC);
+    PIPE_SET_CDM_PROG(0x0198U, 3U, 1U, bl_iova + 0x0A00U, (uint32_t)sizeof(kFuxiIpePst2),   0x12U);
+    PIPE_SET_CDM_PROG(0x0198U, 3U, 2U, bl_iova + 0x0C00U, (uint32_t)sizeof(kFuxiIpePst4),   0x13U);
     PIPE_SET_CDM_PROG(0x0330U, 1U, 0U, bl_iova + 0x2600U, 0x24U,  QCOM_CAM_ICP_PROG_SKIP);
     PIPE_SET_CDM_PROG(0x0350U, 1U, 0U, bl_iova + 0x2600U, 0x24U,  QCOM_CAM_ICP_PROG_SKIP);
-    PIPE_SET_CDM_PROG(0x0370U, 3U, 0U, bl_iova + 0x2600U, 0x120U, QCOM_CAM_ICP_PROG_SKIP);
-    PIPE_SET_CDM_PROG(0x03C0U, 3U, 0U, bl_iova + 0x2600U, 0x120U, QCOM_CAM_ICP_PROG_SKIP);
-    PIPE_SET_CDM_PROG(0x0410U, 3U, 0U, bl_iova + 0x2600U, 0x120U, QCOM_CAM_ICP_PROG_SKIP);
-    PIPE_SET_CDM_PROG(0x0A80U, 2U, 0U, bl_iova + 0x2000U, (uint32_t)sizeof(kFuxiIpeLtmF),  QCOM_CAM_ICP_PROG_GENERIC);
-    PIPE_SET_CDM_PROG(0x0AB8U, 2U, 0U, bl_iova + 0x2200U, (uint32_t)sizeof(kFuxiIpeLtm4),  QCOM_CAM_ICP_PROG_GENERIC);
-    PIPE_SET_CDM_PROG(0x0AF0U, 2U, 0U, bl_iova + 0x2400U, (uint32_t)sizeof(kFuxiIpeLtm16), QCOM_CAM_ICP_PROG_GENERIC);
-    PIPE_SET_CDM_PROG(0x0B28U, 2U, 0U, bl_iova + 0x2600U, 0xE8U,  QCOM_CAM_ICP_PROG_SKIP);
-    PIPE_SET_CDM_PROG(0x0D48U, 2U, 0U, bl_iova + 0x0E00U, (uint32_t)sizeof(kFuxiIpeAnrF),  0x42U);
-    PIPE_SET_CDM_PROG(0x0D80U, 2U, 0U, bl_iova + 0x1400U, (uint32_t)sizeof(kFuxiIpeAnr4),  0x42U);
-    PIPE_SET_CDM_PROG(0x0DB8U, 2U, 0U, bl_iova + 0x1A00U, (uint32_t)sizeof(kFuxiIpeAnr16), 0x42U);
-    PIPE_SET_CDM_PROG(0x0DF0U, 2U, 0U, bl_iova + 0x2600U, 0x5DCU, QCOM_CAM_ICP_PROG_SKIP);
-    PIPE_SET_CDM_PROG(0x0E28U, 2U, 0U, bl_iova + 0x2600U, 0x234U, QCOM_CAM_ICP_PROG_SKIP);
-    PIPE_SET_CDM_PROG(0x0E60U, 2U, 0U, bl_iova + 0x2600U, 0x234U, QCOM_CAM_ICP_PROG_SKIP);
-    PIPE_SET_CDM_PROG(0x0E98U, 2U, 0U, bl_iova + 0x2600U, 0x234U, QCOM_CAM_ICP_PROG_SKIP);
-    PIPE_SET_CDM_PROG(0x0ED0U, 2U, 0U, bl_iova + 0x2600U, 0x234U, QCOM_CAM_ICP_PROG_SKIP);
+    PIPE_SET_CDM_PROG(0x0370U, 1U, 0U, bl_iova + 0x2600U, 0x120U, QCOM_CAM_ICP_PROG_SKIP);
+    PIPE_SET_CDM_PROG(0x03C0U, 1U, 0U, bl_iova + 0x2600U, 0x120U, QCOM_CAM_ICP_PROG_SKIP);
+    PIPE_SET_CDM_PROG(0x0410U, 1U, 0U, bl_iova + 0x2600U, 0x120U, QCOM_CAM_ICP_PROG_SKIP);
+    PIPE_SET_CDM_PROG(0x0A80U, 1U, 0U, bl_iova + 0x2000U, (uint32_t)sizeof(kFuxiIpeLtmF),   QCOM_CAM_ICP_PROG_GENERIC);
+    PIPE_SET_CDM_PROG(0x0AB8U, 1U, 0U, bl_iova + 0x2200U, (uint32_t)sizeof(kFuxiIpeLtm4),   QCOM_CAM_ICP_PROG_GENERIC);
+    PIPE_SET_CDM_PROG(0x0AF0U, 1U, 0U, bl_iova + 0x2400U, (uint32_t)sizeof(kFuxiIpeLtm16),  QCOM_CAM_ICP_PROG_GENERIC);
+    PIPE_SET_CDM_PROG(0x0B28U, 1U, 0U, bl_iova + 0x2600U, 0xE8U,  QCOM_CAM_ICP_PROG_SKIP);
+    PIPE_SET_CDM_PROG(0x0D48U, 1U, 0U, bl_iova + 0x0E00U, (uint32_t)sizeof(kFuxiIpeAnrF),   0x42U);
+    PIPE_SET_CDM_PROG(0x0D80U, 1U, 0U, bl_iova + 0x1400U, (uint32_t)sizeof(kFuxiIpeAnr4),   0x42U);
+    PIPE_SET_CDM_PROG(0x0DB8U, 1U, 0U, bl_iova + 0x1A00U, (uint32_t)sizeof(kFuxiIpeAnr16),  0x42U);
+    PIPE_SET_CDM_PROG(0x0DF0U, 1U, 0U, bl_iova + 0x2600U, 0x5DCU, QCOM_CAM_ICP_PROG_SKIP);
+    PIPE_SET_CDM_PROG(0x0E28U, 1U, 0U, bl_iova + 0x2600U, 0x234U, QCOM_CAM_ICP_PROG_SKIP);
+    PIPE_SET_CDM_PROG(0x0E60U, 1U, 0U, bl_iova + 0x2600U, 0x234U, QCOM_CAM_ICP_PROG_SKIP);
+    PIPE_SET_CDM_PROG(0x0E98U, 1U, 0U, bl_iova + 0x2600U, 0x234U, QCOM_CAM_ICP_PROG_SKIP);
+    PIPE_SET_CDM_PROG(0x0ED0U, 1U, 0U, bl_iova + 0x2600U, 0x234U, QCOM_CAM_ICP_PROG_SKIP);
     #undef PIPE_SET_CDM_PROG
 
     /* 3. Build Multi-Output IPE Config, IQ Blob, Striping Blob, and FrameProcess Packet */
