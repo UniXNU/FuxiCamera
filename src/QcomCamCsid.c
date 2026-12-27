@@ -15,7 +15,7 @@ int qcom_cam_csid_reset_ex(const QcomCamOps *ops, uint32_t region, int is_lite,
 
     const uint32_t bd_offset = is_lite ? CSID780_LITE_BUF_DONE_SHIFT : CSID780_FULL_BUF_DONE_SHIFT;
     uint32_t bd_mask  = buf_done_mask;
-    uint32_t top_mask = CSID780_TOP_IRQ_RESET_DONE;
+    uint32_t top_mask = CSID780_TOP_IRQ_RESET_DONE | (is_lite ? 0U : CSID780_TOP_IRQ_EXTRA_FULL);
     if (enable_ipp) top_mask |= CSID780_TOP_IRQ_IPP | CSID780_TOP_IRQ_RX;
     if (enable_ppp) top_mask |= CSID780_TOP_IRQ_PPP | CSID780_TOP_IRQ_RX;
     for (uint8_t r = 0U; r < 4U; r++) {
@@ -24,15 +24,11 @@ int qcom_cam_csid_reset_ex(const QcomCamOps *ops, uint32_t region, int is_lite,
             top_mask |= CSID780_TOP_IRQ_RDI(r);
         }
     }
-    if (bd_mask != 0U) {
+    if (bd_mask != 0U || !is_lite) {
         top_mask |= CSID780_TOP_IRQ_BUF_DONE;
     }
 
-    const uint32_t pxl_irq_mask = CSID780_PATH_IRQ_SOF |
-                                  CSID780_PATH_IRQ_EOF |
-                                  CSID780_PATH_IRQ_EPOCH0 |
-                                  CSID780_PATH_IRQ_FIFO_OVERFLOW |
-                                  CSID780_PATH_IRQ_RUP_DONE;
+    const uint32_t pxl_irq_mask = CSID780_PATH_IRQ_MASTER_MASK;
 
     ops->wr32(ops->ctx, region, CSID780_TOP_IRQ_CLEAR, top_mask);
     ops->wr32(ops->ctx, region, CSID780_IRQ_CMD, CSID780_IRQ_CMD_CLEAR);
@@ -57,7 +53,8 @@ int qcom_cam_csid_reset_ex(const QcomCamOps *ops, uint32_t region, int is_lite,
     }
 
     ops->wr32(ops->ctx, region, CSID780_RST_CFG, CSID780_RST_LOCATION | CSID780_RST_MODE);
-    ops->wr32(ops->ctx, region, CSID780_RST_CMD, CSID780_SELECT_HW_RST | CSID780_SELECT_IRQ_RST);
+    ops->wr32(ops->ctx, region, CSID780_RST_CMD,
+              is_lite ? (CSID780_SELECT_HW_RST | CSID780_SELECT_IRQ_RST) : CSID780_SELECT_SW_RST);
 
     int ok = 0;
     for (uint32_t t = 0U; t < 200U; t++) {
@@ -133,7 +130,9 @@ int qcom_cam_csid_configure_pxl(const QcomCamOps *ops, uint32_t region, uint8_t 
                                 : 0U;
     const uint32_t full_w = (cfg->full_width  != 0U) ? (uint32_t)cfg->full_width  : width;
     const uint32_t full_h = (cfg->full_height != 0U) ? (uint32_t)cfg->full_height : height;
-    const uint32_t epoch0 = (cfg->epoch0_line != 0U) ? (uint32_t)cfg->epoch0_line : (height / 2U);
+    const uint32_t epoch0 = (cfg->epoch0_line != 0U)
+                                ? (uint32_t)cfg->epoch0_line
+                                : ((height > 1U) ? ((height / 2U) - 1U) : 0U);
 
     if (cfg->h_crop_en) {
         ops->wr32(ops->ctx, region, CSID780_PXL_H_CROP(base), h_crop);
@@ -168,14 +167,12 @@ int qcom_cam_csid_configure_pxl(const QcomCamOps *ops, uint32_t region, uint8_t 
         ops->wr32(ops->ctx, region, CSID780_PXL_CFG0(base), cfg0);
     }
     ops->wr32(ops->ctx, region, CSID780_PXL_ERR_REC_CFG0(base), CSID780_PXL_ERR_REC_CFG0_DEF);
-    /* Exact Xiaomi 13 camera.ko cam_ife_csid_ver2_init_config_pxl_path:
-     *   CAMIF_FRAME_CFG, EPOCH0[15:0], IRQ_SUB, FMT_MEAS.
-     *   FRM_DROP_PAT (0x0374) & FRM_DROP_PER (0x0378) MUST remain 0 (writing 0xFFFFFFFF to 0x0374
-     *   breaks CAMIF_SOF/RUP_DONE and triggers CSID ERROR_PIX_COUNT 0x2000 on SM8550 silicon!). */
+    /* Exact live Xiaomi 13 camera.ko & TWRP MMIO trace across all 4 sensors / 14 modes:
+     *   CAMIF_FRAME_CFG = bayer_hw<<24, EPOCH_IRQ_CFG = epoch0<<16 (bits[31:16] = EPOCH0!),
+     *   IRQ_SUB_PAT = 1, IRQ_SUB_PER = 0, FMT_MEAS_CFG0 = 0x1F, FMT_MEAS_CFG1 = (full_h<<16)|full_w.
+     *   FRM_DROP_PAT (0x0374) & FRM_DROP_PER (0x0378) are never written via MMIO (reset = 0). */
     ops->wr32(ops->ctx, region, CSID780_PXL_CAMIF_FRM_CFG(base), ((uint32_t)(cfg->bayer_hw & 0x7U)) << 24);
-    ops->wr32(ops->ctx, region, CSID780_PXL_EPOCH_IRQ_CFG(base), epoch0 & 0xFFFFU);
-    ops->wr32(ops->ctx, region, CSID780_PXL_FRM_DROP_PAT(base), 0U);
-    ops->wr32(ops->ctx, region, CSID780_PXL_FRM_DROP_PER(base), 0U);
+    ops->wr32(ops->ctx, region, CSID780_PXL_EPOCH_IRQ_CFG(base), (epoch0 & 0xFFFFU) << 16);
     ops->wr32(ops->ctx, region, CSID780_PXL_IRQ_SUB_PAT(base), 1U);
     ops->wr32(ops->ctx, region, CSID780_PXL_IRQ_SUB_PER(base), 0U);
     if (full_w != 0U && full_h != 0U) {
@@ -184,14 +181,20 @@ int qcom_cam_csid_configure_pxl(const QcomCamOps *ops, uint32_t region, uint8_t 
                   ((full_h & 0xFFFFU) << 16) | (full_w & 0xFFFFU));
     }
 
+    const uint32_t path_irq_mask = (cfg->dual_sync_mode == 2U)
+                                       ? CSID780_PATH_IRQ_SLAVE_MASK
+                                       : CSID780_PATH_IRQ_MASTER_MASK;
+    ops->wr32(ops->ctx, region, cfg->is_ppp ? CSID780_PPP_IRQ_MASK : CSID780_IPP_IRQ_MASK, path_irq_mask);
+
     uint32_t ctrl_base = 0U;
     if (cfg->dual_sync_mode == 1U)      ctrl_base = CSID780_PXL_CTRL_SYNC_MASTER; /* 0x08 */
     else if (cfg->dual_sync_mode == 2U) ctrl_base = CSID780_PXL_CTRL_SYNC_SLAVE;  /* 0x0C */
     ops->wr32(ops->ctx, region, CSID780_PXL_CTRL(base), ctrl_base);
 
-    if (enable && cfg->dual_sync_mode != 2U) {
+    if (enable) {
         ops->wr32(ops->ctx, region, CSID780_RUP_AUP_CMD,
-                  cfg->is_ppp ? CSID780_RUP_AUP_PPP : CSID780_RUP_AUP_IPP);
+                  (cfg->dual_sync_mode == 2U) ? 0U
+                                              : (cfg->is_ppp ? CSID780_RUP_AUP_PPP : CSID780_RUP_AUP_IPP));
     }
 
     if (configure_rx) {
@@ -207,6 +210,10 @@ int qcom_cam_csid_configure_pxl(const QcomCamOps *ops, uint32_t region, uint8_t 
         ops->wr32(ops->ctx, region, CSID780_RX_IRQ_CLEAR, 0x0FFFFFFFU);
         ops->wr32(ops->ctx, region, CSID780_IRQ_CMD, CSID780_IRQ_CMD_CLEAR);
         ops->wr32(ops->ctx, region, CSID780_RX_IRQ_MASK, CSID780_RX_IRQ_ERR_MASK);
+        /* Mandatory live Xiaomi 13 RX_CAPTURE_CTRL (+0x0208): 0x02B002B5 (C-PHY) / 0x000002B1 (D-PHY) */
+        const uint32_t dt = (uint32_t)(cfg->data_type & 0x3FU);
+        const uint32_t rx_cap = cfg->is_cphy ? ((dt << 20) | (dt << 4) | 0x5U) : ((dt << 4) | 0x1U);
+        ops->wr32(ops->ctx, region, CSID780_RX_CAPTURE_CTRL, rx_cap);
     }
 
     if (enable && cfg->dual_sync_mode != 2U) {

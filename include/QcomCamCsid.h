@@ -16,6 +16,7 @@ extern "C" {
 #define CSID780_RST_LOCATION          (1U << 4)
 #define CSID780_RST_CMD               0x0010U
 #define CSID780_SELECT_HW_RST         (1U << 0)
+#define CSID780_SELECT_SW_RST         (1U << 1) /* Verified 0x2 in 14/14 live Xiaomi 13 Full CSID resets */
 #define CSID780_SELECT_IRQ_RST        (1U << 2)
 #define CSID780_IRQ_CMD               0x0014U
 #define CSID780_IRQ_CMD_CLEAR         (1U << 0)
@@ -44,8 +45,9 @@ extern "C" {
 #define CSID780_TOP_IRQ_RDI_SHIFT     8U
 #define CSID780_TOP_IRQ_RDI(i)        (1U << (CSID780_TOP_IRQ_RDI_SHIFT + (i)))
 /* Verified verbatim in Xiaomi 13 camera.ko cam_ife_csid_780_cmn_reg_info+0x264 = 0x2000
- * and cam_ife_csid_ver2_start (0x83b48): TOP_IRQ bit 13 routes BUF_DONE (0x008C) to CSID IRQ! */
+ * and live TWRP MMIO trace (CSID1/2 +0x0080 = 0x00182017): TOP_IRQ bit 13 routes BUF_DONE. */
 #define CSID780_TOP_IRQ_BUF_DONE      (1U << 13)
+#define CSID780_TOP_IRQ_EXTRA_FULL    0x00180002U /* Live golden bits 1, 19, 20 on Full CSID780 */
 #define CSID780_TOP_IRQ_MASK          0x0080U
 #define CSID780_TOP_IRQ_CLEAR         0x0084U
 
@@ -91,6 +93,9 @@ extern "C" {
 #define CSID780_PATH_IRQ_EPOCH1        (1U << 22) /* 0x00400000 CAMIF_EPOCH1 */
 #define CSID780_PATH_IRQ_RUP_DONE      (1U << 23) /* 0x00800000 RUP_DONE */
 #define CSID780_RDI_IRQ_RUP_DONE       CSID780_PATH_IRQ_RUP_DONE
+/* Exact live Xiaomi 13 CSID780 IPP_IRQ_MASK (+0x00B0) verified across all 4 cameras & 14 modes */
+#define CSID780_PATH_IRQ_MASTER_MASK   0x10B8601FU
+#define CSID780_PATH_IRQ_SLAVE_MASK    0x10186007U
 
 #define CSID780_RX_CFG0               0x0200U
 #define CSID780_RX_CFG0_PHY_MODE_CPHY (1U << 24)
@@ -98,6 +103,8 @@ extern "C" {
 #define CSID780_RX_CFG1_ECC_EN        (1U << 0)
 #define CSID780_RX_CFG1_VC_MODE       (1U << 2)
 #define CSID780_RX_CFG1_MISR_EN       (1U << 6)
+/* Exact live Xiaomi 13 CSID780 RX_CAPTURE_CTRL (+0x0208): 0x02B002B5 (C-PHY) / 0x000002B1 (D-PHY) */
+#define CSID780_RX_CAPTURE_CTRL       0x0208U
 #define CSID780_RX_IRQ_ERR_MASK       0x01BFB800U /* fatal(0x19FA800) | part_fatal(0x1000) | non_fatal(0x200000) */
 #define CSID780_RX_TOTAL_PKTS_RCVD    0x0240U
 

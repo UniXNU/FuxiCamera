@@ -307,7 +307,7 @@ static void test_smmu_4cb_driver(void)
     for (uint32_t k = 0U; k < 9U; k++) {
         assert(smmu->sid_smr_slot[k] == exp_slots[k]);
         assert(hw.smr[exp_slots[k]] == (0x80000000U | exp_sids[k]));
-        assert(hw.s2cr[exp_slots[k]] == exp_cbs[k]);
+        assert(hw.s2cr[exp_slots[k]] == (QCOM_CAM_SMMU_S2CR_SHCFG_NSH | exp_cbs[k]));
     }
 
     /* Non-coherent table walk clean_pt_page MUST occur BEFORE first SCTLR.M=1! */
@@ -1306,7 +1306,8 @@ static void test_csid2_ipp_ppp_and_qtimer(void)
     assert(hw.regs[CSID780_PXL_FMT_MEAS_CFG0(CSID780_IPP_BASE) / 4U] == CSID780_PXL_FMT_MEAS_CFG0_EN);
     assert(hw.regs[CSID780_PXL_FMT_MEAS_CFG1(CSID780_IPP_BASE) / 4U] == ((2464U << 16) | 4384U));
     assert(hw.regs[CSID780_PXL_CTRL(CSID780_IPP_BASE) / 4U] == CSID780_PXL_CTRL_RESUME_FRAME);
-    assert(hw.regs[CSID780_PXL_EPOCH_IRQ_CFG(CSID780_IPP_BASE) / 4U] == 1232U);
+    assert(hw.regs[CSID780_RX_CAPTURE_CTRL / 4U] == 0x02B002B5U);
+    assert(hw.regs[CSID780_PXL_EPOCH_IRQ_CFG(CSID780_IPP_BASE) / 4U] == (1231U << 16));
     assert(hw.regs[CSID780_PXL_CAMIF_FRM_CFG(CSID780_IPP_BASE) / 4U] == 0U);
     assert(hw.regs[CSID780_PXL_FRM_DROP_PAT(CSID780_IPP_BASE) / 4U] == 0U);
     assert(hw.regs[CSID780_RUP_AUP_CMD / 4U] == CSID780_RUP_AUP_IPP);

@@ -621,7 +621,8 @@ int qcom_cam_smmu_init(QcomCamSmmu *smmu, const QcomCamOps *ops, const QcomCamSm
     for (uint32_t k = 0U; k < QCOM_CAM_SMMU_SID_COUNT; k++) {
         const uint32_t slot = (uint32_t)free_smrs[k];
         const uint32_t cb_i = (uint32_t)smmu->domains[kCamSmmuSids[k].cb_id].cb_idx;
-        const uint32_t s2cr = (QCOM_CAM_SMMU_S2CR_TYPE_TRANS << QCOM_CAM_SMMU_S2CR_TYPE_SHIFT) | cb_i;
+        const uint32_t s2cr = (QCOM_CAM_SMMU_S2CR_TYPE_TRANS << QCOM_CAM_SMMU_S2CR_TYPE_SHIFT) |
+                              QCOM_CAM_SMMU_S2CR_SHCFG_NSH | cb_i;
         const uint32_t smr  = QCOM_CAM_SMMU_SMR_VALID | ((uint32_t)kCamSmmuSids[k].sid & QCOM_CAM_SMMU_SMR_ID_MASK);
 
         smmu_wr32(ops, QCOM_CAM_SMMU_GR0_S2CR(slot), s2cr);

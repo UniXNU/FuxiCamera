@@ -234,8 +234,11 @@ const QcomCamCsiphyReg *qcom_cam_csiphy_fuxi_cphy_regs(uint32_t *out_count)
 void qcom_cam_csiphy_enable_cphy(const QcomCamOps *ops, uint32_t region)
 {
     if (!ops) return;
+    /* Exact live Xiaomi 13 CSIPHY2 C-PHY start sequence (mmio_trace_imx800_dual.txt L6428..L6550):
+     *   CMN_CTRL_0 = 0x01 -> CMN_CTRL_5 = 0x2A -> 109 trio regs -> IRQ masks -> CMN_CTRL_0 = 0x0E */
     ops->wr32(ops->ctx, region, CSIPHY_SM8550_CMN_CTRL(0U), 0x01U);
     sensor_uwait(ops, 2U);
+    ops->wr32(ops->ctx, region, CSIPHY_SM8550_CMN_CTRL(5U), 0x2AU);
     const uint32_t count = (uint32_t)(sizeof(kFuxiImx800CphyRegs) / sizeof(kFuxiImx800CphyRegs[0]));
     for (uint32_t i = 0U; i < count; i++) {
         ops->wr32(ops->ctx, region, kFuxiImx800CphyRegs[i].addr, (uint32_t)kFuxiImx800CphyRegs[i].val);
@@ -243,7 +246,6 @@ void qcom_cam_csiphy_enable_cphy(const QcomCamOps *ops, uint32_t region)
             sensor_uwait(ops, kFuxiImx800CphyRegs[i].delay_us);
         }
     }
-    ops->wr32(ops->ctx, region, CSIPHY_SM8550_CMN_CTRL(5U), 0x2AU);
     ops->wr32(ops->ctx, region, CSIPHY_SM8550_CMN_CTRL(0U), 0x0EU);
     sensor_msleep(ops, 4U);
 }
