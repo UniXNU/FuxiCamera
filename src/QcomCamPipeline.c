@@ -1203,6 +1203,23 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
     mo->input_full.uv_meta_iova     = mo->input_full.y_data_iova + lay->y_data_size;
     mo->input_full.uv_data_iova     = mo->input_full.uv_meta_iova + lay->uv_meta_size;
 
+    /* Official Xiaomi 13 3-pass (DS16->DS4->FULL) PD_10 pyramid inputs from IFE WM2/WM3 */
+    if (!use_bps_tp10 && hw->bufs.stats_iova != 0ULL && lay->width >= 16U && lay->height >= 16U) {
+        QcomCamIfe780DsLayout dsl;
+        if (qcom_cam_ife780_calc_ds_layout(lay->width, lay->height, &dsl) == 0) {
+            mo->input_ds4.width     = dsl.ds4_w;
+            mo->input_ds4.height    = dsl.ds4_h;
+            mo->input_ds4.stride    = dsl.ds4_stride;
+            mo->input_ds4.scanline  = dsl.ds4_scanlines;
+            mo->input_ds4.iova      = (uint32_t)(hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_VID_DS4);
+            mo->input_ds16.width    = dsl.ds16_w;
+            mo->input_ds16.height   = dsl.ds16_h;
+            mo->input_ds16.stride   = dsl.ds16_stride;
+            mo->input_ds16.scanline = dsl.ds16_scanlines;
+            mo->input_ds16.iova     = (uint32_t)(hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_VID_DS16);
+        }
+    }
+
     if (target && target->y_iova != 0ULL && target->uv_iova != 0ULL) {
         uint32_t disp_y_scan = target->height;
         if (target->uv_iova > target->y_iova && target->y_stride > 0U) {
@@ -1694,20 +1711,30 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         arr_iq->programs[0].uID         = 0U;
     }
     if (gold_cdm) {
-        /* +0x0198: PostLtm (1 entry: kGoldenPostLtm0, 0x2c4 B, type=0x48)
-         * +0x0350: ICA2    (1 entry: 0x24 B zeroed, type=0xFF SKIP) */
-        QcomCamIcpCdmProgramArray *arr_post = (QcomCamIcpCdmProgramArray *)(void *)(hw->bufs.icp_work_va + off_arr_iq + 0x0198U);
-        arr_post->numPrograms             = 1U;
-        arr_post->programs[0].base        = hw->bufs.icp_work_iova + off_cdm_iq + 0x0400U;
+        /* Official Xiaomi 13 R21/R26 3-pass CDMProgramArray table (relative to off_arr_iq). */
+        uint8_t *arr_base_va = hw->bufs.icp_work_va + off_arr_iq;
+        const uint32_t skip_bl_iova = hw->bufs.icp_work_iova + off_cdm_iq + 0x0800U;
+        QcomCamIcpCdmProgramArray *arr_post = (QcomCamIcpCdmProgramArray *)(void *)(arr_base_va + 0x0198U);
+        arr_post->numPrograms               = 1U;
+        arr_post->programs[0].base          = hw->bufs.icp_work_iova + off_cdm_iq + 0x0400U;
         arr_post->programs[0].lenAndReserved = QCOM_CAM_ICP_CDM_PACK_LEN((uint32_t)sizeof(kGoldenPostLtm0));
-        arr_post->programs[0].programType = QCOM_CAM_ICP_PROG_GENERIC;
-        arr_post->programs[0].uID         = 0U;
-        QcomCamIcpCdmProgramArray *arr_ica2 = (QcomCamIcpCdmProgramArray *)(void *)(hw->bufs.icp_work_va + off_arr_iq + 0x0350U);
-        arr_ica2->numPrograms             = 1U;
-        arr_ica2->programs[0].base        = hw->bufs.icp_work_iova + off_cdm_iq + 0x0800U;
-        arr_ica2->programs[0].lenAndReserved = QCOM_CAM_ICP_CDM_PACK_LEN(0x24U);
-        arr_ica2->programs[0].programType = QCOM_CAM_ICP_PROG_SKIP;
-        arr_ica2->programs[0].uID         = 0U;
+        arr_post->programs[0].programType   = QCOM_CAM_ICP_PROG_GENERIC;
+        arr_post->programs[0].uID           = 0U;
+        /* Unused arrays explicitly marked SKIP (0xFF) matching live R26 ARR_* */
+        static const uint16_t kSkipArrOffs[16] QCOM_CAM_RO_DATA = {
+            0x0350U, 0x0370U, 0x03C0U, 0x0410U,
+            0x0A80U, 0x0AB8U, 0x0AF0U, 0x0B28U,
+            0x0D48U, 0x0D80U, 0x0DB8U, 0x0DF0U,
+            0x0E28U, 0x0E60U, 0x0E98U, 0x0ED0U,
+        };
+        for (uint32_t ki = 0U; ki < 16U; ki++) {
+            QcomCamIcpCdmProgramArray *as = (QcomCamIcpCdmProgramArray *)(void *)(arr_base_va + kSkipArrOffs[ki]);
+            as->numPrograms                = 1U;
+            as->programs[0].base           = skip_bl_iova;
+            as->programs[0].lenAndReserved = QCOM_CAM_ICP_CDM_PACK_LEN(0x24U);
+            as->programs[0].programType    = QCOM_CAM_ICP_PROG_SKIP;
+            as->programs[0].uID            = 0U;
+        }
     }
 
     /* 3. Build Multi-Output IPE Config, IQ Blob, Striping Blob, and FrameProcess Packet */
@@ -1743,7 +1770,8 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     scfg.video_height    = target->video_height;
     scfg.app_width       = target->app_width;
     scfg.app_height      = target->app_height;
-    scfg.num_passes      = (dbgf_ipe & QCOM_CAM_DBG_IPE_4PASS) ? 4U : 1U;
+    /* Official Xiaomi 13 Titan 780 topology: 3-pass (DS16 -> DS4 -> FULL) across all 4 cameras (R23/R26/R27). */
+    scfg.num_passes      = (dbgf_ipe & QCOM_CAM_DBG_IPE_4PASS) ? 4U : 3U;
     scfg.ica_rotation_en = iqp.ica_rotation_en;
     scfg.lightweight_ipe = (m->max_fps >= 60U) ? 1U : 0U;
     scfg.ubwc_output     = 0U;

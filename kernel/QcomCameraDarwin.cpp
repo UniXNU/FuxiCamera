@@ -3461,13 +3461,19 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
                 if ((dst[k] & 0xFF000000u) == 0x01000000u) dst[k + 1u] = dmi_iova;
             }
         };
-        memcpy(bl_va + 0x0000u, kM14Pre0, sizeof(kM14Pre0));
+        memcpy(bl_va + 0x0000u, kM14Pre0,  sizeof(kM14Pre0));
         copy_dmi_bl(0x0200u, kM14Pre2, static_cast<uint32_t>(sizeof(kM14Pre2) / 4u));
-        memcpy(bl_va + 0x0400u, kM14Pst0, sizeof(kM14Pst0));
+        memcpy(bl_va + 0x0400u, kM14Pst0,  sizeof(kM14Pst0));
         copy_dmi_bl(0x0A00u, kM14Pst2, static_cast<uint32_t>(sizeof(kM14Pst2) / 4u));
         copy_dmi_bl(0x0C00u, kM14Pst4, static_cast<uint32_t>(sizeof(kM14Pst4) / 4u));
         copy_dmi_bl(0x0E00u, kM14Ic1,  static_cast<uint32_t>(sizeof(kM14Ic1) / 4u));
-        /* Populate CDMProgramArrays at exact R21 offsets relative to cb_iova */
+        memcpy(bl_va + 0x1000u, kM14AnrF,  sizeof(kM14AnrF));
+        memcpy(bl_va + 0x1800u, kM14Anr4,  sizeof(kM14Anr4));
+        memcpy(bl_va + 0x2000u, kM14Anr16, sizeof(kM14Anr16));
+        memcpy(bl_va + 0x2800u, kM14LtmF,  sizeof(kM14LtmF));
+        memcpy(bl_va + 0x2A00u, kM14Ltm4,  sizeof(kM14Ltm4));
+        memcpy(bl_va + 0x2C00u, kM14Ltm16, sizeof(kM14Ltm16));
+        /* Populate CDMProgramArrays at exact R21/R26 offsets & programTypes relative to cb_iova */
         auto set_prog = [&](uint32_t arr_off, uint32_t nprog, uint32_t idx, uint32_t base, uint32_t blen, uint32_t ptype) {
             uint32_t *a = reinterpret_cast<uint32_t *>(cb_va + arr_off);
             a[1] = nprog;
@@ -3475,20 +3481,28 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             a[3 + idx * 3u] = QCOM_CAM_ICP_CDM_PACK_LEN(blen);
             a[4 + idx * 3u] = ptype;
         };
-        set_prog(0x100u, 4u, 0u, bl_iova + 0x0000u, static_cast<uint32_t>(sizeof(kM14Pre0)), 0x48u);
-        set_prog(0x100u, 4u, 2u, bl_iova + 0x0200u, static_cast<uint32_t>(sizeof(kM14Pre2)), 0xFFu);
-        set_prog(0x198u, 5u, 0u, bl_iova + 0x0400u, static_cast<uint32_t>(sizeof(kM14Pst0)), 0x48u);
-        set_prog(0x198u, 5u, 2u, bl_iova + 0x0A00u, static_cast<uint32_t>(sizeof(kM14Pst2)), 0x12u);
-        set_prog(0x198u, 5u, 4u, bl_iova + 0x0C00u, static_cast<uint32_t>(sizeof(kM14Pst4)), 0x13u);
-        set_prog(0x330u, 1u, 0u, bl_iova + 0x0E00u, static_cast<uint32_t>(sizeof(kM14Ic1)),  0xFFu);
-        set_prog(0x350u, 1u, 0u, bl_iova + 0x1000u, 0x24u, 0xFFu);
-        set_prog(0x370u, 3u, 0u, bl_iova + 0x1000u, 0x120u, 0xFFu);
-        set_prog(0x3c0u, 3u, 0u, bl_iova + 0x1000u, 0x120u, 0xFFu);
-        set_prog(0x410u, 3u, 0u, bl_iova + 0x1000u, 0x120u, 0xFFu);
-        set_prog(0xa80u, 2u, 0u, bl_iova + 0x1000u, 0xE8u, 0xFFu);
-        set_prog(0xab8u, 2u, 0u, bl_iova + 0x1000u, 0xE8u, 0xFFu);
-        set_prog(0xaf0u, 2u, 0u, bl_iova + 0x1000u, 0xE8u, 0xFFu);
-        set_prog(0xb28u, 2u, 0u, bl_iova + 0x1000u, 0xE8u, 0xFFu);
+        set_prog(0x100u, 4u, 0u, bl_iova + 0x0000u, static_cast<uint32_t>(sizeof(kM14Pre0)),  0x48u);
+        set_prog(0x100u, 4u, 2u, bl_iova + 0x0200u, static_cast<uint32_t>(sizeof(kM14Pre2)),  0xFFu);
+        set_prog(0x198u, 5u, 0u, bl_iova + 0x0400u, static_cast<uint32_t>(sizeof(kM14Pst0)),  0x48u);
+        set_prog(0x198u, 5u, 2u, bl_iova + 0x0A00u, static_cast<uint32_t>(sizeof(kM14Pst2)),  0x12u);
+        set_prog(0x198u, 5u, 4u, bl_iova + 0x0C00u, static_cast<uint32_t>(sizeof(kM14Pst4)),  0x13u);
+        set_prog(0x330u, 1u, 0u, bl_iova + 0x0E00u, static_cast<uint32_t>(sizeof(kM14Ic1)),   0xFFu);
+        set_prog(0x350u, 1u, 0u, bl_iova + 0x3000u, 0x24u, 0xFFu);
+        set_prog(0x370u, 3u, 0u, bl_iova + 0x3000u, 0x120u, 0xFFu);
+        set_prog(0x3c0u, 3u, 0u, bl_iova + 0x3000u, 0x120u, 0xFFu);
+        set_prog(0x410u, 3u, 0u, bl_iova + 0x3000u, 0x120u, 0xFFu);
+        set_prog(0xa80u, 2u, 0u, bl_iova + 0x2800u, static_cast<uint32_t>(sizeof(kM14LtmF)),  0x48u);
+        set_prog(0xab8u, 2u, 0u, bl_iova + 0x2A00u, static_cast<uint32_t>(sizeof(kM14Ltm4)),  0x48u);
+        set_prog(0xaf0u, 2u, 0u, bl_iova + 0x2C00u, static_cast<uint32_t>(sizeof(kM14Ltm16)), 0x48u);
+        set_prog(0xb28u, 2u, 0u, bl_iova + 0x3000u, 0xE8u, 0xFFu);
+        set_prog(0xd48u, 2u, 0u, bl_iova + 0x1000u, static_cast<uint32_t>(sizeof(kM14AnrF)),  0x42u);
+        set_prog(0xd80u, 2u, 0u, bl_iova + 0x1800u, static_cast<uint32_t>(sizeof(kM14Anr4)),  0x42u);
+        set_prog(0xdb8u, 2u, 0u, bl_iova + 0x2000u, static_cast<uint32_t>(sizeof(kM14Anr16)), 0x42u);
+        set_prog(0xdf0u, 2u, 0u, bl_iova + 0x3000u, 0x5DCu, 0xFFu);
+        set_prog(0xe28u, 2u, 0u, bl_iova + 0x3000u, 0x234u, 0xFFu);
+        set_prog(0xe60u, 2u, 0u, bl_iova + 0x3000u, 0x234u, 0xFFu);
+        set_prog(0xe98u, 2u, 0u, bl_iova + 0x3000u, 0x234u, 0xFFu);
+        set_prog(0xed0u, 2u, 0u, bl_iova + 0x3000u, 0x234u, 0xFFu);
         /* Zero DS4/DS16/OUT_DISPLAY slices in tp10[0] (keep IN_FULL zero/valid UBWC4 solid tile) */
         memset(tva, 0, 0xAC0000u);
         /* Populate exact R21 FP with relocated SHARED ptrs and real IOVA>>8 buf ptrs */
@@ -3530,11 +3544,13 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         }
         QcomCamSmmuFaultInfo fi{};
         (void)qcom_cam_smmu_read_fault(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_ICP, 0, &fi);
+        const uint32_t *out_y = reinterpret_cast<const uint32_t *>(tva + 0x6A0000u);
         snprintf(out, cap,
-            "M14 REPLAY: cfg_rc=%d cfg_err=%#x sreq=%#x creq=%#x sub_rc=%d done=%u->%u done_err=%#x smmu=%#x/%#x/%#x far=%#llx\n",
+            "M14 REPLAY: cfg_rc=%d cfg_err=%#x sreq=%#x creq=%#x sub_rc=%d done=%u->%u done_err=%#x outY=%08x/%08x/%08x/%08x smmu=%#x/%#x/%#x far=%#llx\n",
             cfg_rc, cfg_err, sreq, creq, sub_rc, d0,
             __atomic_load_n(&gCam.pipe.dbg_ipe_done_cnt, __ATOMIC_ACQUIRE),
             __atomic_load_n(&gCam.pipe.dbg_ipe_done_err, __ATOMIC_ACQUIRE),
+            out_y[0], out_y[1], out_y[2], out_y[3],
             fi.fsr, fi.fsynr0, fi.fsynr1, static_cast<unsigned long long>(fi.far));
         return 0;
     }

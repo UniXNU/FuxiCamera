@@ -1549,6 +1549,22 @@ static void ife780_calc_ds_geom(uint32_t full_w, uint32_t full_h,
     g->ds16_stride       = ife780_align_up((ds16_full_y / 2U) * 8U, 256U);
 }
 
+int qcom_cam_ife780_calc_ds_layout(uint32_t full_w, uint32_t full_h, QcomCamIfe780DsLayout *out)
+{
+    if (!out || full_w == 0U || full_h == 0U) return -1;
+    Ife780DsGeom g;
+    ife780_calc_ds_geom(full_w, full_h, NULL, &g);
+    out->ds4_w          = g.ds4_crop_w;
+    out->ds4_h          = g.ds4_h;
+    out->ds4_stride     = g.ds4_stride;
+    out->ds4_scanlines  = ife780_align_up(g.ds4_wm_h, 16U);
+    out->ds16_w         = g.ds16_crop_w;
+    out->ds16_h         = g.ds16_h;
+    out->ds16_stride    = g.ds16_stride;
+    out->ds16_scanlines = ife780_align_up(g.ds16_wm_h, 16U);
+    return 0;
+}
+
 static int ife780_emit_rndclamp_pair_10b(QcomCamCdmBuf *buf, uint32_t rnd_y_base,
                                          uint32_t out_h, uint32_t crop_first_y, uint32_t crop_w)
 {

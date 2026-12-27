@@ -724,15 +724,18 @@ int main()
         assert(fp0->cmdData.frameSets[0].icaGeoParameters.ica1[0].outputHeightPixels == 0U);
 
         const auto *smf0 = reinterpret_cast<const QcomCamIpeStripingOutMultiFrame *>(wslab + QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_STRIPE);
-        assert(smf0->frame.passes[0].mndsPass[0].en == 0U && smf0->frame.passes[0].mndsPass[0].output_l == 0U);
-        assert(smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y].en == 1U &&
-               smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y].output_l == 1080U);
-        assert(smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C].en == 1U &&
-               smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C].output_l == 540U);
-        assert(smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].en == 0U &&
-               smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].output_l == 2160U);
-        assert(smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].en == 1U &&
-               smf0->frame.passes[0].mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].output_l == 1080U);
+        /* Official Xiaomi 13 3-pass (DS16 -> DS4 -> FULL): FULL pass is passes[2]. */
+        assert(smf0->frame.numPassesUsed == 3U);
+        const auto &full_p = smf0->frame.passes[2];
+        assert(full_p.mndsPass[0].en == 0U && full_p.mndsPass[0].output_l == 0U);
+        assert(full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y].en == 1U &&
+               full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y].output_l == 1080U);
+        assert(full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C].en == 1U &&
+               full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C].output_l == 540U);
+        assert(full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].en == 0U &&
+               full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].output_l == 2160U);
+        assert(full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].en == 1U &&
+               full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].output_l == 1080U);
 
         assert(mockIcpCompleteNextFrame(0U));
         assert(mockIcpCompleteNextFrame(0U));

@@ -752,8 +752,20 @@ int      qcom_cam_ife780_compute_stripes(uint32_t in_w, uint32_t in_h,
 int      qcom_cam_ife780_derive_sub_stripe(const QcomCamIfe780StripePlan *master_plan,
                                            uint32_t out_w, uint32_t out_h, int is_ubwc,
                                            QcomCamIfe780StripePlan *out_sub);
+typedef struct QcomCamIfe780DsLayout {
+    uint32_t ds4_w;
+    uint32_t ds4_h;
+    uint32_t ds4_stride;
+    uint32_t ds4_scanlines;
+    uint32_t ds16_w;
+    uint32_t ds16_h;
+    uint32_t ds16_stride;
+    uint32_t ds16_scanlines;
+} QcomCamIfe780DsLayout;
+
 int      qcom_cam_ife780_calc_ubwc_planes(QcomCamIfe780SurfaceFmt fmt, uint32_t width, uint32_t height,
                                           uint32_t linear_stride_align, QcomCamIfe780UbwcLayout *out);
+int      qcom_cam_ife780_calc_ds_layout(uint32_t full_w, uint32_t full_h, QcomCamIfe780DsLayout *out);
 
 /* Chromatix -> Full IFE 780 Fixed-Point Compilers & LUT Packers */
 void     qcom_cam_ife780_compile_bls12(QcomCamSensorId sensor_id, uint32_t analog_gain_q8,
