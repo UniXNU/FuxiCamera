@@ -71,18 +71,6 @@ static const uint16_t kFuxiAsfCompPct[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = 
     QCOM_CAM_FUXI_ASF_RATIO_TELE_PCT,  /* 3: S5K3K1 Tele  -> 100% */
 };
 
-/* 16-phase 4-tap Catmull-Rom bicubic weights in signed Q9 (sum = 512 per phase), packed 2 taps/reg (32 regs). */
-static const uint32_t kIcaBicubicLut32[32] QCOM_CAM_RO_DATA = {
-    0x02000000U, 0x00000000U, 0x01FCFFEBU, 0xFFFE0019U,
-    0x01F0FFDCU, 0xFFF9003BU, 0x01DDFFD1U, 0xFFF4005EU,
-    0x01C4FFCCU, 0xFFEF0081U, 0x01A6FFCAU, 0xFFE900A7U,
-    0x0184FFCCU, 0xFFE400CCU, 0x0160FFD0U, 0xFFE000F0U,
-    0x0138FFD8U, 0xFFDC0114U, 0x0114FFDCU, 0xFFD80138U,
-    0x00F0FFE0U, 0xFFD00160U, 0x00CCFFE4U, 0xFFCC0184U,
-    0x00A7FFE9U, 0xFFCA01A6U, 0x0081FFEFU, 0xFFCC01C4U,
-    0x005EFFF4U, 0xFFD101DDU, 0x003BFFF9U, 0xFFDC01F0U,
-};
-
 /* Gain-adaptive baseline Chromatix V3.5.1 ANR14 & TF22 profiles per sensor (bps_ipe_sfe_spec.md §5.8). */
 typedef struct SensorNrProfile {
     uint16_t anr_y_thr_base;
@@ -746,16 +734,26 @@ int qcom_cam_ipe_emit_ica_cdm(QcomCamCdmBuf *buf, int is_ica2,
         return -1;
     }
 
-    const uint32_t base    = is_ica2 ? QCOM_CAM_IPE_ICA2_BASE : QCOM_CAM_IPE_ICA1_BASE;
     const uint32_t dmi_off = is_ica2 ? QCOM_CAM_IPE_ICA2_DMI_CFG : QCOM_CAM_IPE_ICA1_DMI_CFG;
-    const uint32_t bank0   = is_ica2 ? QCOM_CAM_IPE_ICA2_LUT_BANK0 : QCOM_CAM_IPE_ICA1_LUT_BANK0;
 
     /* 1. Upload ICA411 dual-bank DMI LUTs (Sel 2 = even vertices, Sel 3 = odd vertices, optional Sel 1 persp). */
     const uint32_t grid_bytes = (cfg->grid_geometry == QCOM_CAM_ICA_GRID_GEOM_67X51)
                                     ? QCOM_CAM_ICA_DMI_BANK_BYTES
                                     : (QCOM_CAM_ICA_GRID_35X27_EVEN_PTS * 8U);
+    /* Golden Xiaomi 13 hal3_dump PKT #2 pat[1] ICA1 BL is strictly 0x24 bytes (3 OP_DMI commands):
+     *   Sel 1 persp (0x120 B), Sel 2 grid even (0x3580 B), Sel 3 grid odd (0x3580 B) -> 0x4008.
+     * Golden icp_patches.bin contains ZERO OP_REG_RANDOM commands and ZERO host writes to
+     * 0x4058/0x4060..0x4160 — CAMERA_ICP.elf compiles all ICA411 registers into IPE_FW_CDM. */
+    (void)is_ica2;
+    (void)lut_bank;
+    (void)input_fmt_hw;
+    if (persp_iova != 0U) {
+        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, persp_iova,
+                                  QCOM_CAM_ICA_DMI_PERSP_BYTES, QCOM_CAM_ICA_DMI_SEL_PERSP, dmi_off) != 0) {
+            return -2;
+        }
+    }
     if (dmi_even_iova != 0U) {
-        /* Golden Xiaomi 13 hal3_dump PKT #2 pat[39] uses OP_DMI (0x0121357f), not OP_DMI_64 (0x0B). */
         if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, dmi_even_iova,
                                   grid_bytes, QCOM_CAM_ICA_DMI_SEL_GRID_EVEN, dmi_off) != 0) {
             return -2;
@@ -770,59 +768,7 @@ int qcom_cam_ipe_emit_ica_cdm(QcomCamCdmBuf *buf, int is_ica2,
             return -2;
         }
     }
-    if (persp_iova != 0U) {
-        if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, persp_iova,
-                                  QCOM_CAM_ICA_DMI_PERSP_BYTES, QCOM_CAM_ICA_DMI_SEL_PERSP, dmi_off) != 0) {
-            return -2;
-        }
-    }
-
-    /* 2. Switch ping-pong LUT bank & program core ICA411 registers. */
-    const uint32_t bank_regs[2] = { (uint32_t)(lut_bank & 1U), (uint32_t)(lut_bank & 1U) };
-    if (qcom_cam_cdm_emit_reg_cont(buf, bank0, bank_regs, 2U) != 0) return -2;
-
-    const uint32_t o2v_sx = qcom_cam_ica411_pack_fp18_6((int32_t)(((uint64_t)QCOM_CAM_ICA_VIRT_W << 16) / cfg->out_w));
-    const uint32_t o2v_sy = qcom_cam_ica411_pack_fp18_6((int32_t)(((uint64_t)QCOM_CAM_ICA_VIRT_H << 16) / cfg->out_h));
-    const uint32_t v2i_sx = qcom_cam_ica411_pack_fp18_6((int32_t)(((uint64_t)cfg->in_w << 16) / QCOM_CAM_ICA_VIRT_W));
-    const uint32_t v2i_sy = qcom_cam_ica411_pack_fp18_6((int32_t)(((uint64_t)cfg->in_h << 16) / QCOM_CAM_ICA_VIRT_H));
-    const uint32_t xform_bits = (dmi_even_iova != 0U ? 1U : 0U) | (persp_iova != 0U ? 2U : 0U);
-    const uint32_t hw_geom = (cfg->grid_geometry == QCOM_CAM_ICA_GRID_GEOM_67X51)
-                                 ? QCOM_CAM_ICA_GRID_GEOM_67X51
-                                 : QCOM_CAM_ICA_GRID_GEOM_35X27;
-
-    const QcomCamCdmRegPair regs[] = {
-        { base + QCOM_CAM_ICA_OFF_MODULE_CFG,        1U },
-        { base + QCOM_CAM_ICA_OFF_MODE,              0U }, /* Normal warp mode */
-        { base + QCOM_CAM_ICA_OFF_INPUT_FMT,         input_fmt_hw },
-        { base + QCOM_CAM_ICA_OFF_OUTPUT_FMT,        0U },
-        { base + QCOM_CAM_ICA_OFF_IN_W_M1,           (uint32_t)(cfg->in_w - 1U) },
-        { base + QCOM_CAM_ICA_OFF_IN_H_M1,           (uint32_t)(cfg->in_h - 1U) },
-        { base + QCOM_CAM_ICA_OFF_OUT_STRIP_W_M1,    (uint32_t)(cfg->out_w - 1U) },
-        { base + QCOM_CAM_ICA_OFF_OUT_STRIP_H_M1,    (uint32_t)(cfg->out_h - 1U) },
-        { base + QCOM_CAM_ICA_OFF_Y_INTERP_TYPE,     0U }, /* 4x4 bicubic LUT */
-        { base + QCOM_CAM_ICA_OFF_VALID_W_M1,        (uint32_t)(cfg->in_w - 1U) },
-        { base + QCOM_CAM_ICA_OFF_VALID_H_M1,        (uint32_t)(cfg->in_h - 1U) },
-        { base + QCOM_CAM_ICA_OFF_HALF_OUT_W,        (uint32_t)(cfg->out_w >> 1) },
-        { base + QCOM_CAM_ICA_OFF_HALF_OUT_H,        (uint32_t)(cfg->out_h >> 1) },
-        { base + QCOM_CAM_ICA_OFF_O2V_SCALE_X,       o2v_sx },
-        { base + QCOM_CAM_ICA_OFF_O2V_SCALE_Y,       o2v_sy },
-        { base + QCOM_CAM_ICA_OFF_O2V_OFF_X,         0U },
-        { base + QCOM_CAM_ICA_OFF_O2V_OFF_Y,         0U },
-        { base + QCOM_CAM_ICA_OFF_CTC_TRANSFORM,     xform_bits },
-        { base + QCOM_CAM_ICA_OFF_V2I_INV_SCALE_X,   v2i_sx },
-        { base + QCOM_CAM_ICA_OFF_V2I_INV_SCALE_Y,   v2i_sy },
-        { base + QCOM_CAM_ICA_OFF_V2I_OFF_X,         (uint32_t)(cfg->in_w >> 1) },
-        { base + QCOM_CAM_ICA_OFF_V2I_OFF_Y,         (uint32_t)(cfg->in_h >> 1) },
-        { base + QCOM_CAM_ICA_OFF_COORD_PRECISION,   QCOM_CAM_ICA_COORD_PREC_S13_4 },
-        { base + QCOM_CAM_ICA_OFF_GRID_GEOMETRY,     hw_geom },
-        { base + QCOM_CAM_ICA_OFF_INVALID_TREATMENT, 0U }, /* Edge clamp */
-    };
-    if (qcom_cam_cdm_emit_reg_random(buf, regs, (uint32_t)(sizeof(regs) / sizeof(regs[0]))) != 0) {
-        return -2;
-    }
-
-    /* 3. Load 16-phase 4-tap bicubic interpolation kernel LUT (0x4160 / 0x4560). */
-    return qcom_cam_cdm_emit_reg_cont(buf, base + QCOM_CAM_ICA_OFF_INTERP_LUT, kIcaBicubicLut32, 32U);
+    return 0;
 }
 
 /* ============================================================================
@@ -989,9 +935,10 @@ int qcom_cam_ipe_emit_iq_cdm(QcomCamCdmBuf *buf, const QcomCamIpeIqParams *param
 {
     if (!buf || !params || !iq) return -1;
 
-    /* 1. ANR14 (0x004860) */
-    const uint32_t anr_cfg = params->anr_enable ? 1U : 0U;
-    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_ANR14_BASE, &anr_cfg, 1U) != 0) return -2;
+    /* Golden Xiaomi 13 hal3_dump PKT #2 PreLtm writes parameter offsets (+0x08/+0x10) only —
+     * NOT MODULE_CFG (+0x00) — and LTM20 0x15508 Sel 1 is 0x60 B (0x0121005f), not 0x100 B. */
+
+    /* 1. ANR14 (0x004870) */
     if (params->anr_enable) {
         const uint32_t anr_regs[4] = {
             ((uint32_t)iq->anr_c_thr << 16) | (uint32_t)iq->anr_y_thr,
@@ -1002,11 +949,7 @@ int qcom_cam_ipe_emit_iq_cdm(QcomCamCdmBuf *buf, const QcomCamIpeIqParams *param
         if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_ANR14_BASE + 0x10U, anr_regs, 4U) != 0) return -2;
     }
 
-    /* 2. TF22 (0x005860) */
-    const uint32_t tf_cfg = params->tf_enable
-                                ? (1U | (iq->tf_invalid_ref ? (1U << 1) : 0U) | (iq->tf_lightweight ? (1U << 2) : 0U))
-                                : 0U;
-    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_TF22_BASE, &tf_cfg, 1U) != 0) return -2;
+    /* 2. TF22 (0x005868) */
     if (params->tf_enable) {
         const uint32_t tf_regs[2] = {
             ((uint32_t)iq->tf_blend_y_max << 16) | (uint32_t)iq->tf_blend_y_min,
@@ -1015,20 +958,17 @@ int qcom_cam_ipe_emit_iq_cdm(QcomCamCdmBuf *buf, const QcomCamIpeIqParams *param
         if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_TF22_BASE + 0x08U, tf_regs, 2U) != 0) return -2;
     }
 
-    /* 3. CC14 3x3 CCM (0x015760) */
-    const uint32_t cc_en = 1U;
-    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_CC14_BASE, &cc_en, 1U) != 0) return -2;
+    /* 3. CC14 3x3 CCM (0x015768) */
     if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_CC14_BASE + 0x08U, iq->cc14_regs, 5U) != 0) return -2;
 
-    /* 4. LTM20 (0x015560, DMI 0x015508) */
+    /* 4. LTM20 (0x015568, DMI 0x015508 Sel 1 = 0x60 B per golden 0x0121005f) */
     const uint32_t ltm_en = (params->ltm_enable && iq->ltm_master_q8 > 0U) ? 1U : 0U;
     if (ltm_en && ltm_la_iova != 0U) {
         if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, ltm_la_iova,
-                                  256U, 1U, QCOM_CAM_IPE_LTM20_DMI) != 0) {
+                                  0x60U, 1U, QCOM_CAM_IPE_LTM20_DMI) != 0) {
             return -2;
         }
     }
-    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_LTM20_BASE, &ltm_en, 1U) != 0) return -2;
     if (ltm_en) {
         const uint32_t ltm_regs[4] = {
             (uint32_t)iq->ltm_master_q8,
@@ -1039,24 +979,19 @@ int qcom_cam_ipe_emit_iq_cdm(QcomCamCdmBuf *buf, const QcomCamIpeIqParams *param
         if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_LTM20_BASE + 0x08U, ltm_regs, 4U) != 0) return -2;
     }
 
-    /* 5. Gamma15 GLUT (0x014E60, DMI 0x014E08 Sel 1=R, 2=G, 3=B, 0x400 B each) */
+    /* 5. Gamma15 GLUT (DMI 0x014E08 Sel 1=R, 2=G, 3=B, 0x400 B each) */
     if (gamma_r_iova != 0U && gamma_g_iova != 0U && gamma_b_iova != 0U) {
         if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, gamma_r_iova, 0x400U, 1U, QCOM_CAM_IPE_GAMMA15_DMI) != 0) return -2;
         if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, gamma_g_iova, 0x400U, 2U, QCOM_CAM_IPE_GAMMA15_DMI) != 0) return -2;
         if (qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, gamma_b_iova, 0x400U, 3U, QCOM_CAM_IPE_GAMMA15_DMI) != 0) return -2;
-        const uint32_t gam_en = 1U;
-        if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_GAMMA15_BASE, &gam_en, 1U) != 0) return -2;
     }
 
-    /* 6. CST12 (0x011060) — verified Q10 BT.601/709/2020 420f/420v tables */
+    /* 6. CST12 (0x011068) — verified Q10 BT.601/709/2020 420f/420v tables */
     const uint32_t cst_idx = ((uint32_t)params->color_std < 5U) ? (uint32_t)params->color_std : 2U;
-    const uint32_t cst_en  = 1U;
-    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_CST12_0_BASE, &cst_en, 1U) != 0) return -2;
     if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_CST12_0_BASE + 0x08U, kCst12Presets[cst_idx].words, 18U) != 0) return -2;
 
-    /* 7. ASF35 (0x011C60) — carries Xiaomi 13 0.45x Wide/Ultra compensated Q10 gain! */
+    /* 7. ASF35 (0x011C68) — carries Xiaomi 13 0.45x Wide/Ultra compensated Q10 gain! */
     const uint32_t asf_en = (params->asf_enable && iq->asf_eff_l1_gain_q10 > 0U) ? 1U : 0U;
-    if (qcom_cam_cdm_emit_reg_cont(buf, QCOM_CAM_IPE_ASF35_BASE, &asf_en, 1U) != 0) return -2;
     if (asf_en) {
         const uint32_t asf_regs[3] = {
             ((uint32_t)iq->asf_ratio_q4 << 16) | (uint32_t)(iq->asf_eff_l1_gain_q10 & 0x3FFU),

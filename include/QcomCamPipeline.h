@@ -168,6 +168,9 @@ extern "C" {
 #define QCOM_CAM_DBG_IPE_ICA_SKIP     (1U << 16)/* TMP_CAMDBG: arr_ica programType=0xFF SKIP */
 #define QCOM_CAM_DBG_IPE_NO_ICA_EN    (1U << 17)/* TMP_CAMDBG: set IpeIQSettings ICA1.isGridEnable=0 */
 #define QCOM_CAM_DBG_IPE_4PASS        (1U << 18)/* TMP_CAMDBG: build 4-pass IPE striping blob */
+#define QCOM_CAM_DBG_IPE_EMPTY_PRELTM (1U << 19)/* TMP_CAMDBG: point PreLtm at empty {0,0} CDMProgramArray */
+#define QCOM_CAM_DBG_IPE_EMPTY_ICA1   (1U << 20)/* TMP_CAMDBG: point ICA1 at empty {0,0} CDMProgramArray */
+#define QCOM_CAM_DBG_IPE_NO_IQ_DMI    (1U << 21)/* TMP_CAMDBG: omit LTM/Gamma DMI uploads in PreLtm IQ CDM */
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,
