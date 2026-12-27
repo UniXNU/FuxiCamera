@@ -1251,8 +1251,8 @@ int qcom_cam_ipe_build_frame_process(const QcomCamIpeMultiOutCfg *mo,
                                      uint32_t target_ns,
                                      uint32_t striping_iova, uint32_t iq_iova,
                                      uint32_t cdm_scratch_iova, uint32_t cdm_scratch_bytes,
-                                     uint32_t cdm_prog_base_iova, uint32_t cdm_ica1_iova,
-                                     uint32_t cdm_ica2_iova,
+                                     uint32_t cdm_prog_base_iova, uint32_t cdm_ica1_off,
+                                     uint32_t cdm_ica2_off,
                                      const QcomCamIcaWarpCfg *ica1_cfg,
                                      QcomCamIpeFrameProcess *out_fp)
 {
@@ -1266,7 +1266,32 @@ int qcom_cam_ipe_build_frame_process(const QcomCamIpeMultiOutCfg *mo,
     d->cdmBufferSize            = cdm_scratch_bytes;
     d->maxNumOfCoresToUse       = 1U; /* Single IPE 680 core on SM8550 */
     d->targetCompletionTimeInNs = target_ns;
+    /* Official Xiaomi 13 cam_packets.bin (4/4 cameras): all cdmProgramArray*Addr fields and
+     * fs->cdmProgramArrayIca{1,2}Addr are BYTE OFFSETS relative to cdmProgramArrayBase (+0x20),
+     * NOT absolute 32-bit IOVAs! Passing an IOVA overflows base+off into an unmapped fault. */
     d->cdmProgramArrayBase      = cdm_prog_base_iova;
+    if (cdm_prog_base_iova != 0U) {
+        const uint32_t empty_off = 0x0040U;
+        d->cdmProgramArrayPreLtmAddr       = 0x0100U;
+        d->cdmProgramArrayPostLtmAddr      = empty_off;
+        d->cdmProgramArrayAnrFullPassAddr  = empty_off;
+        d->cdmProgramArrayAnrDc4Addr       = empty_off;
+        d->cdmProgramArrayAnrDc16Addr      = empty_off;
+        d->cdmProgramArrayAnrDc64Addr      = empty_off;
+        d->cdmProgramArrayTfFullPassAddr   = empty_off;
+        d->cdmProgramArrayTfDc4Addr        = empty_off;
+        d->cdmProgramArrayTfDc16Addr       = empty_off;
+        d->cdmProgramArrayTfDc64Addr       = empty_off;
+        d->cdmProgramArrayDsxDc4Addr       = empty_off;
+        d->cdmProgramArrayDsxDc16Addr      = empty_off;
+        d->cdmProgramArrayDsxDc64Addr      = empty_off;
+        d->cdmProgramArrayMfhdrPreLtmAddr  = empty_off;
+        d->cdmProgramArrayMfhdrPostLtmAddr = empty_off;
+        d->cdmProgramArrayLtmMpFullAddr    = empty_off;
+        d->cdmProgramArrayLtmMpDc4Addr     = empty_off;
+        d->cdmProgramArrayLtmMpDc16Addr    = empty_off;
+        d->cdmProgramArrayLtmMpDc64Addr    = empty_off;
+    }
     d->requestId                = req_id;
     qcom_cam_icp_u64_split(timestamp_ns, &d->timestampLo, &d->timestampHi);
     d->frameOpMode              = (uint32_t)op_mode;
@@ -1304,9 +1329,9 @@ int qcom_cam_ipe_build_frame_process(const QcomCamIpeMultiOutCfg *mo,
         qcom_cam_ipe_tnr_ring_bind(tnr_ring, fs, NULL);
     }
 
-    /* ICA1 & ICA2 per-frame CDM + geometry */
-    fs->cdmProgramArrayIca1Addr = cdm_ica1_iova;
-    fs->cdmProgramArrayIca2Addr = cdm_ica2_iova;
+    /* ICA1 & ICA2 per-frame CDM (relative byte offsets from cdmProgramArrayBase) + geometry */
+    fs->cdmProgramArrayIca1Addr = cdm_ica1_off;
+    fs->cdmProgramArrayIca2Addr = cdm_ica2_off;
     if (ica1_cfg && ica1_cfg->in_w > 0U && ica1_cfg->in_h > 0U &&
         ica1_cfg->out_w > 0U && ica1_cfg->out_h > 0U) {
         QcomCamIcaPassParameters *p = &fs->icaGeoParameters.ica1[0];

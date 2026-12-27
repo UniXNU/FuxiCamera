@@ -113,8 +113,11 @@ extern "C" {
 #define QCOM_CAM_ICPW_SLOT_ICA_EVEN     0x31000U /* ICA1 DMI Sel 2 even bank (0x3580 B -> 0x4000) */
 #define QCOM_CAM_ICPW_SLOT_ICA_ODD      0x35000U /* ICA1 DMI Sel 3 odd bank  (0x3580 B -> 0x4000) */
 #define QCOM_CAM_ICPW_SLOT_ICA_PERSP    0x39000U /* ICA1 DMI Sel 1 persp (0x0120 B) */
-#define QCOM_CAM_ICPW_SLOT_CDM_ARR_IQ   0x39400U /* QcomCamIcpCdmProgramArray (IQ base) */
-#define QCOM_CAM_ICPW_SLOT_CDM_ARR_ICA  0x39800U /* QcomCamIcpCdmProgramArray (ICA1) */
+#define QCOM_CAM_ICPW_SLOT_CDM_ARR_IQ   0x39400U /* Contiguous CDMProgramArray table base (0xC00 B) */
+#define QCOM_CAM_ICPW_SLOT_CDM_ARR_EMPTY_OFF  0x0040U /* Relative offset to empty {0, 0} array */
+#define QCOM_CAM_ICPW_SLOT_CDM_ARR_PRELTM_OFF 0x0100U /* Relative offset to Pre-LTM IQ array */
+#define QCOM_CAM_ICPW_SLOT_CDM_ARR_ICA  0x39800U /* QcomCamIcpCdmProgramArray (ICA1, rel +0x0400) */
+#define QCOM_CAM_ICPW_SLOT_CDM_ARR_ICA_OFF (QCOM_CAM_ICPW_SLOT_CDM_ARR_ICA - QCOM_CAM_ICPW_SLOT_CDM_ARR_IQ)
 #define QCOM_CAM_ICPW_SLOT_IPE_CDM_IQ   0x3A000U /* IPE embedded IQ CDM BL (6 KiB) */
 #define QCOM_CAM_ICPW_SLOT_IPE_CDM_ICA  0x3B800U /* IPE embedded ICA CDM BL (6 KiB) */
 

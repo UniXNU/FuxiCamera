@@ -1547,13 +1547,18 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
                                     hw->bufs.icp_work_iova + off_ica_odd,
                                     0U, lut_bank);
 
+    /* Contiguous per-slot CDMProgramArray table slab starting at off_arr_iq (0x39400..0x3A000).
+     * Golden Xiaomi 13 cam_packets.bin uses byte offsets relative to cdmProgramArrayBase:
+     *   +0x0040: empty {0, 0} array (disabled passes)
+     *   +0x0100: Pre-LTM IQ CDM program array (programType = 0x48 GENERIC)
+     *   +0x0400: ICA1 CDM program array (programType = 0xFF SKIP, matching golden ICP[0/1] @0xa438) */
+    pipe_zero(hw->bufs.icp_work_va + off_arr_iq, (size_t)(off_cdm_iq - off_arr_iq));
     QcomCamIcpCdmProgramArray *arr_ica = (QcomCamIcpCdmProgramArray *)(void *)(hw->bufs.icp_work_va + off_arr_ica);
-    pipe_zero(arr_ica, sizeof(*arr_ica));
-    arr_ica->numPrograms          = 1U;
-    arr_ica->programs[0].base     = hw->bufs.icp_work_iova + off_cdm_ica;
+    arr_ica->numPrograms            = 1U;
+    arr_ica->programs[0].base       = hw->bufs.icp_work_iova + off_cdm_ica;
     arr_ica->programs[0].lenAndReserved = QCOM_CAM_ICP_CDM_PACK_LEN(qcom_cam_cdm_buf_bytes(&ica_cbuf));
-    arr_ica->programs[0].programType = QCOM_CAM_ICP_PROG_IPE_ICA1;
-    arr_ica->programs[0].uID      = hw->next_req_id + 1U;
+    arr_ica->programs[0].programType = QCOM_CAM_ICP_PROG_SKIP;
+    arr_ica->programs[0].uID        = hw->next_req_id + 1U;
 
     /* 2. Compile IPE 680 IQ (ANR14, TF22, LTM20, ASF35 0.45x Wide/Ultra, CC14 GBR+Q9) */
     const int tnr_en = (s->isp_cfg.use_tnr && hw->tnr_active && !target->is_still) ? 1 : 0;
@@ -1589,8 +1594,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     const uint32_t gb_iova  = hw->bufs.lut_iova ? (hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_B) : 0U;
     (void)qcom_cam_ipe_emit_iq_cdm(&iq_cbuf, &iqp, &compiled, lut_bank, ltm_iova, gr_iova, gg_iova, gb_iova);
 
-    QcomCamIcpCdmProgramArray *arr_iq = (QcomCamIcpCdmProgramArray *)(void *)(hw->bufs.icp_work_va + off_arr_iq);
-    pipe_zero(arr_iq, sizeof(*arr_iq));
+    QcomCamIcpCdmProgramArray *arr_iq = (QcomCamIcpCdmProgramArray *)(void *)(hw->bufs.icp_work_va + off_arr_iq + QCOM_CAM_ICPW_SLOT_CDM_ARR_PRELTM_OFF);
     arr_iq->numPrograms             = 1U;
     arr_iq->programs[0].base        = hw->bufs.icp_work_iova + off_cdm_iq;
     arr_iq->programs[0].lenAndReserved = QCOM_CAM_ICP_CDM_PACK_LEN(qcom_cam_cdm_buf_bytes(&iq_cbuf));
@@ -1637,7 +1641,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
                                          hw->bufs.icp_work_iova + off_fw_cdm,
                                          QCOM_CAM_ICPW_CAP_IPE_FW_CDM,
                                          hw->bufs.icp_work_iova + off_arr_iq,
-                                         hw->bufs.icp_work_iova + off_arr_ica,
+                                         QCOM_CAM_ICPW_SLOT_CDM_ARR_ICA_OFF,
                                          0U, &wcfg, fp) != 0) {
         return -5;
     }

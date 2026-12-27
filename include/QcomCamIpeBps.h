@@ -781,8 +781,8 @@ int      qcom_cam_ipe_build_frame_process(const QcomCamIpeMultiOutCfg *mo,
                                           uint32_t target_ns,
                                           uint32_t striping_iova, uint32_t iq_iova,
                                           uint32_t cdm_scratch_iova, uint32_t cdm_scratch_bytes,
-                                          uint32_t cdm_prog_base_iova, uint32_t cdm_ica1_iova,
-                                          uint32_t cdm_ica2_iova,
+                                          uint32_t cdm_prog_base_iova, uint32_t cdm_ica1_off,
+                                          uint32_t cdm_ica2_off,
                                           const QcomCamIcaWarpCfg *ica1_cfg,
                                           QcomCamIpeFrameProcess *out_fp);
 
