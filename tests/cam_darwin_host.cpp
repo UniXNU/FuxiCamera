@@ -147,7 +147,8 @@ static void testPipelineP0UnitGuards()
     static_assert(QCOM_CAM_ICPW_OFF_BPS_FW_CDM + QCOM_CAM_ICPW_CAP_BPS_FW_CDM <= QCOM_CAM_ICPW_OFF_IPE_SCRATCH, "BPS FW CDM disjoint from IPE scratch");
     static_assert(QCOM_CAM_ICPW_OFF_IPE_SCRATCH + QCOM_CAM_ICPW_CAP_IPE_SCRATCH <= QCOM_CAM_ICPW_OFF_IPE_FW_CDM, "IPE scratch disjoint from per-handle IPE FW CDM");
     static_assert(QCOM_CAM_ICPW_OFF_IPE_FW_CDM + QCOM_CAM_ICPW_CAP_IPE_FW_CDM <= QCOM_CAM_ICPW_IPE_SLOTS_BASE, "per-handle IPE FW CDM disjoint from IPE slots");
-    static_assert(QCOM_CAM_ICPW_SLOT_BASE(QCOM_CAM_IPE_INFLIGHT_SLOTS - 1U) + QCOM_CAM_ICPW_IPE_SLOT_STRIDE == QCOM_CAM_ICP_WORK_SLAB_BYTES, "slots fill exact ICP work slab");
+    static_assert(QCOM_CAM_ICPW_SLOT_BASE(QCOM_CAM_IPE_INFLIGHT_SLOTS - 1U) + QCOM_CAM_ICPW_IPE_SLOT_STRIDE == QCOM_CAM_ICPW_OFF_IPE_AUX_VID, "slots end at AUX_VID slab");
+    static_assert(QCOM_CAM_ICPW_OFF_IPE_AUX_VID + QCOM_CAM_ICPW_CAP_IPE_AUX_VID == QCOM_CAM_ICP_WORK_SLAB_BYTES, "AUX_VID fills exact ICP work slab");
 
     /* P0-1: Verify qcom_cam_pipeline_boot_icp() refuses icp_ready = 1 when SYS_INIT_DONE never arrives! */
     {

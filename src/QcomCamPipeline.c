@@ -1257,6 +1257,21 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
         mo->video_out.uv_scanline = target->video_height / 2U;
         mo->video_out.y_iova      = (uint32_t)target->video_y_iova;
         mo->video_out.uv_iova     = (uint32_t)target->video_uv_iova;
+    } else if (hw->bufs.icp_work_iova != 0U && hw->bufs.icp_work_bytes >= QCOM_CAM_ICP_WORK_SLAB_BYTES) {
+        /* Official Xiaomi 13 R21/R27 (4/4 cameras): ALWAYS keep slot 9 (OUT_VIDEO 320x240 NV12)
+         * enabled alongside slot 8 so Pst0/IQ dual-output topology matches hardware 1:1. */
+        const uint32_t aux_y = hw->bufs.icp_work_iova + QCOM_CAM_ICPW_OFF_IPE_AUX_VID;
+        mo->video_out.enabled     = 1U;
+        mo->video_out.full_range  = 1U;
+        mo->video_out.format      = QCOM_CAM_ICP_FMT_LINEAR_NV12;
+        mo->video_out.width       = 320U;
+        mo->video_out.height      = 240U;
+        mo->video_out.y_stride    = 320U;
+        mo->video_out.y_scanline  = 256U;
+        mo->video_out.uv_stride   = 320U;
+        mo->video_out.uv_scanline = 128U;
+        mo->video_out.y_iova      = aux_y;
+        mo->video_out.uv_iova     = aux_y + (320U * 256U);
     }
 
     if (target && target->app_y_iova != 0ULL && target->app_uv_iova != 0ULL) {
@@ -1632,7 +1647,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     /* Match R22 IQ + R28 active ANR/LTM/ASF BLs unconditionally unless MIN_IQ is requested. */
     iqp.anr_enable      = min_iq ? 0U : 1U;
     iqp.tf_enable       = (uint8_t)tnr_en;
-    iqp.tf_invalid_ref  = (!tnr_en || hw->tnr_ring.valid_count == 0U) ? 1U : 0U;
+    iqp.tf_invalid_ref  = (tnr_en && hw->tnr_ring.valid_count == 0U) ? 1U : 0U;
     iqp.ltm_enable      = min_iq ? 0U : 1U;
     iqp.asf_enable      = min_iq ? 0U : 1U;
     iqp.ica_enable      = 0U; /* Matches R22 IQ +0x00b0=0 and R26 ARR IC1=SKIP (0xFF) */
@@ -1742,7 +1757,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
                       (dbgf2 & QCOM_CAM_DBG2_SKIP_PST24) ? QCOM_CAM_ICP_PROG_SKIP : 0x12U);
     PIPE_SET_CDM_PROG(0x0198U, 3U, 2U, bl_iova + 0x0C00U, (uint32_t)sizeof(kFuxiIpePst4),
                       (dbgf2 & QCOM_CAM_DBG2_SKIP_PST24) ? QCOM_CAM_ICP_PROG_SKIP : 0x13U);
-    PIPE_SET_CDM_PROG(0x0330U, 1U, 0U, bl_iova + 0x2600U, 0x24U,  QCOM_CAM_ICP_PROG_SKIP);
+    PIPE_SET_CDM_PROG(0x0330U, 1U, 0U, hw->bufs.icp_work_iova + off_cdm_ica, (uint32_t)qcom_cam_cdm_buf_bytes(&ica_cbuf), QCOM_CAM_ICP_PROG_SKIP);
     PIPE_SET_CDM_PROG(0x0350U, 1U, 0U, bl_iova + 0x2600U, 0x24U,  QCOM_CAM_ICP_PROG_SKIP);
     PIPE_SET_CDM_PROG(0x0370U, 1U, 0U, bl_iova + 0x2600U, 0x120U, QCOM_CAM_ICP_PROG_SKIP);
     PIPE_SET_CDM_PROG(0x03C0U, 1U, 0U, bl_iova + 0x2600U, 0x120U, QCOM_CAM_ICP_PROG_SKIP);
@@ -1788,12 +1803,12 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     scfg.in_height       = mo.input_full.height;
     scfg.out_width       = pass_w;
     scfg.out_height      = pass_h;
-    scfg.disp_width      = target->width;
-    scfg.disp_height     = target->height;
-    scfg.video_width     = target->video_width;
-    scfg.video_height    = target->video_height;
-    scfg.app_width       = target->app_width;
-    scfg.app_height      = target->app_height;
+    scfg.disp_width      = mo.disp_out.width;
+    scfg.disp_height     = mo.disp_out.height;
+    scfg.video_width     = mo.video_out.width;
+    scfg.video_height    = mo.video_out.height;
+    scfg.app_width       = mo.app_out.width;
+    scfg.app_height      = mo.app_out.height;
     /* Official Xiaomi 13 Titan 780 topology: 3-pass (DS16 -> DS4 -> FULL) across all 4 cameras (R23/R26/R27). */
     scfg.num_passes      = (dbgf_ipe & QCOM_CAM_DBG_IPE_4PASS) ? 4U : 3U;
     scfg.ica_rotation_en = iqp.ica_rotation_en;
