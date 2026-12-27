@@ -566,6 +566,7 @@ typedef struct QcomCamIfe780PipeCfg {
     uint32_t                lsc_grr_iova;
     uint32_t                lsc_gbb_iova;
     uint32_t                lsc_grid_iova;
+    uint32_t                lsc_zero_iova;
     uint32_t                gamma_r_iova;
     uint32_t                gamma_g_iova;
     uint32_t                gamma_b_iova;
