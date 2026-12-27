@@ -319,8 +319,8 @@ static void test_smmu_4cb_driver(void)
         const uint32_t cb = smmu->domains[d].cb_idx;
         assert(hw.cba2r[cb] == 1U);
         assert(hw.cbar[cb] == 0x0001F300U);
-        assert(hw.cb_mair0[cb] == 0x0000FF44U);
-        assert(hw.cb_mair1[cb] == 0U);
+        assert(hw.cb_mair0[cb] == 0xF404FF44U);
+        assert(hw.cb_mair1[cb] == 0x0000EFE4U);
         assert(hw.cb_ttbr1[cb] == ((uint64_t)smmu->domains[d].asid << 48));
         assert(hw.cb_sctlr[cb] == QCOM_CAM_SMMU_SCTLR_ENABLE);
         assert(hw.cb_sctlr[cb] == 0x00001127U);
@@ -329,8 +329,8 @@ static void test_smmu_4cb_driver(void)
         assert((hw.cb_sctlr[cb] & QCOM_CAM_SMMU_SCTLR_HUPCF) != 0U); /* Non-fatal */
         const uint32_t exp_tcr = QCOM_CAM_SMMU_TCR_36BIT_NC;
         assert(hw.cb_tcr[cb] == exp_tcr);
-        assert((hw.cb_tcr[cb] & 0x00003F00U) == 0x00002000U); /* IRGN0=0, ORGN0=0, SH0=2 */
-        assert(hw.cb_tcr2[cb] == ((7U << 15) | (1U << 4) | 2U)); /* OAS=40b(2), AS=16b */
+        assert((hw.cb_tcr[cb] & 0x00003F00U) == 0x00003500U); /* IRGN0=1, ORGN0=1, SH0=3 (live golden) */
+        assert(hw.cb_tcr2[cb] == ((7U << 15) | (3U << 5) | (1U << 4) | 2U)); /* OAS=40b(2), TBI=3, AS=16b */
     }
 
     /* 4. Exact LPAE Leaf PTE bitfield verification */
@@ -402,22 +402,22 @@ static void test_smmu_4cb_driver(void)
     assert(qcom_cam_smmu_free_iova(smmu, QCOM_CAM_SMMU_POOL_SHARED_ICP, sh_b, 4096ULL) == 0);
     assert(smmu->pools[QCOM_CAM_SMMU_POOL_SHARED_ICP].free_count == 1U); /* Coalesced back to 1 interval */
 
-    /* P0 #6: Verify rebalanced 32-bit SMMU pools (512 MiB SHARED_ICP + 503 MiB SURFACE_IO32)
+    /* Verify exact live Xiaomi 13 golden 32-bit SMMU pools (900 MiB SHARED_ICP + 115 MiB SURFACE_IO32)
      * are page-aligned, non-overlapping, strictly < 4 GiB, and match ICP HFI CSR constants! */
     assert(QCOM_CAM_SMMU_ICP_SHARED_BASE == 0x0000C0800000ULL);
-    assert(QCOM_CAM_SMMU_ICP_SHARED_SIZE == 0x000020000000ULL); /* 512 MiB */
-    assert(QCOM_CAM_SMMU_ICP_IO32_BASE   == 0x0000E0800000ULL);
-    assert(QCOM_CAM_SMMU_ICP_IO32_SIZE   == 0x00001F700000ULL); /* 503 MiB */
+    assert(QCOM_CAM_SMMU_ICP_SHARED_SIZE == 0x000038400000ULL); /* 900 MiB */
+    assert(QCOM_CAM_SMMU_ICP_IO32_BASE   == 0x0000F8C00000ULL);
+    assert(QCOM_CAM_SMMU_ICP_IO32_SIZE   == 0x000007300000ULL); /* 115 MiB */
     assert((QCOM_CAM_SMMU_ICP_SHARED_BASE + QCOM_CAM_SMMU_ICP_SHARED_SIZE) == QCOM_CAM_SMMU_ICP_IO32_BASE);
     assert((QCOM_CAM_SMMU_ICP_IO32_BASE + QCOM_CAM_SMMU_ICP_IO32_SIZE) == 0x0000FFF00000ULL);
     assert((QCOM_CAM_SMMU_ICP_IO32_BASE + QCOM_CAM_SMMU_ICP_IO32_SIZE) < 0x000100000000ULL);
     assert((QCOM_CAM_SMMU_ICP_IO32_BASE & 0xFFFULL) == 0ULL && (QCOM_CAM_SMMU_ICP_IO32_SIZE & 0xFFFULL) == 0ULL);
 
-    /* Spill into 40-bit pool (0x1_0000_0000) when requesting > remaining IO32 capacity (503 MiB) */
+    /* Spill into 40-bit pool (0x1_0000_0000) when requesting > remaining IO32 capacity (115 MiB) */
     uint64_t spill_iova = 0ULL;
-    assert(qcom_cam_smmu_alloc_iova(smmu, QCOM_CAM_SMMU_POOL_SURFACE_AUTO, 0x1F800000ULL, 4096ULL, &spill_iova) == 0);
+    assert(qcom_cam_smmu_alloc_iova(smmu, QCOM_CAM_SMMU_POOL_SURFACE_AUTO, 0x07400000ULL, 4096ULL, &spill_iova) == 0);
     assert(spill_iova == QCOM_CAM_SMMU_ICP_IO40_BASE);
-    assert(qcom_cam_smmu_free_iova(smmu, QCOM_CAM_SMMU_POOL_SURFACE_AUTO, spill_iova, 0x1F800000ULL) == 0);
+    assert(qcom_cam_smmu_free_iova(smmu, QCOM_CAM_SMMU_POOL_SURFACE_AUTO, spill_iova, 0x07400000ULL) == 0);
 
     /* 8. Selective TLBIVAL (<= 512 pages: 20 pages) vs TLBIASID (> 512 pages: 513 pages) */
     const uint32_t cb_ife = smmu->domains[QCOM_CAM_SMMU_CB_IFE].cb_idx;

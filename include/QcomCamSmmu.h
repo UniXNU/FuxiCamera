@@ -7,9 +7,10 @@
  *   - CB_CDM  (SID  0x1860)                          : 32-bit IAS (T0SZ=32), RT-CDM0..4
  *   - CB_JPEG (SID  0x18A0)                          : 32-bit IAS (T0SZ=32), JPEG ENC0 / JPEG DMA0
  *
- * Verified verbatim from kalama-camera.dtsi, camera.ko, and UniXNU ArmSmmu4K* / IrisMmu.c.
- * Mandatory apps_smmu hardware invariant: non-coherent Stage-1 table walks (IRGN0=0, ORGN0=0, SH0=2)
- * with explicit clean_pt_page (dc civac + dsb sy) on every modified page-table page.
+ * Verified verbatim from kalama-camera.dtsi, camera.ko, live Xiaomi 13 TWRP mmio_ro8.ko,
+ * and UniXNU ArmSmmu4K* / IrisMmu.c.
+ * Exact SM8550 CB_ICP/CAMSS Stage-1 table-walk encoding: IRGN0=1, ORGN0=1, SH0=3 (0x0080351C),
+ * with explicit clean_pt_page (dc civac + dsb sy) retained on every modified page-table page.
  */
 #ifndef QCOM_CAM_SMMU_H
 #define QCOM_CAM_SMMU_H
@@ -94,10 +95,10 @@ extern "C" {
 #define QCOM_CAM_SMMU_SCTLR_ENABLE      0x00001127U /* M|TRE|AFE|CFRE|HUPCF|ASIDPNE, CFIE=0 (no CB fault SPIs), CFCFG=0 */
 #define QCOM_CAM_SMMU_SCTLR_VERIFY_MASK 0x000001E7U /* Tolerates MMU-500 ASIDPNE readback=0 */
 
-#define QCOM_CAM_SMMU_MAIR0_VALUE       0x0000FF44U /* idx0=0x44 Normal NC, idx1=0xFF Normal WB-RWA */
-#define QCOM_CAM_SMMU_MAIR1_VALUE       0x00000000U
-#define QCOM_CAM_SMMU_TCR_36BIT_NC      0x8080201CU /* TG1=2, EPD1=1, TG0=0, SH0=2, ORGN0=0, IRGN0=0, T0SZ=28 */
-#define QCOM_CAM_SMMU_TCR_32BIT_NC      0x80802020U /* TG1=2, EPD1=1, TG0=0, SH0=2, ORGN0=0, IRGN0=0, T0SZ=32 */
+#define QCOM_CAM_SMMU_MAIR0_VALUE       0xF404FF44U /* Exact Xiaomi 13 SM8550 CB_ICP MAIR0 (idx0=0x44 NC, idx1=0xFF WB-RWA) */
+#define QCOM_CAM_SMMU_MAIR1_VALUE       0x0000EFE4U /* Exact Xiaomi 13 SM8550 CB_ICP MAIR1 */
+#define QCOM_CAM_SMMU_TCR_36BIT_NC      0x0080351CU /* TG1=0, EPD1=1, TG0=0, SH0=3(IS), ORGN0=1, IRGN0=1, T0SZ=28 (live golden) */
+#define QCOM_CAM_SMMU_TCR_32BIT_NC      0x00803520U /* TG1=0, EPD1=1, TG0=0, SH0=3(IS), ORGN0=1, IRGN0=1, T0SZ=32 (live golden) */
 
 /* ARMv8 LPAE 4 KiB Descriptor Encodings */
 #define QCOM_CAM_SMMU_PAGE_SIZE         4096ULL
@@ -136,10 +137,10 @@ extern "C" {
 #define QCOM_CAM_SMMU_ICP_QDSS_SIZE     0x000000100000ULL /* 1 MiB qdss -> PA 0x16790000 */
 #define QCOM_CAM_SMMU_ICP_QDSS_PA       0x000016790000ULL
 #define QCOM_CAM_SMMU_ICP_SHARED_BASE   0x0000C0800000ULL
-#define QCOM_CAM_SMMU_ICP_SHARED_SIZE   0x000020000000ULL /* 512 MiB shared (0xC080_0000..0xE07F_FFFF), 64 KiB granularity */
+#define QCOM_CAM_SMMU_ICP_SHARED_SIZE   0x000038400000ULL /* 900 MiB shared (0xC080_0000..0xF8BF_FFFF), live Xiaomi 13 golden */
 #define QCOM_CAM_SMMU_ICP_SHARED_GRAN   0x000000010000ULL /* 64 KiB (camera.ko cam_smmu_setup_cb) */
-#define QCOM_CAM_SMMU_ICP_IO32_BASE     0x0000E0800000ULL
-#define QCOM_CAM_SMMU_ICP_IO32_SIZE     0x00001F700000ULL /* 503 MiB 32-bit io fast-slot (0xE080_0000..0xFFEF_FFFF) */
+#define QCOM_CAM_SMMU_ICP_IO32_BASE     0x0000F8C00000ULL /* Exact Xiaomi 13 golden IO1 base */
+#define QCOM_CAM_SMMU_ICP_IO32_SIZE     0x000007300000ULL /* 115 MiB 32-bit io fast-slot (0xF8C0_0000..0xFFEF_FFFF) */
 #define QCOM_CAM_SMMU_ICP_IO40_BASE     0x000100000000ULL
 #define QCOM_CAM_SMMU_ICP_IO40_SIZE     0x000100000000ULL /* 4 GiB 40-bit spill (0x1_0000_0000..0x1_FFFF_FFFF) */
 #define QCOM_CAM_SMMU_CDM_IO_BASE       0x000000100000ULL

@@ -562,7 +562,7 @@ int qcom_cam_smmu_init(QcomCamSmmu *smmu, const QcomCamOps *ops, const QcomCamSm
         smmu_wr32(ops, gr1_base + QCOM_CAM_SMMU_GR1_CBA2R(cb_i), QCOM_CAM_SMMU_CBA2R_VA64);
         smmu_wr32(ops, gr1_base + QCOM_CAM_SMMU_GR1_CBAR(cb_i),  QCOM_CAM_SMMU_CBAR_S1_DEFAULT);
 
-        const uint32_t tcr2  = (7U << 15) | (1U << 4) | ((uint32_t)smmu->oas_code & 7U);
+        const uint32_t tcr2  = (7U << 15) | (3U << 5) | (1U << 4) | ((uint32_t)smmu->oas_code & 7U);
         const uint32_t tcr   = (dom->input_bits == 36U)
                                    ? QCOM_CAM_SMMU_TCR_36BIT_NC
                                    : QCOM_CAM_SMMU_TCR_32BIT_NC;
