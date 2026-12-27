@@ -1196,10 +1196,15 @@ int qcom_cam_ipe_build_iq_blob(const QcomCamIpeIqParams *params, const QcomCamIp
      * (All offsets verified in CAMERA_ICP.elf DIE 0xbcf46.) */
     uint32_t *w = out_blob->words;
 
-    /* ICA1 (+0x0000): isGridEnable (+0xB0), gridTransformGeometry (+0xC0), forceWarpOn (+0xC4), icaRotationEn (+0xC8) */
+    /* ICA1 (+0x0000): input dimensions (+0x00/+0x04/+0x10/+0x14), isGridEnable (+0xB0),
+     * gridTransformGeometry (+0xC0), forceWarpOn (+0xC4=0 per golden hal3_dump), icaRotationEn (+0xC8) */
+    w[0x0000U / 4U] = mo->input_full.width;
+    w[0x0004U / 4U] = mo->input_full.height;
+    w[0x0010U / 4U] = mo->input_full.width;
+    w[0x0014U / 4U] = mo->input_full.height;
     w[0x00B0U / 4U] = params->ica_enable ? 1U : 0U;
     w[0x00C0U / 4U] = (uint32_t)(params->ica_grid_geom & 1U);
-    w[0x00C4U / 4U] = params->ica_enable ? 1U : 0U;
+    w[0x00C4U / 4U] = 0U;
     w[0x00C8U / 4U] = params->ica_rotation_en ? 1U : 0U;
 
     /* ICA2 (+0x024C): TNR ref alignment only when TNR is active AND prior ref buffer is valid
@@ -1207,7 +1212,7 @@ int qcom_cam_ipe_build_iq_blob(const QcomCamIpeIqParams *params, const QcomCamIp
     const int ica2_on = (params->tf_enable && !params->tf_invalid_ref && params->ica_enable) ? 1 : 0;
     w[(0x024CU + 0x00B0U) / 4U] = ica2_on ? 1U : 0U;
     w[(0x024CU + 0x00C0U) / 4U] = (uint32_t)(params->ica_grid_geom & 1U);
-    w[(0x024CU + 0x00C4U) / 4U] = ica2_on ? 1U : 0U;
+    w[(0x024CU + 0x00C4U) / 4U] = 0U;
 
     /* ANR14 (+0x0498): pass 0 moduleCfg.EN */
     w[0x0498U / 4U] = params->anr_enable ? 1U : 0U;
@@ -1819,7 +1824,12 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
         total_stripes  += ns;
     }
 
-    const uint32_t hdr_bytes   = (uint32_t)sizeof(QcomCamIpeStripingOutMultiFrame);
+    /* Golden Xiaomi 13 hal3_dump aligns the first IpeStripingLibOutStripe to 8 B (0x3268,
+     * after sizeof(MultiFrame)=0x3264 + 4 B pad) and encodes both pass offsets relative to
+     * `pass` itself:
+     *   formatsArrayOffset = offsetof(pass[p]) - offsetof(formats)  (subtracted from pass!)
+     *   stripesArrayOffset = stripe_cursor     - offsetof(pass[p])  (added to pass!) */
+    const uint32_t hdr_bytes   = ((uint32_t)sizeof(QcomCamIpeStripingOutMultiFrame) + 7U) & ~7U;
     const uint32_t total_bytes = hdr_bytes + total_stripes * (uint32_t)sizeof(QcomCamIpeStripingOutStripe);
     if (out_total_bytes)  *out_total_bytes  = total_bytes;
     if (out_full_stripes) *out_full_stripes = pass_stripes[0];
@@ -1850,10 +1860,11 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
                                                          cfg->ubwc_output ? 1 : 0,
                                                          spans, QCOM_CAM_IPE680_MAX_STRIPES);
         QcomCamIpeStripingOutPass *pp = &mf->frame.passes[p];
+        const uint32_t pass_off = (uint32_t)((uintptr_t)pp - (uintptr_t)mf);
         pp->numStripes         = (uint16_t)ns;
         pp->right_stripe_count = (int16_t)((ns > 1U) ? (ns - 1U) : 0U);
-        pp->stripesArrayOffset = stripe_cursor;
-        pp->formatsArrayOffset = 2U; /* offsetof(formats) inside MultiFrame */
+        pp->stripesArrayOffset = stripe_cursor - pass_off;
+        pp->formatsArrayOffset = pass_off - (uint32_t)offsetof(QcomCamIpeStripingOutMultiFrame, formats);
         pp->LTMDCEnable        = (p == 0U) ? 1 : 0;
         pp->LTMIPEnable        = (p == 0U) ? 1 : 0;
 
