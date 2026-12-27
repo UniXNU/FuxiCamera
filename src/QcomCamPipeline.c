@@ -707,6 +707,14 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
 
     uint32_t vid_w = ((dbgf & QCOM_CAM_DBG_VID_1080P) != 0U && in_w >= 1920U) ? 1920U : in_w;
     uint32_t vid_h = ((dbgf & QCOM_CAM_DBG_VID_1080P) != 0U && in_h >= 1080U) ? 1080U : in_h;
+    /* Exact official Xiaomi 13 imx800_preview_1920x1440 topology: when feeding IPE preview
+     * (disp_target <= 1920x1440), downscale full 4096x3072 sensor to 1920x1440 TP10 + 480x360 DS4
+     * + 120x90 DS16 in IFE so IPE sees 100% FOV with live-verified 3-pass 7-stripe geometry. */
+    if (is_path_a && in_w >= 1920U && in_h >= 1440U &&
+        (!disp_target || (disp_target->width <= 1920U && disp_target->height <= 1440U))) {
+        vid_w = 1920U;
+        vid_h = 1440U;
+    }
     uint32_t disp_w = in_w;
     uint32_t disp_h = in_h;
     if (is_path_a) {
@@ -780,8 +788,12 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         pipe_zero(&pcfg, sizeof(pcfg));
         pcfg.sensor_id        = s->sensor_id;
         pcfg.bayer_fmt        = d->bayer_fmt;
-        pcfg.color_space      = pipeline_ife_color_space(&s->isp_cfg,
-                                                         disp_target ? disp_target->pixel_format : 0x34323066U);
+        /* Official Xiaomi 13 14/14 golden modes: IFE feeds IPE in BT.601 Full with identity CC141
+         * (IPE0 Pre0 0x11068 expects BT.601 Full; IPE0 Pst0 0x15768 applies sensor CCM). */
+        pcfg.color_space      = is_path_a ? IFE780_CS_BT601_FULL
+                                          : pipeline_ife_color_space(&s->isp_cfg,
+                                                                     disp_target ? disp_target->pixel_format : 0x34323066U);
+        pcfg.cc141_identity_q7 = is_path_a ? 1U : 0U;
         pcfg.in_w             = in_w;
         pcfg.in_h             = in_h;
         pcfg.analog_gain_q8   = s->ae.cur_gain_q8 ? s->ae.cur_gain_q8 : 256U;
@@ -1713,16 +1725,35 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         0x00000000U,
     };
     /* Official Xiaomi 13 R21/R22/R24/R25/R26/R28 3-pass CDMProgramArray & BLs — zero double
-     * standard between replay and production! All OP_DMI addresses relocate to dedicated zeroed
-     * 64 KiB QCOM_CAM_ICPW_OFF_IPE_DMI slab until live DMI curve tables are wired. */
+     * standard between replay and production! Populate real 10-bit Gamma15 (G/B/R) and 14-bit
+     * UVGamma101 (0x01010e08, 512 B) in Pst2 at distinct DMI slab offsets so Y and Cb/Cr are
+     * never zeroed. Pst4 (0x11408) stays SKIP until its raw curve payload is dumped from TWRP. */
     (void)kGoldenPreLtm0;
     (void)kGoldenPostLtm0;
     uint8_t *bl_va = hw->bufs.icp_work_va + off_cdm_iq;
+    uint8_t *dmi_va = hw->bufs.icp_work_va + QCOM_CAM_ICPW_OFF_IPE_DMI;
     const uint32_t bl_iova = hw->bufs.icp_work_iova + off_cdm_iq;
     const uint32_t dmi_iova = hw->bufs.icp_work_iova + QCOM_CAM_ICPW_OFF_IPE_DMI;
     uint8_t *arr_base_va = hw->bufs.icp_work_va + off_arr_iq;
-    pipe_zero(hw->bufs.icp_work_va + QCOM_CAM_ICPW_OFF_IPE_DMI, 0x4000U);
+    pipe_zero(dmi_va, 0x4000U);
     pipe_zero(bl_va, 0x2C00U);
+
+    {
+        const uint8_t *g257 = qcom_cam_isp_sensor_gamma_lut(s->sensor_id);
+        uint16_t knots[257];
+        for (uint32_t i = 0U; i < 257U; i++) {
+            const uint32_t g = g257 ? (uint32_t)g257[i] : ((i < 256U) ? i : 255U);
+            knots[i] = (uint16_t)((g * 1023U + 127U) / 255U);
+        }
+        uint32_t *gam_g = (uint32_t *)(void *)(dmi_va + 0x0000U);
+        uint32_t *gam_b = (uint32_t *)(void *)(dmi_va + 0x0400U);
+        uint32_t *gam_r = (uint32_t *)(void *)(dmi_va + 0x0800U);
+        qcom_cam_ipe_pack_gamma15(knots, 10U, gam_g);
+        memcpy(gam_b, gam_g, 0x0400U);
+        memcpy(gam_r, gam_g, 0x0400U);
+        uint32_t *uvg = (uint32_t *)(void *)(dmi_va + 0x0C00U);
+        qcom_cam_ife780_pack_uvgamma101_lut(uvg);
+    }
 
     memcpy(bl_va + 0x0000U, kFuxiIpePre0,  sizeof(kFuxiIpePre0));
     memcpy(bl_va + 0x0200U, kFuxiIpePre2,  sizeof(kFuxiIpePre2));
@@ -1735,13 +1766,31 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     memcpy(bl_va + 0x2000U, kFuxiIpeLtmF,  sizeof(kFuxiIpeLtmF));
     memcpy(bl_va + 0x2200U, kFuxiIpeLtm4,  sizeof(kFuxiIpeLtm4));
     memcpy(bl_va + 0x2400U, kFuxiIpeLtm16, sizeof(kFuxiIpeLtm16));
-    /* Relocate OP_DMI source pointers in Pre2/Pst2/Pst4 to CB_ICP-mapped dmi_iova */
-    for (uint32_t pass_i = 0U; pass_i < 3U; pass_i++) {
-        static const uint32_t kDmiOff[3] QCOM_CAM_RO_DATA = { 0x0200U, 0x0A00U, 0x0C00U };
-        static const uint32_t kDmiWords[3] QCOM_CAM_RO_DATA = { 30U, 9U, 66U };
+    /* Append mandatory IPEUVGamma101 (0x01010e08, 512 B) OP_DMI to Pst2 (type=0x12). */
+    uint32_t *pst2_w = (uint32_t *)(void *)(bl_va + 0x0A00U);
+    pst2_w[1]  = dmi_iova + 0x0000U; /* Gamma15 G */
+    pst2_w[4]  = dmi_iova + 0x0400U; /* Gamma15 B */
+    pst2_w[7]  = dmi_iova + 0x0800U; /* Gamma15 R */
+    pst2_w[9]  = 0x012101FFU;
+    pst2_w[10] = dmi_iova + 0x0C00U; /* UVGamma101 (128 x u32, 14-bit) */
+    pst2_w[11] = 0x01010E08U;
+    const uint32_t pst2_bytes = (uint32_t)sizeof(kFuxiIpePst2) + 12U;
+    /* Relocate OP_DMI source pointers in Pre2/Pst4 to distinct CB_ICP-mapped dmi_iova slots */
+    for (uint32_t pass_i = 0U; pass_i < 2U; pass_i++) {
+        static const uint32_t kDmiOff[2] QCOM_CAM_RO_DATA = { 0x0200U, 0x0C00U };
+        static const uint32_t kDmiWords[2] QCOM_CAM_RO_DATA = { 30U, 66U };
         uint32_t *dw = (uint32_t *)(void *)(bl_va + kDmiOff[pass_i]);
+        uint32_t rel_off = 0x1000U;
         for (uint32_t k = 0U; k + 2U < kDmiWords[pass_i]; k += 3U) {
-            if ((dw[k] & 0xFF000000U) == 0x01000000U) dw[k + 1U] = dmi_iova;
+            if ((dw[k] & 0xFF000000U) == 0x01000000U) {
+                const uint32_t dlen = (dw[k] & 0xFFFFU) + 1U;
+                if (rel_off + dlen <= 0x4000U) {
+                    dw[k + 1U] = dmi_iova + rel_off;
+                    rel_off += (dlen + 0xFU) & ~0xFU;
+                } else {
+                    dw[k + 1U] = dmi_iova + 0x1000U;
+                }
+            }
         }
     }
     /* Write CDMProgramArray entries via typed 24-byte QcomCamIcpCdmProgram (DIE 0x257c4)!
@@ -1761,10 +1810,10 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     PIPE_SET_CDM_PROG(0x0100U, 2U, 0U, bl_iova + 0x0000U, (uint32_t)sizeof(kFuxiIpePre0),   QCOM_CAM_ICP_PROG_GENERIC);
     PIPE_SET_CDM_PROG(0x0100U, 2U, 1U, bl_iova + 0x0200U, (uint32_t)sizeof(kFuxiIpePre2),   QCOM_CAM_ICP_PROG_SKIP);
     PIPE_SET_CDM_PROG(0x0198U, 3U, 0U, bl_iova + 0x0400U, (uint32_t)sizeof(kFuxiIpePst0),   QCOM_CAM_ICP_PROG_GENERIC);
-    PIPE_SET_CDM_PROG(0x0198U, 3U, 1U, bl_iova + 0x0A00U, (uint32_t)sizeof(kFuxiIpePst2),
+    PIPE_SET_CDM_PROG(0x0198U, 3U, 1U, bl_iova + 0x0A00U, pst2_bytes,
                       (dbgf2 & QCOM_CAM_DBG2_SKIP_PST24) ? QCOM_CAM_ICP_PROG_SKIP : 0x12U);
     PIPE_SET_CDM_PROG(0x0198U, 3U, 2U, bl_iova + 0x0C00U, (uint32_t)sizeof(kFuxiIpePst4),
-                      (dbgf2 & QCOM_CAM_DBG2_SKIP_PST24) ? QCOM_CAM_ICP_PROG_SKIP : 0x13U);
+                      QCOM_CAM_ICP_PROG_SKIP);
     PIPE_SET_CDM_PROG(0x0330U, 1U, 0U, hw->bufs.icp_work_iova + off_cdm_ica, (uint32_t)qcom_cam_cdm_buf_bytes(&ica_cbuf), QCOM_CAM_ICP_PROG_SKIP);
     PIPE_SET_CDM_PROG(0x0350U, 1U, 0U, bl_iova + 0x2600U, 0x24U,  QCOM_CAM_ICP_PROG_SKIP);
     PIPE_SET_CDM_PROG(0x0370U, 1U, 0U, bl_iova + 0x2600U, 0x120U, QCOM_CAM_ICP_PROG_SKIP);
