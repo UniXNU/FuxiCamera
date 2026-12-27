@@ -737,13 +737,25 @@ static int icp_send_async_direct_locked(QcomCamIcpCtx *ctx, uint32_t session_idx
     if (word_cnt > 64U) return QCOM_CAM_ICP_ERR_ARG;
 
     uint32_t fw_handle = 0U;
-    if (opcode != QCOM_CAM_HFI_OP_MEM_MAP && opcode != QCOM_CAM_HFI_OP_MEM_UNMAP) {
+    uint32_t num_handles = 0U;
+    if (opcode == QCOM_CAM_HFI_OP_MEM_MAP || opcode == QCOM_CAM_HFI_OP_MEM_UNMAP) {
+        if (session_idx < QCOM_CAM_ICP_MAX_SESSIONS) {
+            const QcomCamIcpSession *s = &ctx->sessions[session_idx];
+            if (s->state != QCOM_CAM_ICP_SESS_FREE &&
+                s->state != QCOM_CAM_ICP_SESS_CREATING &&
+                s->fw_handle != 0U) {
+                fw_handle = s->fw_handle;
+                num_handles = 1U;
+            }
+        }
+    } else {
         if (session_idx >= QCOM_CAM_ICP_MAX_SESSIONS) return QCOM_CAM_ICP_ERR_ARG;
         const QcomCamIcpSession *s = &ctx->sessions[session_idx];
         if (s->state == QCOM_CAM_ICP_SESS_FREE || s->state == QCOM_CAM_ICP_SESS_CREATING) {
             return QCOM_CAM_ICP_ERR_STATE;
         }
         fw_handle = s->fw_handle;
+        num_handles = 1U;
     }
 
     uint32_t buf[9U + 64U];
@@ -753,7 +765,7 @@ static int icp_send_async_direct_locked(QcomCamIcpCtx *ctx, uint32_t session_idx
     buf[2] = (uint32_t)opcode;
     qcom_cam_icp_u64_split(user_arg1, &buf[3], &buf[4]);
     qcom_cam_icp_u64_split(user_arg2, &buf[5], &buf[6]);
-    buf[7] = (opcode == QCOM_CAM_HFI_OP_MEM_MAP || opcode == QCOM_CAM_HFI_OP_MEM_UNMAP) ? 0U : 1U;
+    buf[7] = num_handles;
     buf[8] = fw_handle;
     for (uint32_t i = 0U; i < word_cnt; i++) {
         buf[9U + i] = direct_words[i];
@@ -954,7 +966,7 @@ int qcom_cam_icp_mem_map(QcomCamIcpCtx *ctx, int is_unmap, uint64_t user_arg,
         payload[3U + i * 2U + 1U] = regions[i].swBufferSize;
     }
 
-    return qcom_cam_icp_send_async_direct(ctx, 0U,
+    return qcom_cam_icp_send_async_direct(ctx, QCOM_CAM_ICP_MAX_SESSIONS,
                                           is_unmap ? QCOM_CAM_HFI_OP_MEM_UNMAP : QCOM_CAM_HFI_OP_MEM_MAP,
                                           user_arg, 0ULL, payload, 3U + count * 2U);
 }
