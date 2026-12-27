@@ -260,13 +260,16 @@ typedef enum QcomCamSfeMode {
 #define QCOM_CAM_IPE_STRIPE_PORT_COUNT       42U
 
 /* Authentic IPE 680 MNDS Instance Indices (CAMERA_ICP.elf .data mndsInstMapping_52 @ 0x0ebb30 = {1..6},
- * instBaseAddrs_Mnds_55 @ 0x0ea750 = {0x9060, 0x9260, 0x9860, 0x9a60, 0xa060, 0xa260}; [0] is unused!). */
-#define QCOM_CAM_IPE_MNDS_IDX_DISP_Y         1U  /* 0x9060 Display Luma */
-#define QCOM_CAM_IPE_MNDS_IDX_DISP_C         2U  /* 0x9260 Display Chroma */
-#define QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y        3U  /* 0x9860 Video Luma */
-#define QCOM_CAM_IPE_MNDS_IDX_VIDEO_C        4U  /* 0x9A60 Video Chroma */
-#define QCOM_CAM_IPE_MNDS_IDX_APP_Y          5U  /* 0xA060 App Luma */
-#define QCOM_CAM_IPE_MNDS_IDX_APP_C          6U  /* 0xA260 App Chroma */
+ * instBaseAddrs_Mnds_55 @ 0x0ea750 = {0x9060, 0x9260, 0x9860, 0x9a60, 0xa060, 0xa260}; [0] is unused!).
+ * Confirmed against _WrClientId (VID=5/6, DISP=7/8, APP=10/11), PPS_OUT_VIDEO=0/DISP=1,
+ * crcInst2CropperMapping_50 + instBaseAddrs_Crc_50 (crop 6/7=0x9460/0x9660, 8/9=0x9c60/0x9e60, 10/11=0xa460/0xa660),
+ * and live golden PKT#2 p2 (DISP=1920x1440 at mnds[3,4]/crop[8,9], VIDEO=320x240 at mnds[1,2]/crop[6,7]). */
+#define QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y        1U  /* 0x9060 Video Luma (crop 6 = 0x9460) */
+#define QCOM_CAM_IPE_MNDS_IDX_VIDEO_C        2U  /* 0x9260 Video Chroma (crop 7 = 0x9660) */
+#define QCOM_CAM_IPE_MNDS_IDX_DISP_Y         3U  /* 0x9860 Display Luma (crop 8 = 0x9c60) */
+#define QCOM_CAM_IPE_MNDS_IDX_DISP_C         4U  /* 0x9a60 Display Chroma (crop 9 = 0x9e60) */
+#define QCOM_CAM_IPE_MNDS_IDX_APP_Y          5U  /* 0xa060 App Luma (crop 10 = 0xa460) */
+#define QCOM_CAM_IPE_MNDS_IDX_APP_C          6U  /* 0xa260 App Chroma (crop 11 = 0xa660) */
 
 /* Authentic BPS 680 Striping Coordinate Indices (CAMERA_ICP.elf DIE 0x039955). */
 #define QCOM_CAM_BPS_STRIPE_PORT_MAIN_FETCH  0U
