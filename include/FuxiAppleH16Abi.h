@@ -563,9 +563,13 @@ typedef struct __attribute__((packed)) FuxiH16CispMultiCamCreate {
 #define FUXI_H16_META_SLOT_OIS             13U
 #define FUXI_H16_META_SLOT_MOTION_INFO     21U
 
-/* Proven section sizes inside META / STILL_META */
-#define FUXI_H16_META_SZ_INPUT             0x0300U /* 768 B */
-#define FUXI_H16_META_SZ_OUTPUT            0x0100U /* 256 B */
+/* Proven section sizes inside META / STILL_META (V57AP H16ISP.mediacapture disassembly):
+ *   - Slot 0 (Shared Input):  reads through +0x3b0 (0x24ebe8088) -> 0x0400 B
+ *   - Slot 1 (Shared Output): 4x1024 B RGBY histograms at +0x00c..+0x100b (0x24ebee53c..0x24ebee6b0),
+ *     plus lux/rects/laKnobStatus through +0x1304 (0x24ebe19e8..0x24ebe2b54) -> 0x1320 B
+ * Total active layout: 0x150 + 0x400 + 0x1320 + 0x1710 + 0xec0 + 0x550 + 0x2b00 + 0xee70 = 0x15d00 <= 0x16000. */
+#define FUXI_H16_META_SZ_INPUT             0x0400U /* 1,024 B (through +0x3b4) */
+#define FUXI_H16_META_SZ_OUTPUT            0x1320U /* 4,896 B (4 KiB hist + output meta through +0x1308) */
 #define FUXI_H16_META_SZ_AE                0x1704U /* 5,892 B (ispDGain at +0x1484) */
 #define FUXI_H16_META_SZ_AF                0x0EB8U /* 3,768 B */
 #define FUXI_H16_META_SZ_AWB               0x054CU /* 1,356 B */
@@ -574,17 +578,13 @@ typedef struct __attribute__((packed)) FuxiH16CispMultiCamCreate {
 #define FUXI_H16_META_OIS_SAMPLE_STRIDE    0x5CU   /* 92 B */
 #define FUXI_H16_META_OIS_MAX_SAMPLES      510U
 
-/* Slot 1 (Shared Output) internal offsets */
+/* Slot 1 (Shared Output) internal offsets (verified against H16ISP.mediacapture 0x24ebe19e8 / 0x24ebee504) */
 #define FUXI_H16_META_OUT_OFF_WIDTH        0x0004U
 #define FUXI_H16_META_OUT_OFF_HEIGHT       0x0006U
-#define FUXI_H16_META_OUT_OFF_HIST_EN      0x0008U
+#define FUXI_H16_META_OUT_OFF_HIST_EN      0x0008U /* bHistEnabled (0=disabled; 1 requires bHistSelSrcRGBY=1) */
+#define FUXI_H16_META_OUT_OFF_HIST_RGBY    0x0009U /* bHistSelSrcRGBY (0 skips G/Y -> CMCapture NULL crash!) */
 #define FUXI_H16_META_OUT_OFF_HIST_BIN     0x000AU
-#define FUXI_H16_META_OUT_OFF_LUX_F64      0x0010U
-#define FUXI_H16_META_OUT_OFF_SCALER_RECT  0x0018U
-#define FUXI_H16_META_OUT_OFF_PREV_PRI     0x0020U
-#define FUXI_H16_META_OUT_OFF_PREV_SEC     0x0028U
-#define FUXI_H16_META_OUT_OFF_STILL_RECT   0x0030U
-#define FUXI_H16_META_OUT_OFF_STILL_FLAG   0x0038U /* bStillCapture: 1=still, 0=preview/video */
+#define FUXI_H16_META_OUT_OFF_LUX_U32      0x100CU /* V57AP Slot 1 lux value (0x24ebe1ed0) */
 
 typedef struct __attribute__((packed)) FuxiH16MetaHeader {
     uint32_t meta_version;              /* +0x00 */
