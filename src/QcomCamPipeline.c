@@ -1729,9 +1729,10 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     (void)kGoldenPreLtm0;
     (void)kGoldenPostLtm0;
     uint8_t *bl_va = hw->bufs.icp_work_va + off_cdm_iq;
-    uint8_t *dmi_va = hw->bufs.icp_work_va + QCOM_CAM_ICPW_OFF_IPE_DMI;
+    const uint32_t dmi_slot_off = QCOM_CAM_ICPW_OFF_IPE_DMI + if_slot * 0x4000U;
+    uint8_t *dmi_va = hw->bufs.icp_work_va + dmi_slot_off;
     const uint32_t bl_iova = hw->bufs.icp_work_iova + off_cdm_iq;
-    const uint32_t dmi_iova = hw->bufs.icp_work_iova + QCOM_CAM_ICPW_OFF_IPE_DMI;
+    const uint32_t dmi_iova = hw->bufs.icp_work_iova + dmi_slot_off;
     uint8_t *arr_base_va = hw->bufs.icp_work_va + off_arr_iq;
     pipe_zero(dmi_va, 0x4000U);
     pipe_zero(bl_va, 0x2C00U);
