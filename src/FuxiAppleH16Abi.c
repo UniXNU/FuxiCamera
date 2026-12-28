@@ -308,12 +308,21 @@ static const FuxiH16V57CfgSpec kV57TeleCfgs[6] QCOM_CAM_RO_DATA = {
     /*  5 */ { 3264U,                          2448U,                           (uint16_t)S5K3K1_4X3_RAW_WIDTH, (uint16_t)S5K3K1_4X3_RAW_HEIGHT, 30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4_3_BIN_30, 0U },
 };
 
-/* IEEE-754 float32 bit patterns for SEL 14 (+0x8c..+0x9b): {LensFNumber, FocalLength_mm, PixelSize_um, aux} */
+/* Lens data of the official sensor modules (com.qti.sensormodule.fuxi_*: focalLength, fNumber,
+ * pixelSize) as IEEE-754 float32 for SEL 14 (+0x8c..+0x9b): {LensFNumber, FocalLength_mm, PixelSize_um, aux} */
 static const uint32_t kV57OpticsF32[QCOM_CAM_SENSOR_COUNT][4] QCOM_CAM_RO_DATA = {
-    { FUXI_H16_F32_1_8, FUXI_H16_F32_6_765, FUXI_H16_F32_1_0, 0U }, /* QCOM_CAM_REAR_MAIN  (ch0) */
-    { FUXI_H16_F32_2_0, FUXI_H16_F32_2_69,  FUXI_H16_F32_1_0, 0U }, /* QCOM_CAM_FRONT      (ch2) */
-    { FUXI_H16_F32_2_2, FUXI_H16_F32_2_22,  FUXI_H16_F32_1_0, 0U }, /* QCOM_CAM_REAR_ULTRA (ch4) */
-    { FUXI_H16_F32_2_0, FUXI_H16_F32_7_1,   FUXI_H16_F32_1_0, 0U }, /* QCOM_CAM_REAR_TELE  (ch1) */
+    { FUXI_H16_F32_1_8, FUXI_H16_F32_5_43,  FUXI_H16_F32_1_0,   0U }, /* QCOM_CAM_REAR_MAIN  (ch0) */
+    { FUXI_H16_F32_2_0, FUXI_H16_F32_2_83,  FUXI_H16_F32_0_702, 0U }, /* QCOM_CAM_FRONT      (ch2) */
+    { FUXI_H16_F32_2_2, FUXI_H16_F32_1_906, FUXI_H16_F32_1_12,  0U }, /* QCOM_CAM_REAR_ULTRA (ch4) */
+    { FUXI_H16_F32_2_0, FUXI_H16_F32_7_06,  FUXI_H16_F32_1_0,   0U }, /* QCOM_CAM_REAR_TELE  (ch1) */
+};
+
+/* The same focal lengths in mm Q16.16 for the per-frame metadata. */
+static const int32_t kV57FocalMmQ16[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
+    355860, /* QCOM_CAM_REAR_MAIN  5.43 */
+    185467, /* QCOM_CAM_FRONT      2.83 */
+    124912, /* QCOM_CAM_REAR_ULTRA 1.906 */
+    462684, /* QCOM_CAM_REAR_TELE  7.06 */
 };
 
 /* Virtual V57 SensorDimensions written to 0x010d +0x132/+0x134 (u16 w, u16 h). */
@@ -1320,6 +1329,13 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u64(s0, 0x01DCU, snap->torch_off_ts);
         wr_u32(s0, 0x01F8U, snap->sync_word);
         wr_i32(s0, 0x0204U, (int32_t)snap->af.cur_dac);
+        if ((uint32_t)snap->phys_sensor < (uint32_t)QCOM_CAM_SENSOR_COUNT) {
+            /* H16ISP 0x24ebda14c, 0x24ebd87bc: mm Q16.16, published in um.
+             * EffectiveFocalLength at +0x20C; PinholeCameraFocalLength at +0x260 when +0x2F4 is set. */
+            wr_i32(s0, 0x020CU, kV57FocalMmQ16[snap->phys_sensor]);
+            wr_i32(s0, 0x0260U, kV57FocalMmQ16[snap->phys_sensor]);
+            wr_u8(s0, 0x02F4U, 1U);
+        }
         wr_u64(s0, 0x0224U, snap->preflash_on_ts);
         wr_u64(s0, 0x022CU, snap->preflash_off_ts);
         wr_u32(s0, 0x0250U, snap->af.auto_enabled ? 1U : 0U);
@@ -1523,6 +1539,24 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         }
 
         cursor += align16_sz(FUXI_H16_META_SZ_AWB);
+    }
+
+    /* Slot 30: Shared GDC. Points are raw pixels x 1e6 (H16ISP 0x24ebe3794, 0x24ebe3a0c, 0x24ebe3bbc,
+     * 0x24ebe3c58, 0x24ebe3e2c); the rect at +0x0C is in raw pixels (0x24ebe3d70). The center is the
+     * raw frame center, as in the static calibration (CISP 0x7002), with zero distortion. */
+    if (cursor + FUXI_H16_META_SZ_GDC <= buf_len) {
+        uint8_t *s30 = buf + cursor;
+        wr_u32(buf, 0x14U + FUXI_H16_META_SLOT_GDC * 4U, (uint32_t)cursor);
+        const uint32_t ocx_e6 = (uint32_t)(raw_w - 1U) * 500000U;
+        const uint32_t ocy_e6 = (uint32_t)(raw_h - 1U) * 500000U;
+        wr_u16(s30, 0x0010U, raw_w);
+        wr_u16(s30, 0x0012U, raw_h);
+        static const uint8_t kCenterOff[] QCOM_CAM_RO_DATA = { 0x20U, 0x28U, 0x54U, 0x5CU, 0x64U, 0x90U };
+        for (uint32_t i = 0U; i < sizeof(kCenterOff); ++i) {
+            wr_u32(s30, kCenterOff[i], ocx_e6);
+            wr_u32(s30, (uint32_t)kCenterOff[i] + 4U, ocy_e6);
+        }
+        cursor += align16_sz(FUXI_H16_META_SZ_GDC);
     }
 
     /* Slot 21: Shared Motion Info (0x2b00 B) */

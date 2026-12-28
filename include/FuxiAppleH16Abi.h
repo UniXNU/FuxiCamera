@@ -116,14 +116,16 @@ extern "C" {
 #define FUXI_H16_RAW_BIT_DEPTH_10        1U
 
 /* Exact IEEE-754 float32 bit patterns for SEL 14 (+0x8c..+0x9b) / 0x010d (+0x168..+0x177) optics. */
-#define FUXI_H16_F32_1_0                 0x3F800000U /* 1.0f   (PixelSize um) */
-#define FUXI_H16_F32_1_8                 0x3FE66666U /* 1.8f   (ch0 Wide f/1.8) */
-#define FUXI_H16_F32_2_0                 0x40000000U /* 2.0f   (ch2 Front / ch1 Tele f/2.0) */
-#define FUXI_H16_F32_2_2                 0x400CCCCDU /* 2.2f   (ch4 SuperWide f/2.2) */
-#define FUXI_H16_F32_2_22                0x400E147BU /* 2.22f  (ch4 SuperWide focal length mm) */
-#define FUXI_H16_F32_2_69                0x402C28F6U /* 2.69f  (ch2 Front focal length mm) */
-#define FUXI_H16_F32_6_765               0x40D87AE1U /* 6.765f (ch0 Wide focal length mm) */
-#define FUXI_H16_F32_7_1                 0x40E33333U /* 7.1f   (ch1 Tele focal length mm) */
+#define FUXI_H16_F32_1_0                 0x3F800000U /* 1.0f */
+#define FUXI_H16_F32_1_8                 0x3FE66666U /* 1.8f */
+#define FUXI_H16_F32_2_0                 0x40000000U /* 2.0f */
+#define FUXI_H16_F32_2_2                 0x400CCCCDU /* 2.2f */
+#define FUXI_H16_F32_5_43                0x40ADC28FU /* 5.43f  Wide focal length, mm */
+#define FUXI_H16_F32_2_83                0x40351EB8U /* 2.83f  Front focal length, mm */
+#define FUXI_H16_F32_1_906               0x3FF3F7CFU /* 1.906f Ultrawide focal length, mm */
+#define FUXI_H16_F32_7_06                0x40E1EB85U /* 7.06f  Tele focal length, mm */
+#define FUXI_H16_F32_1_12                0x3F8F5C29U /* 1.12f  OV13B10 pixel pitch, um */
+#define FUXI_H16_F32_0_702               0x3F33B646U /* 0.702f OV32C pixel pitch, um */
 
 /* Exact V57AP ANST / SemanticMask version word at 0x010d +0x13c:
  * H16ISP 0x24eb974d8 computes (major = (v>>16)&0xff) + (minor = (v>>8)&0xff) / 10.0f;
@@ -564,6 +566,7 @@ typedef struct __attribute__((packed)) FuxiH16CispMultiCamCreate {
 #define FUXI_H16_META_SLOT_AWB             4U
 #define FUXI_H16_META_SLOT_OIS             13U
 #define FUXI_H16_META_SLOT_MOTION_INFO     21U
+#define FUXI_H16_META_SLOT_GDC             30U
 
 /* Proven section sizes inside META / STILL_META (V57AP H16ISP.mediacapture disassembly):
  *   - Slot 0 (Shared Input):  reads through +0x3b0 (0x24ebe8088) -> 0x0400 B
@@ -577,6 +580,7 @@ typedef struct __attribute__((packed)) FuxiH16CispMultiCamCreate {
 #define FUXI_H16_META_SZ_AWB               0x054CU /* 1,356 B */
 #define FUXI_H16_META_SZ_OIS               0xEE70U /* 61,040 B (510 x 0x5c Hall samples at +0x08) */
 #define FUXI_H16_META_SZ_MOTION            0x2B00U /* 11,008 B */
+#define FUXI_H16_META_SZ_GDC               0x00A0U /* 160 B (optical centers through +0x97) */
 #define FUXI_H16_META_OIS_SAMPLE_STRIDE    0x5CU   /* 92 B */
 #define FUXI_H16_META_OIS_MAX_SAMPLES      510U
 
