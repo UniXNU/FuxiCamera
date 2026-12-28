@@ -413,11 +413,16 @@ static void test_smmu_4cb_driver(void)
     assert((QCOM_CAM_SMMU_ICP_IO32_BASE + QCOM_CAM_SMMU_ICP_IO32_SIZE) < 0x000100000000ULL);
     assert((QCOM_CAM_SMMU_ICP_IO32_BASE & 0xFFFULL) == 0ULL && (QCOM_CAM_SMMU_ICP_IO32_SIZE & 0xFFFULL) == 0ULL);
 
-    /* Spill into 40-bit pool (0x1_0000_0000) when requesting > remaining IO32 capacity (115 MiB) */
-    uint64_t spill_iova = 0ULL;
-    assert(qcom_cam_smmu_alloc_iova(smmu, QCOM_CAM_SMMU_POOL_SURFACE_AUTO, 0x07400000ULL, 4096ULL, &spill_iova) == 0);
-    assert(spill_iova == QCOM_CAM_SMMU_ICP_IO40_BASE);
-    assert(qcom_cam_smmu_free_iova(smmu, QCOM_CAM_SMMU_POOL_SURFACE_AUTO, spill_iova, 0x07400000ULL) == 0);
+    /* Spill into 32-bit SHARED_ICP (0xC080_0000) when requesting > remaining IO32 capacity (115 MiB),
+     * keeping all CB_ICP/IPE output IOSurfaces strictly < 4 GiB; spill to 40-bit IO40 only when > 900 MiB! */
+    uint64_t spill32_iova = 0ULL;
+    assert(qcom_cam_smmu_alloc_iova(smmu, QCOM_CAM_SMMU_POOL_SURFACE_AUTO, 0x07400000ULL, 4096ULL, &spill32_iova) == 0);
+    assert(spill32_iova == QCOM_CAM_SMMU_ICP_SHARED_BASE);
+    assert(qcom_cam_smmu_free_iova(smmu, QCOM_CAM_SMMU_POOL_SURFACE_AUTO, spill32_iova, 0x07400000ULL) == 0);
+    uint64_t spill40_iova = 0ULL;
+    assert(qcom_cam_smmu_alloc_iova(smmu, QCOM_CAM_SMMU_POOL_SURFACE_AUTO, 0x39000000ULL, 4096ULL, &spill40_iova) == 0);
+    assert(spill40_iova == QCOM_CAM_SMMU_ICP_IO40_BASE);
+    assert(qcom_cam_smmu_free_iova(smmu, QCOM_CAM_SMMU_POOL_SURFACE_AUTO, spill40_iova, 0x39000000ULL) == 0);
 
     /* 8. Selective TLBIVAL (<= 512 pages: 20 pages) vs TLBIASID (> 512 pages: 513 pages) */
     const uint32_t cb_ife = smmu->domains[QCOM_CAM_SMMU_CB_IFE].cb_idx;

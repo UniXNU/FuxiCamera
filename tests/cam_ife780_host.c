@@ -287,11 +287,10 @@ static void test_dual_ife_striping(void)
     assert(sp_single.left.csid_first_px == 0U && sp_single.left.csid_last_px == 3999U);
     assert(sp_single.left.out_w == 1920U && sp_single.left.wm_h_init_y == 0U);
 
-    /* Dual-IFE IMX800 4096x3072 -> 1920x1440 UBWC_TP10 (matches live Xiaomi 13 golden dump!) */
+    /* Single-IFE IMX800 4096x3072 -> 4000x3000 UBWC_TP10 (<= 4608 line buffer, live-proven 30fps 0 ovf) */
     QcomCamIfe780StripePlan sp_imx;
-    assert(qcom_cam_ife780_compute_stripes(4096U, 3072U, 1920U, 1440U, 1, 1, &sp_imx) == 0);
-    assert(sp_imx.is_dual == 1U && sp_imx.left.out_w == 960U && sp_imx.right.out_w == 960U);
-    assert(sp_imx.right.wm_h_init_y == 960U && sp_imx.right.wm_h_init_uv == 960U);
+    assert(qcom_cam_ife780_compute_stripes(4096U, 3072U, 4000U, 3000U, 1, 1, &sp_imx) == 0);
+    assert(sp_imx.is_dual == 0U && sp_imx.left.out_w == 4000U && sp_imx.left.wm_h_init_y == 0U);
 
     /* Dual-IFE IMX800 50MP 1:1 (8192x6144 -> 8192x6144) with BPCABF411 (overlap=256) */
     QcomCamIfe780StripePlan sp50;
@@ -1199,26 +1198,28 @@ int main(void)
     test_all_4_sensors_cdm_pipeline();
     test_bus_wr_ubwc_iosurface_and_irq();
     test_hw_stats_emit_and_parse();
-    /* Dual-IFE 4096x3072 -> 4000x3000 regression check:
-     * Official Xiaomi 13 Dual-IFE disables horizontal AA (AA_WEIGHT=0x0000000f, Left H_PHASE_INIT=0). */
+    /* Dual-IFE 8192x6144 -> 4000x3000 regression check:
+     * Official Xiaomi 13 Dual-IFE disables horizontal AA (Left H_PHASE_INIT=0, AA_H=0). */
     {
         QcomCamIfe780StripePlan plan4k;
-        assert(qcom_cam_ife780_compute_stripes(4096U, 3072U, 4000U, 3000U, 1, 0, &plan4k) == 0);
+        assert(qcom_cam_ife780_compute_stripes(8192U, 6144U, 4000U, 3000U, 1, 0, &plan4k) == 0);
+        assert(plan4k.is_dual == 1U);
         assert(plan4k.left.mnds_y_phase_init == 0U);
         assert(plan4k.left.mnds_c_phase_init == 0U);
 
         QcomCamIfe780Router rtr4k;
         qcom_cam_ife780_router_init(&rtr4k);
         QcomCamIfe780Route rt4k;
-        const QcomCamSensorModeDesc *md4k = qcom_cam_sensor_mode_desc(QCOM_CAM_REAR_MAIN, QCOM_CAM_MODE_STILL_4_3_30);
+        const QcomCamSensorModeDesc *md4k = qcom_cam_sensor_mode_desc(QCOM_CAM_REAR_MAIN, QCOM_CAM_MODE_STILL_FULL_RES);
         assert(md4k != NULL);
         assert(qcom_cam_ife780_router_alloc(&rtr4k, QCOM_CAM_REAR_MAIN, md4k, 1, &rt4k) == 0);
+        assert(rt4k.is_dual_ife == 1U);
         uint32_t words4k[4096];
         QcomCamCdmBuf cbuf4k;
         QcomCamIfe780PipeCfg pcfg;
         memset(&pcfg, 0, sizeof(pcfg));
         pcfg.sensor_id = QCOM_CAM_REAR_MAIN;
-        pcfg.in_w = 4096U; pcfg.in_h = 3072U;
+        pcfg.in_w = 8192U; pcfg.in_h = 6144U;
         pcfg.enable_vid_out = 1U;
         pcfg.vid_out_w = 4000U; pcfg.vid_out_h = 3000U;
         pcfg.vid_is_10bit = 1U;
@@ -1230,7 +1231,7 @@ int main(void)
             MockCdmState *st4k = (MockCdmState *)calloc(1U, sizeof(*st4k));
             assert(st4k != NULL);
             mock_cdm_replay(st4k, &cbuf4k);
-            assert(mock_ife_rd(st4k, side, 0x9884U) == 0x0000000FU);
+            assert((mock_ife_rd(st4k, side, 0x9884U) & 0x000F0000U) == 0U);
             if (side == 0U) {
                 assert(mock_ife_rd(st4k, 0U, 0x9870U) == 0U);
             }

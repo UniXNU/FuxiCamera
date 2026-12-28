@@ -286,6 +286,11 @@ static int resolve_pool_for_free(const QcomCamSmmu *smmu, uint32_t pool_id, uint
                        smmu->pools[QCOM_CAM_SMMU_POOL_SURFACE_IO32].size) {
             return (int)QCOM_CAM_SMMU_POOL_SURFACE_IO32;
         }
+        if (iova >= smmu->pools[QCOM_CAM_SMMU_POOL_SHARED_ICP].base &&
+            iova < smmu->pools[QCOM_CAM_SMMU_POOL_SHARED_ICP].base +
+                       smmu->pools[QCOM_CAM_SMMU_POOL_SHARED_ICP].size) {
+            return (int)QCOM_CAM_SMMU_POOL_SHARED_ICP;
+        }
         if (iova >= smmu->pools[QCOM_CAM_SMMU_POOL_SURFACE_IO40].base &&
             iova < smmu->pools[QCOM_CAM_SMMU_POOL_SURFACE_IO40].base +
                        smmu->pools[QCOM_CAM_SMMU_POOL_SURFACE_IO40].size) {
@@ -716,6 +721,10 @@ int qcom_cam_smmu_alloc_iova(QcomCamSmmu *smmu, uint32_t pool_id, uint64_t bytes
     if (!smmu || !smmu->initialized || !out_iova) return QCOM_CAM_SMMU_ERR_ARG;
     if (pool_id == (uint32_t)QCOM_CAM_SMMU_POOL_SURFACE_AUTO) {
         int rc = iova_pool_alloc(&smmu->pools[QCOM_CAM_SMMU_POOL_SURFACE_IO32], bytes, align, out_iova);
+        if (rc == QCOM_CAM_SMMU_OK) return rc;
+        /* Keep CB_ICP/IPE output IOSurfaces strictly < 4 GiB by spilling into 900 MiB SHARED_ICP
+         * (already mapped into CB_IFE|CB_ICP & verified on live silicon) before 40-bit IO40! */
+        rc = iova_pool_alloc(&smmu->pools[QCOM_CAM_SMMU_POOL_SHARED_ICP], bytes, align, out_iova);
         if (rc == QCOM_CAM_SMMU_OK) return rc;
         return iova_pool_alloc(&smmu->pools[QCOM_CAM_SMMU_POOL_SURFACE_IO40], bytes, align, out_iova);
     }
