@@ -688,8 +688,10 @@ int qcom_cam_ife780_compute_stripes(uint32_t in_w, uint32_t in_h,
     out_plan->left.wm_h_init_uv        = 0U;
     out_plan->left.mnds_y_pixel_offset = 0U;
     out_plan->left.mnds_c_pixel_offset = 0U;
-    out_plan->left.mnds_y_phase_init   = ife780_mnds_aa_phase_init(in_w, out_w);
-    out_plan->left.mnds_c_phase_init   = ife780_mnds_aa_phase_init(in_w, out_w / 2U);
+    /* Official Xiaomi 13 Dual-IFE (imx800_video_4k 4096->3840): horizontal AA is disabled on Dual-IFE
+     * (Left H_PHASE_INIT=0, AA_WEIGHT bits[19:16]=0); enabling H AA stalls Dual-IFE VFE0/VFE1 at 0 frames! */
+    out_plan->left.mnds_y_phase_init   = 0U;
+    out_plan->left.mnds_c_phase_init   = 0U;
     out_plan->left.out_crop_first_y    = 0U;
     out_plan->left.out_crop_last_y     = (uint16_t)(split_out - 1U);
     out_plan->left.out_crop_first_c    = 0U;
@@ -760,8 +762,8 @@ int qcom_cam_ife780_derive_sub_stripe(const QcomCamIfe780StripePlan *master_plan
     out_sub->left.wm_h_init_uv        = 0U;
     out_sub->left.mnds_y_pixel_offset = 0U;
     out_sub->left.mnds_c_pixel_offset = 0U;
-    out_sub->left.mnds_y_phase_init   = ife780_mnds_aa_phase_init(in_w, out_w);
-    out_sub->left.mnds_c_phase_init   = ife780_mnds_aa_phase_init(in_w, out_w / 2U);
+    out_sub->left.mnds_y_phase_init   = 0U;
+    out_sub->left.mnds_c_phase_init   = 0U;
     out_sub->left.out_crop_first_y    = 0U;
     out_sub->left.out_crop_last_y     = (uint16_t)(split_out - 1U);
     out_sub->left.out_crop_first_c    = 0U;
@@ -1305,7 +1307,9 @@ static int ife780_emit_mnds23_ex(QcomCamCdmBuf *buf, uint32_t mnds_base,
                                  : ife780_mnds_aa_phase_init(step_in_w, step_out_w);
     const uint32_t v_phase = ife780_mnds_aa_phase_init(in_h, out_h);
 
-    const uint32_t aa_h = ife780_mnds_aa_weight(step_in_w, step_out_w);
+    /* Official Xiaomi 13 Dual-IFE (imx800_video_4k: 0x8084=0x0000000f) vs Single-IFE (ov13b10_video_4k:
+     * 0x8084=0x000f000f): horizontal AA (aa_h) MUST be 0 on Dual-IFE (use_phase_override != 0)! */
+    const uint32_t aa_h = use_phase_override ? 0U : ife780_mnds_aa_weight(step_in_w, step_out_w);
     const uint32_t aa_v = ife780_mnds_aa_weight(in_h, out_h);
 
     uint32_t regs[10];
@@ -2795,10 +2799,10 @@ int qcom_cam_ife780_emit_bg_stats(QcomCamCdmBuf *buf, const QcomCamIfe780BgCfg *
     rc = qcom_cam_cdm_emit_reg_cont(buf, cfg->mod_base + 0x20U, sat_regs, 10U);
     if (rc != 0) return rc;
 
-    /* Exact camera.qcom.so 0xed9f20..0xed9f60 & 0xeda380..0xeda538:
+    /* Exact Xiaomi 13 golden (imx800_preview_1920x1440) + camera.qcom.so 0xcca170..0xcca2c8:
      *   +0x08 = RGB->Y luma weights (R=5<<9, G=9<<17, B=2<<25)
-     *   +0x04 = sat_min / pedestal (0U)
-     *   +0x00 = 0xFFFF0001U | (extended_40b ? (1U << 9) : 0U) */
+     *   +0x04 = 0x0F000000U
+     *   +0x00 = 0xFFFF0001U (40B/cell unsat {R,Gr,Gb,B,Y}), or | (1U<<9) (0xFFFF0201U: 80B/cell unsat+sat) */
     uint32_t r08 = (5U << 9) | (9U << 17) | (2U << 25);
     rc = qcom_cam_cdm_emit_reg_cont(buf, cfg->mod_base + 0x08U, &r08, 1U);
     if (rc != 0) return rc;
@@ -2807,13 +2811,15 @@ int qcom_cam_ife780_emit_bg_stats(QcomCamCdmBuf *buf, const QcomCamIfe780BgCfg *
     rc = qcom_cam_cdm_emit_reg_cont(buf, cfg->mod_base + 0x04U, &r04, 1U);
     if (rc != 0) return rc;
 
-    uint32_t r00 = 0xFFFF0001U | (cfg->extended_40b ? (1U << 9) : 0U);
+    uint32_t r00 = 0xFFFF0001U | ((cfg->extended_40b >= 2U) ? (1U << 9) : 0U);
     rc = qcom_cam_cdm_emit_reg_cont(buf, cfg->mod_base, &r00, 1U);
     if (rc != 0) return rc;
 
     if (cfg->dma_iova != 0ULL) {
-        const uint32_t cell_bytes = cfg->extended_40b ? (uint32_t)sizeof(QcomCamIfe780BgExtendedCell)
-                                                      : (uint32_t)sizeof(QcomCamIfe780BgRegularCell);
+        const uint32_t cell_bytes = (cfg->extended_40b >= 2U)
+                                        ? (2U * (uint32_t)sizeof(QcomCamIfe780BgExtendedCell))
+                                        : (cfg->extended_40b ? (uint32_t)sizeof(QcomCamIfe780BgExtendedCell)
+                                                             : (uint32_t)sizeof(QcomCamIfe780BgRegularCell));
         const uint32_t tot_bytes = (uint32_t)cfg->h_num * (uint32_t)cfg->v_num * cell_bytes;
         QcomCamIfe780WmCfg wm;
         ife780_zero_mem(&wm, sizeof(wm));
@@ -3119,7 +3125,11 @@ static void ife780_unpack_bg_cell(const void *buf, uint32_t idx, int extended_40
                                   uint32_t *sat_c)
 {
     if (extended_40b) {
-        const QcomCamIfe780BgExtendedCell *c = ((const QcomCamIfe780BgExtendedCell *)buf) + idx;
+        /* Proven verbatim from camera.qcom.so @ 0xcca170..0xcca2c8:
+         *   - 40B mode (extended_40b == 1, 0xFFFF0001): 1x 40B cell {R, Gr, Gb, B, Y}; ch[4] is Y luma (NOT sat_c!).
+         *   - 80B mode (extended_40b >= 2, 0xFFFF0201): 2x 40B cells (unsat[0..4] + sat[0..4]). */
+        const uint32_t stride_cells = (extended_40b >= 2) ? 2U : 1U;
+        const QcomCamIfe780BgExtendedCell *c = ((const QcomCamIfe780BgExtendedCell *)buf) + (idx * stride_cells);
         *r_s   = c->ch[0] & 0x3FFFFFFFFULL;
         *gr_s  = c->ch[1] & 0x3FFFFFFFFULL;
         *gb_s  = c->ch[2] & 0x3FFFFFFFFULL;
@@ -3128,7 +3138,7 @@ static void ife780_unpack_bg_cell(const void *buf, uint32_t idx, int extended_40
         *gr_c  = (uint32_t)((c->ch[1] >> 48) & 0xFFFFULL);
         *gb_c  = (uint32_t)((c->ch[2] >> 48) & 0xFFFFULL);
         *b_c   = (uint32_t)((c->ch[3] >> 48) & 0xFFFFULL);
-        *sat_c = (uint32_t)((c->ch[4] >> 48) & 0xFFFFULL);
+        *sat_c = (extended_40b >= 2) ? (uint32_t)((c[1].ch[4] >> 48) & 0xFFFFULL) : 0U;
     } else {
         const QcomCamIfe780BgRegularCell *c = ((const QcomCamIfe780BgRegularCell *)buf) + idx;
         *r_s   = (uint64_t)(c->r_sum  & 0x3FFFFFFFU);

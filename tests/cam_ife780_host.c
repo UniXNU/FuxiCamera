@@ -849,7 +849,7 @@ static void test_hw_stats_emit_and_parse(void)
     QcomCamIfe780BgCfg awb_cfg = be_cfg;
     awb_cfg.mod_base     = IFE780_STATS_AWB_BG_CFG;
     awb_cfg.wm_id        = (uint8_t)IFE780_WM_STATS_AWB_BG;
-    awb_cfg.extended_40b = 0U;
+    awb_cfg.extended_40b = 2U; /* 80B/cell (40B unsat + 40B sat, bit 9 = 1) */
     awb_cfg.dma_iova     = 0xA0020000ULL;
     assert(qcom_cam_ife780_emit_bg_stats(&buf, &awb_cfg) == 0);
 
@@ -881,10 +881,11 @@ static void test_hw_stats_emit_and_parse(void)
     MockCdmState *st = (MockCdmState *)calloc(1U, sizeof(*st));
     assert(st != NULL);
     mock_cdm_replay(st, &buf);
-    assert(mock_ife_rd(st, 0U, IFE780_STATS_AEC_BE_CFG) == (0xFFFF0001U | (1U << 9)));
+    assert(mock_ife_rd(st, 0U, IFE780_STATS_AEC_BE_CFG) == 0xFFFF0001U);
     assert(mock_ife_rd(st, 0U, IFE780_STATS_AEC_BE_CFG + 0x04U) == 0x0F000000U);
-    assert(mock_ife_rd(st, 0U, IFE780_STATS_AWB_BG_CFG) == 0xFFFF0001U);
+    assert(mock_ife_rd(st, 0U, IFE780_STATS_AWB_BG_CFG) == (0xFFFF0001U | (1U << 9)));
     assert(mock_ife_rd(st, 0U, IFE780_STATS_AWB_BG_CFG + 0x04U) == 0x0F000000U);
+    assert(mock_ife_rd(st, 0U, IFE780_WM_BASE(IFE780_WM_STATS_AWB_BG) + IFE780_WM_IMAGE_CFG_2) == (64U * 48U * 80U));
     assert(mock_ife_rd(st, 0U, IFE780_STATS_IHIST_BASE + 0x60U) == 0x00001001U);
     assert(mock_ife_rd(st, 0U, IFE780_STATS_IHIST_BASE + 0x68U) == 0U);
     assert(mock_ife_rd(st, 0U, IFE780_STATS_IHIST_BASE + 0x6CU) == ((1381U << 16) | 1842U));
@@ -919,11 +920,12 @@ static void test_hw_stats_emit_and_parse(void)
         ext_cells[i].ch[1] = (cnt << 48) | (960ULL * cnt); /* Gr = 960 */
         ext_cells[i].ch[2] = (cnt << 48) | (960ULL * cnt); /* Gb = 960 */
         ext_cells[i].ch[3] = (cnt << 48) | (960ULL * cnt); /* B = 960 */
-        ext_cells[i].ch[4] = 0ULL;
+        ext_cells[i].ch[4] = (cnt << 48) | (960ULL * cnt); /* Y luma (NOT sat_c!) */
     }
     QcomCamIfe780AecBeParsed be_parsed;
     assert(qcom_cam_ife780_parse_aec_be(ext_cells, 64U, 48U, 1, &be_parsed) == 0);
     assert(be_parsed.valid == 1U && be_parsed.valid_cells == 3072U);
+    assert(be_parsed.sat_ratio_q10 == 0U); /* ch[4] Y count must NEVER trigger saturation */
     assert(be_parsed.avg_luma10 >= 58U && be_parsed.avg_luma10 <= 62U);
     assert(be_parsed.ae_grid_luma8[120] == 15U); /* 60 >> 2 == 15 */
 
@@ -1197,6 +1199,62 @@ int main(void)
     test_all_4_sensors_cdm_pipeline();
     test_bus_wr_ubwc_iosurface_and_irq();
     test_hw_stats_emit_and_parse();
+    /* Dual-IFE 4096x3072 -> 4000x3000 regression check:
+     * Official Xiaomi 13 Dual-IFE disables horizontal AA (AA_WEIGHT=0x0000000f, Left H_PHASE_INIT=0). */
+    {
+        QcomCamIfe780StripePlan plan4k;
+        assert(qcom_cam_ife780_compute_stripes(4096U, 3072U, 4000U, 3000U, 1, 0, &plan4k) == 0);
+        assert(plan4k.left.mnds_y_phase_init == 0U);
+        assert(plan4k.left.mnds_c_phase_init == 0U);
+
+        QcomCamIfe780Router rtr4k;
+        qcom_cam_ife780_router_init(&rtr4k);
+        QcomCamIfe780Route rt4k;
+        const QcomCamSensorModeDesc *md4k = qcom_cam_sensor_mode_desc(QCOM_CAM_REAR_MAIN, QCOM_CAM_MODE_STILL_4_3_30);
+        assert(md4k != NULL);
+        assert(qcom_cam_ife780_router_alloc(&rtr4k, QCOM_CAM_REAR_MAIN, md4k, 1, &rt4k) == 0);
+        uint32_t words4k[4096];
+        QcomCamCdmBuf cbuf4k;
+        QcomCamIfe780PipeCfg pcfg;
+        memset(&pcfg, 0, sizeof(pcfg));
+        pcfg.sensor_id = QCOM_CAM_REAR_MAIN;
+        pcfg.in_w = 4096U; pcfg.in_h = 3072U;
+        pcfg.enable_vid_out = 1U;
+        pcfg.vid_out_w = 4000U; pcfg.vid_out_h = 3000U;
+        pcfg.vid_is_10bit = 1U;
+        for (uint32_t side = 0U; side < 2U; side++) {
+            qcom_cam_cdm_buf_init(&cbuf4k, words4k, 4096U);
+            pcfg.dual_ife_stripe = (uint8_t)(side + 1U);
+            pcfg.stripe_geom = (side == 0U) ? &plan4k.left : &plan4k.right;
+            assert(qcom_cam_ife780_emit_pipeline_cdm(&cbuf4k, &rt4k, &pcfg, (int)side, 1, 0, 0U) == 0);
+            MockCdmState *st4k = (MockCdmState *)calloc(1U, sizeof(*st4k));
+            assert(st4k != NULL);
+            mock_cdm_replay(st4k, &cbuf4k);
+            assert(mock_ife_rd(st4k, side, 0x9884U) == 0x0000000FU);
+            if (side == 0U) {
+                assert(mock_ife_rd(st4k, 0U, 0x9870U) == 0U);
+            }
+            free(st4k);
+        }
+        /* Verify 40B AWB_BG with non-zero ch[4] (Y) keeps 100% valid zones */
+        QcomCamIfe780BgExtendedCell *awb40 = (QcomCamIfe780BgExtendedCell *)calloc(64U * 48U, sizeof(*awb40));
+        assert(awb40 != NULL);
+        for (uint32_t i = 0U; i < 64U * 48U; i++) {
+            const uint64_t cnt = 512ULL;
+            awb40[i].ch[0] = (cnt << 48) | ((250ULL << 4) * cnt);
+            awb40[i].ch[1] = (cnt << 48) | ((512ULL << 4) * cnt);
+            awb40[i].ch[2] = (cnt << 48) | ((512ULL << 4) * cnt);
+            awb40[i].ch[3] = (cnt << 48) | ((300ULL << 4) * cnt);
+            awb40[i].ch[4] = (cnt << 48) | ((400ULL << 4) * cnt);
+        }
+        QcomCamIspConfig icfg40;
+        qcom_cam_isp_default_config(&icfg40, QCOM_CAM_REAR_MAIN);
+        QcomCamCompactStats cs40;
+        assert(qcom_cam_ife780_parse_awb_bg(awb40, 64U, 48U, 1, QCOM_CAM_REAR_MAIN, &icfg40, &cs40) == 0);
+        assert(cs40.valid == 1U && cs40.bg_valid_zones == 3072U);
+        free(awb40);
+        printf("  [PASS] test_dual_ife_4000x3000_aa_and_40b_awb\n");
+    }
     test_hw_afd_and_fll_invariant_band_step();
     printf("ALL cam_ife780_host TESTS PASSED!\n");
     return 0;
