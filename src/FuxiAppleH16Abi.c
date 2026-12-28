@@ -331,6 +331,16 @@ static const uint16_t kV57SensorDimH[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
     (uint16_t)S5K3K1_4X3_RAW_HEIGHT, /* QCOM_CAM_REAR_TELE  (ch1, 0x0973) */
 };
 
+/* iOS focus positions run from 0 (infinity) to 255 (closest): CMCapture 0x1b0528944 publishes
+ * LensPosition = 1 - position / 255, and command 0x0702 carries the position in one byte. */
+static uint16_t h16_dac_to_focus_position(const QcomCamAfState *af, uint16_t dac)
+{
+    if (af->macro_dac <= af->inf_dac || dac <= af->inf_dac) return 0U;
+    if (dac >= af->macro_dac) return 255U;
+    const uint32_t span = (uint32_t)(af->macro_dac - af->inf_dac);
+    return (uint16_t)(((uint32_t)(dac - af->inf_dac) * 255U + span / 2U) / span);
+}
+
 /* Physical Xiaomi 13 sensor minimum object distance in signed Q24.8 cm (0x07ae GetAFMinimumObjectDistance). */
 static const int32_t kSensorMinFocusDistCmQ8[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
     FUXI_H16_MIN_FOCUS_DIST_WIDE_Q8,  /* QCOM_CAM_REAR_MAIN  (ch0, IMX800  = 10.0 cm) */
@@ -1433,13 +1443,19 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
                                     snap->af.phase == QCOM_CAM_AF_PDAF_JUMP_1 ||
                                     snap->af.phase == QCOM_CAM_AF_PDAF_JUMP_2 ||
                                     snap->af.phase == QCOM_CAM_AF_CDAF_FINE_VERIFY) ? 1U : 0U;
+        /* focusingState. H16ISP 0x24ebde70c maps 2 -> status 2, 1 -> status 3 and anything else -> status 4.
+         * CMCapture treats status 2 as a scan in progress (0x1b08c0404) and starts and completes the focus
+         * indicator on its edges (0x1b04df51c, 0x1b04df5f0); status 4 is stable focus (0x1b04bfbf8). */
+        const int contrast_scan = (snap->af.phase == QCOM_CAM_AF_COARSE_SWEEP ||
+                                   snap->af.phase == QCOM_CAM_AF_FINE_SWEEP);
         int32_t focus_state = 0;
-        if (af_moving) focus_state = 1;
-        else if (snap->af.phase == QCOM_CAM_AF_LOCKED) focus_state = 2;
-        else if (snap->af.phase == QCOM_CAM_AF_MANUAL) focus_state = 3;
+        if (af_moving) focus_state = (contrast_scan || snap->af.now_active) ? 2 : 1;
 
-        const int32_t focus_method = (snap->af.phase == QCOM_CAM_AF_MANUAL)
-                                         ? 2 : (snap->pdaf_active ? 1 : 0);
+        /* focusingMethod: 0 NONE, 1 PDAF, 2 CBAF_ONESHOT, 3 CBAF_PEAKTRACKING (H16ISP table 0x269344588) */
+        int32_t focus_method = 0;
+        if (snap->af.phase != QCOM_CAM_AF_MANUAL && snap->af.phase != QCOM_CAM_AF_IDLE) {
+            focus_method = (contrast_scan || !snap->pdaf_active) ? 2 : 1;
+        }
 
         wr_i32(s3, 0x009CU, (int32_t)snap->af.roi.face_id);
         wr_u16(s3, 0x00A0U, (uint16_t)((snap->af.roi.x_q16 * raw_w) >> 16));
@@ -1452,18 +1468,18 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u16(s3, 0x0AA2U, 1U); /* AFStatsUpdated */
         wr_u32(s3, 0x0AA4U, snap->manual_focus_tag);
         wr_i32(s3, 0x0AA8U, focus_state);
-        wr_u8(s3,  0x0AACU, snap->af.auto_enabled ? 1U : 0U);
+        wr_u8(s3,  0x0AACU, snap->af.continuous ? 1U : 0U);
         wr_u8(s3,  0x0AADU, snap->pdaf_active ? 1U : 0U);
         wr_i32(s3, 0x0AB0U, focus_method);
         wr_i32(s3, 0x0AB4U, snap->af.last_pdaf.valid ? 1 : 0);
         wr_i16(s3, 0x0AB8U, (int16_t)snap->af.last_pdaf.delta_dac);
         wr_u16(s3, 0x0ABAU, (uint16_t)snap->af.last_pdaf.conf_q10);
         wr_u64(s3, 0x0AC0U, snap->af.last_score);
-        wr_u16(s3, 0x0ACAU, snap->af.best_dac);
+        wr_u16(s3, 0x0ACAU, h16_dac_to_focus_position(&snap->af, snap->af.best_dac));
         wr_u64(s3, 0x0ACCU, snap->af.best_score);
         wr_u32(s3, 0x0AD8U, snap->af_now_tag);
         wr_u16(s3, 0x0D3CU, 1U); /* valid */
-        wr_u16(s3, 0x0D3EU, snap->af.cur_dac);
+        wr_u16(s3, 0x0D3EU, h16_dac_to_focus_position(&snap->af, snap->af.cur_dac)); /* logicalOLPosFromCurrentDAC */
 
         cursor += align16_sz(FUXI_H16_META_SZ_AF);
     }

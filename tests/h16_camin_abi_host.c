@@ -700,6 +700,7 @@ static void test_79_slot_meta_and_diag_ring(void)
     snap.t3a.awb_locked      = 1U;
 
     snap.af.phase                 = QCOM_CAM_AF_LOCKED;
+    snap.af.macro_dac             = 1023U;
     snap.af.cur_dac               = 420U;
     snap.af.best_dac              = 420U;
     snap.af.best_score            = 987654ULL;
@@ -777,11 +778,11 @@ static void test_79_slot_meta_and_diag_ring(void)
     /* Slot 3: Shared AF */
     const uint8_t *s3 = buf + off3;
     assert(rd16(s3, 0x01A8U) == 0U); /* afFocusMoving */
-    assert(rdi32(s3, 0x0AA8U) == 2); /* Focused */
+    assert(rdi32(s3, 0x0AA8U) == 0); /* Stable focus */
     assert(rdi16(s3, 0x0AB8U) == -12); /* pdafDefocus */
     assert(rd16(s3, 0x0ABAU) == 640U); /* pdafConfidence */
-    assert(rd16(s3, 0x0ACAU) == 420U); /* lastFocusedPosition */
-    assert(rd16(s3, 0x0D3EU) == 420U); /* logicalOLPosFromCurrentDAC */
+    assert(rd16(s3, 0x0ACAU) == 105U); /* lastFocusedPosition */
+    assert(rd16(s3, 0x0D3EU) == 105U); /* logicalOLPosFromCurrentDAC */
 
     /* Slot 4: Shared AWB */
     const uint8_t *s4 = buf + off4;
