@@ -100,10 +100,13 @@ extern "C" {
 #define QCOM_CAM_ICPW_OFF_IPE_DMI       0x2040000U
 #define QCOM_CAM_ICPW_CAP_IPE_DMI       0x0040000U
 
-/* Per-handle FW-compiled IPE cdmBufferAddress (32 MiB = 0x2000000).
- * Live 3-pass IpeConfigIoResult.cdmBufferSize: 0x1403190 (1920x1440), 0x14f2190 (4096x3072). */
+/* FW-compiled IPE cdmBufferAddress: the firmware writes each frame's hardware command lists here, so every
+ * in-flight frame owns a separate buffer. Xiaomi 13 passes 0x80000 per frame at every resolution and keeps a
+ * pool of 8 per session (golden_icp_dump M11/M14/M19/R21/R27/R31/R33). IpeConfigIoResult.cdmBufferSize
+ * (0x1403190) is a worst case; a 4000x3000 -> 2304x1650 3-pass frame uses 0x38818. */
 #define QCOM_CAM_ICPW_OFF_IPE_FW_CDM    0x2080000U
-#define QCOM_CAM_ICPW_CAP_IPE_FW_CDM    0x2000000U
+#define QCOM_CAM_ICPW_CAP_IPE_FW_CDM    0x0080000U
+#define QCOM_CAM_ICPW_IPE_FW_CDM(s)     (QCOM_CAM_ICPW_OFF_IPE_FW_CDM + (uint32_t)(s) * QCOM_CAM_ICPW_CAP_IPE_FW_CDM)
 
 /* Disjoint per-slot IPE descriptor slices (4 x 0x40000 = 0x100000) so frame N+1 never overwrites
  * frame N's live descriptors (FP, IQ, striping, ICA DMI, CDM arrays). */

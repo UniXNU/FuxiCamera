@@ -108,8 +108,7 @@ static void pipeline_icp_on_config_io_done(void *ctx, uint32_t session_idx,
             __atomic_store_n(&p->dbg_ipe_scratch_req, scratch_bytes, __ATOMIC_RELAXED);
             __atomic_store_n(&p->dbg_ipe_cdm_req, cdm_bytes, __ATOMIC_RELAXED);
             const uint8_t ok = (err == QCOM_CAM_HFI_ERR_NONE &&
-                                scratch_bytes <= QCOM_CAM_ICPW_CAP_IPE_SCRATCH &&
-                                cdm_bytes <= QCOM_CAM_ICPW_CAP_IPE_FW_CDM) ? 1U : 0U;
+                                scratch_bytes <= QCOM_CAM_ICPW_CAP_IPE_SCRATCH) ? 1U : 0U;
             __atomic_store_n(&hw->ipe_io_configured, ok, __ATOMIC_RELEASE);
         }
         if (hw->icp_bps_sess == session_idx) {
@@ -1565,7 +1564,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     const uint32_t off_arr_ica   = slot_base + QCOM_CAM_ICPW_SLOT_CDM_ARR_ICA;
     const uint32_t off_cdm_iq    = slot_base + QCOM_CAM_ICPW_SLOT_IPE_CDM_IQ;
     const uint32_t off_cdm_ica   = slot_base + QCOM_CAM_ICPW_SLOT_IPE_CDM_ICA;
-    const uint32_t off_fw_cdm    = QCOM_CAM_ICPW_OFF_IPE_FW_CDM;
+    const uint32_t off_fw_cdm    = QCOM_CAM_ICPW_IPE_FW_CDM(if_slot);
 
     /* Working IPE pass resolution MUST match IN_FULL (hw->tp10_layout) on Titan 780 3-pass
      * (DS16->DS4->FULL) per 4/4 official Xiaomi 13 dumps (1920x1440 in/pass -> 1920x1080 disp,

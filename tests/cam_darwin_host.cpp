@@ -147,7 +147,7 @@ static void testPipelineP0UnitGuards()
     static_assert(QCOM_CAM_ICPW_OFF_BPS_FW_CDM + QCOM_CAM_ICPW_CAP_BPS_FW_CDM <= QCOM_CAM_ICPW_OFF_IPE_SCRATCH, "BPS FW CDM disjoint from IPE scratch");
     static_assert(QCOM_CAM_ICPW_OFF_IPE_SCRATCH + QCOM_CAM_ICPW_CAP_IPE_SCRATCH <= QCOM_CAM_ICPW_OFF_IPE_DMI, "IPE scratch disjoint from IPE DMI");
     static_assert(QCOM_CAM_ICPW_OFF_IPE_DMI + QCOM_CAM_ICPW_CAP_IPE_DMI <= QCOM_CAM_ICPW_OFF_IPE_FW_CDM, "IPE DMI disjoint from per-handle IPE FW CDM");
-    static_assert(QCOM_CAM_ICPW_OFF_IPE_FW_CDM + QCOM_CAM_ICPW_CAP_IPE_FW_CDM <= QCOM_CAM_ICPW_IPE_SLOTS_BASE, "per-handle IPE FW CDM disjoint from IPE slots");
+    static_assert(QCOM_CAM_ICPW_IPE_FW_CDM(QCOM_CAM_IPE_INFLIGHT_SLOTS) <= QCOM_CAM_ICPW_IPE_SLOTS_BASE, "per-frame IPE FW CDM buffers disjoint from IPE slots");
     static_assert(QCOM_CAM_ICPW_SLOT_BASE(QCOM_CAM_IPE_INFLIGHT_SLOTS - 1U) + QCOM_CAM_ICPW_IPE_SLOT_STRIDE == QCOM_CAM_ICPW_OFF_IPE_AUX_VID, "slots end at AUX_VID slab");
     static_assert(QCOM_CAM_ICPW_OFF_IPE_AUX_VID + QCOM_CAM_ICPW_CAP_IPE_AUX_VID == QCOM_CAM_ICP_WORK_SLAB_BYTES, "AUX_VID fills exact ICP work slab");
 
@@ -716,7 +716,8 @@ int main()
         const uint32_t cdm0 = fp0->cmdData.cdmBufferAddress;
         const uint32_t cdm1 = fp1->cmdData.cdmBufferAddress;
         assert(scr0 != 0U && cdm0 != 0U && cdm1 != 0U);
-        assert(cdm0 == cdm1); /* Single per-handle FW CDM buffer matching camera.ko */
+        /* In-flight frames never share a firmware command buffer (Xiaomi 13 R31: frame descriptor 7 uses buffer 7). */
+        assert(cdm1 >= cdm0 + QCOM_CAM_ICPW_CAP_IPE_FW_CDM || cdm0 >= cdm1 + QCOM_CAM_ICPW_CAP_IPE_FW_CDM);
         assert(QCOM_CAM_ICP_BUF_PTR_TO_IOVA(scr0) + QCOM_CAM_ICPW_CAP_IPE_SCRATCH <= (uint64_t)cdm0);
         assert(fp0 != fp1);
         assert(fp0->cmdData.cdmBufferSize == QCOM_CAM_ICPW_CAP_IPE_FW_CDM);
