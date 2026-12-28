@@ -356,18 +356,24 @@ int qcom_cam_icp_core_reclaim_from_fw(QcomCamIcpCtx *ctx, uint32_t core_mask, in
     }
 
     if (send_hfi_prop && ctx->booted) {
-        const int rc = qcom_cam_icp_set_ipebps_pc(ctx, 0, core_mask);
-        if (rc != QCOM_CAM_ICP_OK) return rc;
+        /* Best-effort HFI PC disable; ALWAYS still reclaim HW GDSC control even if FW stopped responding. */
+        (void)qcom_cam_icp_set_ipebps_pc(ctx, 0, core_mask);
     }
 
     /* Exact camera.ko power-collapse reclaim (cam_ipe_handle_pc @ 0x119e04, cam_bps_handle_pc @ 0x1216ec):
-     * 1. If (CPAS_PWR_CTRL & 1) == 0: read CPAS_PWR_STATUS, write 1 to CPAS_PWR_CTRL
+     * 1. If (CPAS_PWR_CTRL & 1) == 0: read CPAS_PWR_STATUS, write 1 to CPAS_PWR_CTRL & poll PWR_STATUS==1
      * 2. Reclaim SW GDSC mode (REGULATOR_MODE_NORMAL = 2 / clear HW_CONTROL bit) */
     if ((core_mask & QCOM_CAM_HFI_PC_CORE_IPE0) != 0U) {
         const uint32_t ctrl = icp_rd32(ctx->ops, QCOM_CAM_REG_CPAS_TOP, SM8550_CPAS_TOP_IPE0_PWR_CTRL);
         if ((ctrl & 1U) == 0U) {
             (void)icp_rd32(ctx->ops, QCOM_CAM_REG_CPAS_TOP, SM8550_CPAS_TOP_IPE0_PWR_STATUS);
             icp_wr32(ctx->ops, QCOM_CAM_REG_CPAS_TOP, SM8550_CPAS_TOP_IPE0_PWR_CTRL, 1U);
+            for (uint32_t t = 0U; t < 200U; t++) {
+                if ((icp_rd32(ctx->ops, QCOM_CAM_REG_CPAS_TOP, SM8550_CPAS_TOP_IPE0_PWR_STATUS) & 1U) != 0U) {
+                    break;
+                }
+                if (ctx->ops->udelay) ctx->ops->udelay(ctx->ops->ctx, 25U);
+            }
         }
         if (ctx->pil && ctx->pil->set_gdsc_hw_mode) {
             (void)ctx->pil->set_gdsc_hw_mode(ctx->pil->ctx, QCOM_CAM_HFI_PC_CORE_IPE0, 0);
@@ -383,6 +389,12 @@ int qcom_cam_icp_core_reclaim_from_fw(QcomCamIcpCtx *ctx, uint32_t core_mask, in
         if ((ctrl & 1U) == 0U) {
             (void)icp_rd32(ctx->ops, QCOM_CAM_REG_CPAS_TOP, SM8550_CPAS_TOP_BPS_PWR_STATUS);
             icp_wr32(ctx->ops, QCOM_CAM_REG_CPAS_TOP, SM8550_CPAS_TOP_BPS_PWR_CTRL, 1U);
+            for (uint32_t t = 0U; t < 200U; t++) {
+                if ((icp_rd32(ctx->ops, QCOM_CAM_REG_CPAS_TOP, SM8550_CPAS_TOP_BPS_PWR_STATUS) & 1U) != 0U) {
+                    break;
+                }
+                if (ctx->ops->udelay) ctx->ops->udelay(ctx->ops->ctx, 25U);
+            }
         }
         if (ctx->pil && ctx->pil->set_gdsc_hw_mode) {
             (void)ctx->pil->set_gdsc_hw_mode(ctx->pil->ctx, QCOM_CAM_HFI_PC_CORE_BPS0, 0);

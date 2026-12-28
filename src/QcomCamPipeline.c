@@ -1046,16 +1046,25 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             const uint16_t quad_h = (uint16_t)(in_h / 2U);
             const uint16_t quad_x = (uint16_t)(st_x / 2U);
 
+            /* Live Titan 780 silicon proof (H16CamHw17 0x059a/0x0b8b & imx800_preview 0xB860=0xFFFF0201):
+             * AEC_BE & AWB_BG grid dimensions are in full sensor pixels and hardware ALWAYS emits 40-byte
+             * 64-bit/ch cells ([33:0]=14b sum, [63:48]=16b quad count). Clamp rgn_w/h <= 510 even. */
+            uint32_t aec_rw = (st_w / QCOM_CAM_AE_GRID_W) & ~1U;
+            uint32_t aec_rh = (in_h / QCOM_CAM_AE_GRID_H) & ~1U;
+            if (aec_rw > 510U) aec_rw = 510U;
+            if (aec_rh > 510U) aec_rh = 510U;
+            while ((aec_rw / 2U) * (aec_rh / 2U) > 65000U && aec_rh > 2U) aec_rh -= 2U;
             QcomCamIfe780BgCfg aec_cfg;
             pipe_zero(&aec_cfg, sizeof(aec_cfg));
             aec_cfg.mod_base       = IFE780_STATS_AEC_BE_CFG;
             aec_cfg.wm_id          = (uint8_t)IFE780_WM_STATS_AEC_BE;
-            aec_cfg.h_offset       = quad_x;
+            aec_cfg.extended_40b   = 1U;
+            aec_cfg.h_offset       = (uint16_t)(st_x & ~1U);
             aec_cfg.v_offset       = 0U;
             aec_cfg.h_num          = QCOM_CAM_AE_GRID_W;
             aec_cfg.v_num          = QCOM_CAM_AE_GRID_H;
-            aec_cfg.rgn_width      = (uint16_t)(quad_w / QCOM_CAM_AE_GRID_W);
-            aec_cfg.rgn_height     = (uint16_t)(quad_h / QCOM_CAM_AE_GRID_H);
+            aec_cfg.rgn_width      = (uint16_t)aec_rw;
+            aec_cfg.rgn_height     = (uint16_t)aec_rh;
             aec_cfg.sat_thresh_14b = 15424U;
             aec_cfg.dma_iova       = hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_AEC_BE;
             if (aec_cfg.rgn_width >= 2U && aec_cfg.rgn_height >= 2U) {
@@ -1063,16 +1072,21 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
                 grp_masks[IFE780_COMP_GRP_STATS_3A] |= (1U << IFE780_WM_STATS_AEC_BE);
             }
 
+            uint32_t awb_rw = (st_w / QCOM_CAM_BG_GRID_W) & ~1U;
+            uint32_t awb_rh = (in_h / QCOM_CAM_BG_GRID_H) & ~1U;
+            if (awb_rw > 510U) awb_rw = 510U;
+            if (awb_rh > 510U) awb_rh = 510U;
             QcomCamIfe780BgCfg awb_cfg;
             pipe_zero(&awb_cfg, sizeof(awb_cfg));
             awb_cfg.mod_base       = IFE780_STATS_AWB_BG_CFG;
             awb_cfg.wm_id          = (uint8_t)IFE780_WM_STATS_AWB_BG;
-            awb_cfg.h_offset       = quad_x;
+            awb_cfg.extended_40b   = 1U;
+            awb_cfg.h_offset       = (uint16_t)(st_x & ~1U);
             awb_cfg.v_offset       = 0U;
             awb_cfg.h_num          = QCOM_CAM_BG_GRID_W;
             awb_cfg.v_num          = QCOM_CAM_BG_GRID_H;
-            awb_cfg.rgn_width      = (uint16_t)(quad_w / QCOM_CAM_BG_GRID_W);
-            awb_cfg.rgn_height     = (uint16_t)(quad_h / QCOM_CAM_BG_GRID_H);
+            awb_cfg.rgn_width      = (uint16_t)awb_rw;
+            awb_cfg.rgn_height     = (uint16_t)awb_rh;
             awb_cfg.sat_thresh_14b = 15424U;
             awb_cfg.dma_iova       = hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_AWB_BG;
             if (awb_cfg.rgn_width >= 2U && awb_cfg.rgn_height >= 2U) {
@@ -2191,10 +2205,10 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx)
     const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
     if (!m || !hw->bufs.stats_va || hw->bufs.stats_bytes < QCOM_CAM_STATS_SLAB_BYTES) return;
 
-    /* 1. Hardware AEC_BE (WM[11]) -> unified N+2 AE controller */
+    /* 1. Hardware AEC_BE (WM[11]) -> unified N+2 AE controller (40-byte 64b/ch extended cells!) */
     QcomCamIfe780AecBeParsed aec;
     if (qcom_cam_ife780_parse_aec_be(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AEC_BE,
-                                     QCOM_CAM_AE_GRID_W, QCOM_CAM_AE_GRID_H, 0, &aec) == 0 && aec.valid) {
+                                     QCOM_CAM_AE_GRID_W, QCOM_CAM_AE_GRID_H, 1, &aec) == 0 && aec.valid) {
         s->last_metrics.avg_luma10    = aec.avg_luma10;
         s->last_metrics.p05_luma8     = aec.p05_luma8;
         s->last_metrics.p98_luma8     = aec.p98_luma8;
@@ -2212,9 +2226,9 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx)
         }
     }
 
-    /* 2. Hardware AWB_BG (WM[14]) -> multi-zone Chromatix AWB */
+    /* 2. Hardware AWB_BG (WM[14]) -> multi-zone Chromatix AWB (40-byte 64b/ch extended cells!) */
     if (qcom_cam_ife780_parse_awb_bg(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AWB_BG,
-                                     QCOM_CAM_BG_GRID_W, QCOM_CAM_BG_GRID_H, 0,
+                                     QCOM_CAM_BG_GRID_W, QCOM_CAM_BG_GRID_H, 1,
                                      s->sensor_id, &s->isp_cfg, &s->last_stats) == 0) {
         qcom_cam_isp_awb_step(&s->awb, &s->isp_cfg, &s->last_stats);
         s->last_metrics.est_cct_k       = s->awb.cct_k;
@@ -3275,19 +3289,34 @@ void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx)
     }
     if (d) qcom_cam_csiphy_disable(&p->ops, d->csiphy_region);
 
-    /* Destroy stream ICP handles */
+    /* Drain all in-flight IPE frames BEFORE destroying ICP handles or unmapping icp_work/tp10/scratch!
+     * Prevents CB_ICP SMMU fault & Xtensa Exception 13 when flipping cameras or tearing down sessions. */
     if (p->icp_ready) {
-        if (hw->icp_ipe_sess < QCOM_CAM_ICP_MAX_SESSIONS) {
-            (void)qcom_cam_icp_destroy_handle(&p->icp, hw->icp_ipe_sess, (uint64_t)idx);
+        if (pipeline_ipe_has_inflight(hw)) {
+            uint32_t waited_us = 0U;
+            while (pipeline_ipe_has_inflight(hw) && waited_us < 150000U) {
+                QcomCamIcpIrqEvent iev;
+                if (qcom_cam_icp_handle_irq(&p->icp, &iev) != 0) {
+                    continue;
+                }
+                if (p->ops.udelay) p->ops.udelay(p->ops.ctx, 100U);
+                waited_us += 100U;
+            }
+        }
+        const uint32_t ipe_sess = hw->icp_ipe_sess;
+        const uint32_t bps_sess = hw->icp_bps_sess;
+        if (ipe_sess < QCOM_CAM_ICP_MAX_SESSIONS) {
+            (void)qcom_cam_icp_destroy_handle(&p->icp, ipe_sess, (uint64_t)idx);
+            pipeline_icp_poll_until_sess_ready(p, ipe_sess, QCOM_CAM_ICP_SESS_FREE, 25000U);
             hw->icp_ipe_sess      = 0xFFFFFFFFU;
             hw->ipe_io_configured = 0U;
         }
-        if (hw->icp_bps_sess < QCOM_CAM_ICP_MAX_SESSIONS) {
-            (void)qcom_cam_icp_destroy_handle(&p->icp, hw->icp_bps_sess, (uint64_t)idx);
+        if (bps_sess < QCOM_CAM_ICP_MAX_SESSIONS) {
+            (void)qcom_cam_icp_destroy_handle(&p->icp, bps_sess, (uint64_t)idx);
+            pipeline_icp_poll_until_sess_ready(p, bps_sess, QCOM_CAM_ICP_SESS_FREE, 25000U);
             hw->icp_bps_sess      = 0xFFFFFFFFU;
             hw->bps_io_configured = 0U;
         }
-        pipeline_icp_poll_brief(p, 10000U); /* 10 ms destroy timeout */
     }
 
     /* Flush any in-flight, pre-armed, or queued targets with aborted status so SEL 82 never hangs */
