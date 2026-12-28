@@ -509,7 +509,9 @@ static uint32_t ife780_mnds_hw_out_cnt(uint32_t mnds_in_w, uint32_t step_in_w,
  *   Finds largest even mnds_in_w <= (stripe_in_w - pre_first_x) so that:
  *     1. pre_last_x = pre_first_x + mnds_in_w - 1 is strictly odd (2-px MNDS alignment)
  *     2. HW Y output == 2 * HW C output (no Y/C line-length skew!)
- *     3. When need_mod4 != 0 (VID/DISP feeding DSX/DS4), Y output % 4 == 0 (C output even!)
+ *     3. When need_mod4 != 0 (VID/DISP feeding DSX/DS4), prefer Y output % 16 == 0 so
+ *        DSX0 (yo/4) is mod-4 and DSX1 chroma (yo/8) is strictly EVEN for 2x2 R2PD,
+ *        falling back to % 8, % 4, and even.
  *     4. Y output >= min_y_out (covers post-MNDS RNDCLAMP crop without underrun). */
 static void ife780_mnds_solve_pre_last(uint32_t stripe_in_w, uint32_t pre_first_x,
                                        uint32_t step_in_w, uint32_t step_out_w,
@@ -520,14 +522,15 @@ static void ife780_mnds_solve_pre_last(uint32_t stripe_in_w, uint32_t pre_first_
     const uint32_t max_in = (stripe_in_w > pre_first_x) ? ((stripe_in_w - pre_first_x) & ~1U) : 2U;
     const uint32_t out_c  = (step_out_w >= 2U) ? (step_out_w / 2U) : 1U;
     const uint32_t floor_in = (max_in > 64U) ? (max_in - 64U) : 2U;
+    const uint32_t start_pass = need_mod4 ? 0U : 3U;
 
-    for (uint32_t pass = 0U; pass < 2U; pass++) {
-        const int req4 = (pass == 0U) ? need_mod4 : 0;
+    for (uint32_t pass = start_pass; pass < 4U; pass++) {
+        const uint32_t mask = (pass < 3U) ? ((16U >> pass) - 1U) : 0U;
         for (uint32_t m_in = max_in; m_in >= floor_in; m_in -= 2U) {
             const uint32_t yo = ife780_mnds_hw_out_cnt(m_in, step_in_w, step_out_w, ph_y_q21);
             const uint32_t co = ife780_mnds_hw_out_cnt(m_in, step_in_w, out_c, ph_c_q21);
             if (yo < min_y_out) break;
-            if (yo == co * 2U && (!req4 || (yo & 3U) == 0U)) {
+            if (yo == co * 2U && (yo & mask) == 0U) {
                 *out_pre_last_x = (uint16_t)(pre_first_x + m_in - 1U);
                 *out_mnds_w     = (uint16_t)yo;
                 return;
@@ -663,7 +666,10 @@ int qcom_cam_ife780_compute_stripes(uint32_t in_w, uint32_t in_h,
     if (split_out == 0U || split_out >= out_w) {
         split_out = (out_w / 2U) & ~1U;
     }
-    const uint32_t split_in = ((uint32_t)(((uint64_t)split_out * (uint64_t)in_w) / (uint64_t)out_w)) & ~1U;
+    /* Align Dual-IFE CSID input split to 16 px (matching golden Xiaomi 13 8/16-px CSID boundaries
+     * so left_in_w, right_first, and right_in_w are strictly 16-px aligned). */
+    const uint32_t split_in_raw = (uint32_t)(((uint64_t)split_out * (uint64_t)in_w) / (uint64_t)out_w);
+    const uint32_t split_in     = (split_in_raw + 8U) & ~15U;
 
     const uint32_t left_last   = ((split_in + overlap) < in_w) ? (split_in + overlap - 1U) : (in_w - 1U);
     const uint32_t right_first = (split_in > overlap) ? ((split_in - overlap) & ~1U) : 0U; /* Strictly even: Bayer CFA! */
