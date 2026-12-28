@@ -1306,8 +1306,11 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
      * (prevents aliasing IFE WM[26] LTM_DC stats slab!). */
     mo->ltm_stats_iova  = 0U;
     mo->ltm_stats_bytes = 0U;
-    mo->eis_margin_x    = hw->eis_enabled ? ((lay->width / 10U) & ~1U) : 0U;
-    mo->eis_margin_y    = hw->eis_enabled ? ((lay->height / 10U) & ~1U) : 0U;
+    /* Live Xiaomi 13 R21/R27/R31/R33 (7/7 dumps): stabilizationMargins=0 when ICA1 warp is disabled.
+     * Live PR #110 proof: marg=408x306 with ica_enable=0 hangs 0xa0007, whereas marg=0 yields
+     * cfg_rc=0 sub_rc=0 cfg_err=0 done_err=0 smmu=0x400 zc=17 at 4096x3072->2304x1650. */
+    mo->eis_margin_x    = 0U;
+    mo->eis_margin_y    = 0U;
     mo->max_batch_size  = 1U;
     mo->topology        = QCOM_CAM_IPE_TOPO_DEFAULT;
     /* Disable TF22 TNR ref slots (4/10) until DS4/DS16/DS64 ref pyramid slots (5..7/11..13) are
@@ -1425,7 +1428,7 @@ static int pipeline_ensure_ipe_configured(QcomCamPipeline *p, uint32_t idx,
      * stomp an active session geometry while earlier hardware frames are still executing! */
     if (pipeline_ipe_has_inflight(hw)) {
         uint32_t waited_us = 0U;
-        while (pipeline_ipe_has_inflight(hw) && waited_us < 40000U) {
+        while (pipeline_ipe_has_inflight(hw) && waited_us < 120000U) {
             QcomCamIcpIrqEvent iev;
             if (qcom_cam_icp_handle_irq(&p->icp, &iev) != 0) {
                 continue;
