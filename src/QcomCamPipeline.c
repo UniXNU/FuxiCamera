@@ -1781,7 +1781,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
                 const uint32_t dlen = (dw[k] & 0xFFFFU) + 1U;
                 if (rel_off + dlen <= 0x4000U) {
                     dw[k + 1U] = dmi_iova + rel_off;
-                    rel_off += (dlen + 0xFU) & ~0xFU;
+                    rel_off += (dlen + 0x3U) & ~0x3U;
                 } else {
                     dw[k + 1U] = dmi_iova + 0x1000U;
                 }
