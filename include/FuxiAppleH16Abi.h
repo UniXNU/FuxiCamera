@@ -586,12 +586,16 @@ typedef struct __attribute__((packed)) FuxiH16CispMultiCamCreate {
 #define FUXI_H16_META_OUT_OFF_HIST_EN      0x0008U /* bHistEnabled (0=disabled; 1 requires bHistSelSrcRGBY=1) */
 #define FUXI_H16_META_OUT_OFF_HIST_RGBY    0x0009U /* bHistSelSrcRGBY (0 skips G/Y -> CMCapture NULL crash!) */
 #define FUXI_H16_META_OUT_OFF_HIST_BIN     0x000AU
-#define FUXI_H16_META_OUT_OFF_SCALER_RECT  0x0018U
-#define FUXI_H16_META_OUT_OFF_PREV_PRI     0x0020U
-#define FUXI_H16_META_OUT_OFF_PREV_SEC     0x0028U
-#define FUXI_H16_META_OUT_OFF_STILL_RECT   0x0030U
-#define FUXI_H16_META_OUT_OFF_STILL_FLAG   0x0038U /* bStillCapture: 1=still, 0=preview/video */
 #define FUXI_H16_META_OUT_OFF_LUX_U32      0x100CU /* V57AP Slot 1 lux value (0x24ebe1ed0) */
+/* Exact V57AP Slot 1 CGRect {i32 x, i32 y, u32 w, u32 h} offsets (0x24ebe2770/1c24/264c/1d84):
+ *   +0x103c (tag 0xEE, unconditional!), +0x1060 (tag 0xF9), +0x1070 (tag 0xFA), +0x1080 (tag 0xFB) */
+#define FUXI_H16_META_OUT_OFF_RECT_EE      0x103CU /* Unconditional CGRect (0x24ebe2770: x,y,w,h u32) */
+#define FUXI_H16_META_OUT_OFF_RECT_F9      0x1060U /* Guarded CGRect (0x24ebe1c24: x,y,w,h u32) */
+#define FUXI_H16_META_OUT_OFF_RECT_FA      0x1070U /* Guarded CGRect (0x24ebe264c: x,y,w,h u32) */
+#define FUXI_H16_META_OUT_OFF_RECT_FB      0x1080U /* Guarded CGRect (0x24ebe1d84: x,y,w,h u32) */
+#define FUXI_H16_META_OUT_OFF_RECT_16CD_EN 0x12E4U /* Gate byte for +0x12E8 (0x16C) & +0x12F8 (0x16D) */
+#define FUXI_H16_META_OUT_OFF_RECT_16C     0x12E8U
+#define FUXI_H16_META_OUT_OFF_RECT_16D     0x12F8U
 
 typedef struct __attribute__((packed)) FuxiH16MetaHeader {
     uint32_t meta_version;              /* +0x00 */
