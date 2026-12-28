@@ -1123,30 +1123,43 @@ void qcom_cam_ife780_pack_gamma151_lut(QcomCamSensorId sensor_id,
     if (!out_lut) return;
     const uint8_t *g257 = qcom_cam_isp_sensor_gamma_lut(sensor_id);
     /* Scale 8-bit 257-knot Chromatix curve to Titan 780 12-bit internal domain [0..4095],
-     * packing word[i] = ((delta & 0xFFF) << 12) | (y[i] & 0xFFF) per Gamma15Setting (0xfaf470). */
+     * packing word[i] = ((delta & 0xFFF) << 12) | (y[i] & 0xFFF) per Gamma15Setting (0xfaf470).
+     * Clamp y1 <= 4095 so y0 + delta never overflows 12-bit SRAM (4096 -> 0 highlight wrap!). */
     for (uint32_t i = 0U; i < IFE780_GAMMA151_ENTRIES; i++) {
         const uint32_t g0 = g257 ? (uint32_t)g257[i] : i;
-        const uint32_t g1 = g257 ? (uint32_t)g257[i + 1U] : (i + 1U);
+        const uint32_t g1 = g257 ? (uint32_t)g257[i + 1U] : ((i + 1U < 256U) ? (i + 1U) : 255U);
         const uint32_t y0 = (g0 << 4) | (g0 >> 4);
-        const uint32_t y1 = (i == (IFE780_GAMMA151_ENTRIES - 1U) && g1 >= 255U)
-                                ? 4096U
-                                : ((g1 << 4) | (g1 >> 4));
+        const uint32_t y1 = (g1 >= 255U) ? 4095U : ((g1 << 4) | (g1 >> 4));
         const int32_t delta = ife780_clamp_i32((int32_t)y1 - (int32_t)y0, -2048, 2047);
         out_lut[i] = (y0 & 0xFFFU) | ((((uint32_t)delta) & 0xFFFU) << 12);
+    }
+}
+
+void qcom_cam_ife780_pack_gamma151_linear_lut(uint32_t out_lut[IFE780_GAMMA151_ENTRIES])
+{
+    if (!out_lut) return;
+    /* Clean 12-bit linear identity [0..4095] for Path A (IFE -> UBWC TP10 -> IPE) where
+     * IPE0 Pst2 Gamma15 (0x014E08) applies the display sRGB tone curve (zero double-gamma,
+     * zero highlight wrap at i=255: y0=4080, delta=15 -> 4095). */
+    for (uint32_t i = 0U; i < IFE780_GAMMA151_ENTRIES; i++) {
+        const uint32_t y0 = i * 16U;
+        const uint32_t delta = (i == (IFE780_GAMMA151_ENTRIES - 1U)) ? 15U : 16U;
+        out_lut[i] = (y0 & 0xFFFU) | ((delta & 0xFFFU) << 12);
     }
 }
 
 void qcom_cam_ife780_pack_uvgamma101_lut(uint32_t out_lut[IFE780_UVGAMMA101_ENTRIES])
 {
     if (!out_lut) return;
-    /* Exact Xiaomi 13 camera.qcom.so UVGamma10CalculateHWSetting (0x10930e4..0x10931d8):
-     *   128 piecewise-linear entries spanning 14-bit [0..16384],
-     *   word[i] = (base14 & 0x3FFF) | (((uint32_t)delta14 & 0x3FFF) << 14).
-     *   Unity 1:1 identity curve: base = i * 128, delta = +128 (0x80) for every entry. */
+    /* Live Titan 780 silicon-verified IFEUVGamma101 (0x6308) SRAM mask is 0x000FFFFF (20-bit):
+     *   128 piecewise-linear entries spanning 10-bit [0..1023],
+     *   word[i] = (base10 & 0x3FF) | ((delta10 & 0x3FF) << 10).
+     *   Unity 1:1 identity curve: base = i * 8, delta = 8 (7 at i=127 -> 1023).
+     *   (IPE0 UVGamma101 0x10E08 is 28-bit / 14-bit and uses qcom_cam_ipe_pack_uvgamma101_lut.) */
     for (uint32_t i = 0U; i < IFE780_UVGAMMA101_ENTRIES; i++) {
-        const uint32_t y0 = (i * 128U) & 0x3FFFU;
-        const uint32_t delta = 128U & 0x3FFFU;
-        out_lut[i] = y0 | (delta << 14);
+        const uint32_t y0 = (i * 8U) & 0x3FFU;
+        const uint32_t delta = ((i == (IFE780_UVGAMMA101_ENTRIES - 1U)) ? 7U : 8U) & 0x3FFU;
+        out_lut[i] = y0 | (delta << 10);
     }
 }
 
@@ -3160,9 +3173,11 @@ int qcom_cam_ife780_parse_aec_be(const void *buf, uint32_t h_num, uint32_t v_num
             const uint32_t gc = grc + gbc;
             if (rc == 0U || gc == 0U || bc == 0U) continue;
 
-            const uint32_t r_avg = ife780_clamp_u32((uint32_t)(rs / (uint64_t)rc), 0U, 1023U);
-            const uint32_t g_avg = ife780_clamp_u32((uint32_t)((grs + gbs) / (uint64_t)gc), 0U, 1023U);
-            const uint32_t b_avg = ife780_clamp_u32((uint32_t)(bs / (uint64_t)bc), 0U, 1023U);
+            /* Live Titan 780 silicon proof (H16CamHw17: 6336 quads * 16384 = 0x06300000):
+             * AEC_BE (WM[11]) accumulates 14-bit [0..16384] Bayer pixels; shift >> 4 to 10-bit [0..1023]! */
+            const uint32_t r_avg = ife780_clamp_u32((uint32_t)((rs / (uint64_t)rc) >> 4), 0U, 1023U);
+            const uint32_t g_avg = ife780_clamp_u32((uint32_t)(((grs + gbs) / (uint64_t)gc) >> 4), 0U, 1023U);
+            const uint32_t b_avg = ife780_clamp_u32((uint32_t)((bs / (uint64_t)bc) >> 4), 0U, 1023U);
             const uint32_t y10   = ife780_clamp_u32((r_avg * 306U + g_avg * 601U + b_avg * 116U + 512U) >> 10, 0U, 1023U);
 
             const uint32_t ae_c = (h * QCOM_CAM_AE_GRID_W) / h_num;
@@ -3248,9 +3263,11 @@ int qcom_cam_ife780_parse_awb_bg(const void *buf, uint32_t h_num, uint32_t v_num
             const uint32_t gc = grc + gbc;
             if (rc == 0U || gc == 0U || bc == 0U) continue;
 
-            const uint32_t rr = (uint32_t)(rs / (uint64_t)rc);
-            const uint32_t gg = (uint32_t)((grs + gbs) / (uint64_t)gc);
-            const uint32_t bb = (uint32_t)(bs / (uint64_t)bc);
+            /* Live Titan 780 silicon proof: AWB_BG (WM[14]) accumulates 14-bit [0..16384] Bayer pixels
+             * (matching sat_thresh_14b = 15424); shift >> 4 to 10-bit [0..1023] before saturation gating. */
+            const uint32_t rr = (uint32_t)((rs / (uint64_t)rc) >> 4);
+            const uint32_t gg = (uint32_t)(((grs + gbs) / (uint64_t)gc) >> 4);
+            const uint32_t bb = (uint32_t)((bs / (uint64_t)bc) >> 4);
 
             out_stats->raw_sum_r += (uint64_t)rr;
             out_stats->raw_sum_g += (uint64_t)gg;

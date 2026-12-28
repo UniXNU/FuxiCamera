@@ -404,9 +404,26 @@ static void test_all_4_sensors_cdm_pipeline(void)
     qcom_cam_ife780_pack_gamma151_lut(QCOM_CAM_REAR_MAIN, gamma_lut);
     assert((gamma_lut[0] & 0xFFFU) == 0U); /* Black maps to 0 */
     assert((gamma_lut[255] & 0xFFFU) >= 4000U); /* Near-white monotonic top */
-    for (uint32_t i = 0U; i + 1U < IFE780_GAMMA151_ENTRIES; i++) {
-        assert((gamma_lut[i + 1U] & 0xFFFU) >= (gamma_lut[i] & 0xFFFU));
+    for (uint32_t i = 0U; i < IFE780_GAMMA151_ENTRIES; i++) {
+        const uint32_t y0 = gamma_lut[i] & 0xFFFU;
+        const int32_t  d  = ((int32_t)((gamma_lut[i] >> 12) & 0xFFFU) << 20) >> 20;
+        assert((int32_t)y0 + d >= 0 && (int32_t)y0 + d <= 4095); /* Never wraps past 12-bit 4095 */
+        if (i + 1U < IFE780_GAMMA151_ENTRIES) {
+            assert((gamma_lut[i + 1U] & 0xFFFU) >= y0);
+        }
     }
+    qcom_cam_ife780_pack_gamma151_linear_lut(gamma_lut);
+    assert(gamma_lut[0] == (16U << 12));
+    assert(gamma_lut[128] == ((16U << 12) | 2048U));
+    assert(gamma_lut[255] == ((15U << 12) | 4080U));
+
+    uint32_t uvg_lut[IFE780_UVGAMMA101_ENTRIES];
+    qcom_cam_ife780_pack_uvgamma101_lut(uvg_lut);
+    for (uint32_t i = 0U; i < IFE780_UVGAMMA101_ENTRIES; i++) {
+        assert((uvg_lut[i] & ~0xFFFFFU) == 0U); /* Fits Titan 780 IFE 20-bit SRAM */
+    }
+    assert((uvg_lut[64] & 0x3FFU) == 512U && ((uvg_lut[64] >> 10) & 0x3FFU) == 8U);
+    assert((uvg_lut[127] & 0x3FFU) == 1016U && ((uvg_lut[127] >> 10) & 0x3FFU) == 7U);
 
     /* Emit and replay complete RT-CDM 2.1 pipeline for ALL 4 sensors + ping-pong bank toggle */
     uint32_t cdm_words[1024];
@@ -898,10 +915,10 @@ static void test_hw_stats_emit_and_parse(void)
     assert(ext_cells != NULL);
     for (uint32_t i = 0U; i < 64U * 48U; i++) {
         const uint64_t cnt = 100ULL;
-        ext_cells[i].ch[0] = (cnt << 48) | (60ULL * cnt); /* R = 60 */
-        ext_cells[i].ch[1] = (cnt << 48) | (60ULL * cnt); /* Gr = 60 */
-        ext_cells[i].ch[2] = (cnt << 48) | (60ULL * cnt); /* Gb = 60 */
-        ext_cells[i].ch[3] = (cnt << 48) | (60ULL * cnt); /* B = 60 */
+        ext_cells[i].ch[0] = (cnt << 48) | (960ULL * cnt); /* R = 960 (14b -> 60 in 10b) */
+        ext_cells[i].ch[1] = (cnt << 48) | (960ULL * cnt); /* Gr = 960 */
+        ext_cells[i].ch[2] = (cnt << 48) | (960ULL * cnt); /* Gb = 960 */
+        ext_cells[i].ch[3] = (cnt << 48) | (960ULL * cnt); /* B = 960 */
         ext_cells[i].ch[4] = 0ULL;
     }
     QcomCamIfe780AecBeParsed be_parsed;
@@ -923,10 +940,10 @@ static void test_hw_stats_emit_and_parse(void)
     QcomCamIfe780BgRegularCell *reg_cells = (QcomCamIfe780BgRegularCell *)calloc(64U * 48U, sizeof(*reg_cells));
     assert(reg_cells != NULL);
     for (uint32_t i = 0U; i < 64U * 48U; i++) {
-        reg_cells[i].r_sum  = 250U * 64U;
-        reg_cells[i].gr_sum = 512U * 64U;
-        reg_cells[i].gb_sum = 512U * 64U;
-        reg_cells[i].b_sum  = 300U * 64U;
+        reg_cells[i].r_sum  = (250U << 4) * 64U;
+        reg_cells[i].gr_sum = (512U << 4) * 64U;
+        reg_cells[i].gb_sum = (512U << 4) * 64U;
+        reg_cells[i].b_sum  = (300U << 4) * 64U;
         reg_cells[i].r_cnt  = 64U;
         reg_cells[i].gr_cnt = 64U;
         reg_cells[i].gb_cnt = 64U;
