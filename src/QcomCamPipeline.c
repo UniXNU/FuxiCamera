@@ -707,14 +707,9 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
 
     uint32_t vid_w = ((dbgf & QCOM_CAM_DBG_VID_1080P) != 0U && in_w >= 1920U) ? 1920U : in_w;
     uint32_t vid_h = ((dbgf & QCOM_CAM_DBG_VID_1080P) != 0U && in_h >= 1080U) ? 1080U : in_h;
-    /* Exact official Xiaomi 13 imx800_preview_1920x1440 topology: when feeding IPE preview
-     * (disp_target <= 1920x1440), downscale full 4096x3072 sensor to 1920x1440 TP10 + 480x360 DS4
-     * + 120x90 DS16 in IFE so IPE sees 100% FOV with live-verified 3-pass 7-stripe geometry. */
-    if (is_path_a && in_w >= 1920U && in_h >= 1440U &&
-        (!disp_target || (disp_target->width <= 1920U && disp_target->height <= 1440U))) {
-        vid_w = 1920U;
-        vid_h = 1440U;
-    }
+    /* Run Path A (IFE -> IPE 3-pass) at full native sensor resolution (e.g. 4096x3072 dual-IFE
+     * on IMX800) so IPE always receives native IN_FULL >= disp_target (including iOS 27's
+     * 2304x1650 preview IOSurface) with zero downscaling or upscale violations. */
     uint32_t disp_w = in_w;
     uint32_t disp_h = in_h;
     if (is_path_a) {
@@ -1409,6 +1404,10 @@ static int pipeline_ensure_ipe_configured(QcomCamPipeline *p, uint32_t idx,
 
     QcomCamIpeMultiOutCfg mo;
     pipeline_build_ipe_multi_out(s, hw, 0U, use_bps_tp10, target, &mo);
+    if (mo.disp_out.enabled &&
+        (mo.disp_out.width > mo.input_full.width || mo.disp_out.height > mo.input_full.height)) {
+        return -8; /* Reject upscale > IN_FULL before triggering IPE0_RD violation */
+    }
     if ((__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_IPE_NO_TNR) != 0U) {
         mo.tnr_enable = 0U;
     }

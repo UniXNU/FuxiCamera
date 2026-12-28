@@ -91,23 +91,23 @@ extern "C" {
 #define QCOM_CAM_ICPW_CAP_BPS_SCRATCH   0x0400000U
 #define QCOM_CAM_ICPW_OFF_BPS_FW_CDM    0x0440000U /* Dedicated BPS FW-compiled cdmBufferAddress (4 MiB) */
 #define QCOM_CAM_ICPW_CAP_BPS_FW_CDM    0x0400000U
-#define QCOM_CAM_ICPW_OFF_IPE_SCRATCH   0x0840000U /* Dedicated IPE Slot 16 scratch (16 MiB for 4096x3072) */
-#define QCOM_CAM_ICPW_CAP_IPE_SCRATCH   0x1000000U
+#define QCOM_CAM_ICPW_OFF_IPE_SCRATCH   0x0840000U /* Dedicated IPE Slot 16 scratch (24 MiB for 4096x3072 s2_off1=0x152D000) */
+#define QCOM_CAM_ICPW_CAP_IPE_SCRATCH   0x1800000U
 #define QCOM_CAM_ICPW_OFF_SCRATCH       QCOM_CAM_ICPW_OFF_IPE_SCRATCH
 #define QCOM_CAM_ICPW_CAP_SCRATCH       QCOM_CAM_ICPW_CAP_IPE_SCRATCH
 
 /* Dedicated 256 KiB IPE DMI table slab (Gamma15 3x1024 B + LTM20 + ICA1 + headroom) */
-#define QCOM_CAM_ICPW_OFF_IPE_DMI       0x1840000U
+#define QCOM_CAM_ICPW_OFF_IPE_DMI       0x2040000U
 #define QCOM_CAM_ICPW_CAP_IPE_DMI       0x0040000U
 
 /* Per-handle FW-compiled IPE cdmBufferAddress (32 MiB = 0x2000000).
  * Live 3-pass IpeConfigIoResult.cdmBufferSize: 0x1403190 (1920x1440), 0x14f2190 (4096x3072). */
-#define QCOM_CAM_ICPW_OFF_IPE_FW_CDM    0x1880000U
+#define QCOM_CAM_ICPW_OFF_IPE_FW_CDM    0x2080000U
 #define QCOM_CAM_ICPW_CAP_IPE_FW_CDM    0x2000000U
 
 /* Disjoint per-slot IPE descriptor slices (4 x 0x40000 = 0x100000) so frame N+1 never overwrites
  * frame N's live descriptors (FP, IQ, striping, ICA DMI, CDM arrays). */
-#define QCOM_CAM_ICPW_IPE_SLOTS_BASE    0x3880000U
+#define QCOM_CAM_ICPW_IPE_SLOTS_BASE    0x4080000U
 #define QCOM_CAM_ICPW_IPE_SLOT_STRIDE   0x40000U /* 256 KiB per in-flight slot (16 KiB aligned) */
 #define QCOM_CAM_ICPW_SLOT_IPE_FP       0x00000U /* QcomCamIpeFrameProcess (0xA108 B -> 0xB000) */
 #define QCOM_CAM_ICPW_SLOT_IPE_IQ       0x0B000U /* QcomCamIpeIqSettingsBlob (0x18DC B -> 0x2000) */
@@ -137,10 +137,10 @@ extern "C" {
 #define QCOM_CAM_ICPW_OFF_IPE_CDM_ICA   (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_CDM_ICA)
 
 /* Dedicated 1 MiB OUT_VIDEO (slot 9) NV12 scratch target (covers 320x240 and 640x480 aux streams). */
-#define QCOM_CAM_ICPW_OFF_IPE_AUX_VID   0x3980000U
+#define QCOM_CAM_ICPW_OFF_IPE_AUX_VID   0x4180000U
 #define QCOM_CAM_ICPW_CAP_IPE_AUX_VID   0x0100000U
 
-#define QCOM_CAM_ICP_WORK_SLAB_BYTES    0x3A80000U /* 58.5 MiB (16 KiB aligned; 0x3980000 + 0x100000) */
+#define QCOM_CAM_ICP_WORK_SLAB_BYTES    0x4280000U /* 66.5 MiB (16 KiB aligned; 0x4180000 + 0x100000) */
 
 /* Hardware event bits posted by hard ISRs (lock-free atomic OR) for RT worker processing */
 #define QCOM_CAM_HWEVT_CSID_SOF       (1U << 0)

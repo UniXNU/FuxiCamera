@@ -142,7 +142,7 @@ static void testPipelineP0UnitGuards()
     static_assert(QCOM_CAM_HW_DONE_RING_CAP == 512U, "done_ring must hold >= 512 completions");
 
     /* P0-6: Static layout proof that BPS scratch, BPS FW CDM, IPE scratch, DMI, and all 4 IPE FW CDM slices
-     * are strictly non-overlapping and fill the exact 58.5 MiB 4096x3072 QCOM_CAM_ICP_WORK_SLAB_BYTES! */
+     * are strictly non-overlapping and fill the exact 66.5 MiB 4096x3072 QCOM_CAM_ICP_WORK_SLAB_BYTES! */
     static_assert(QCOM_CAM_ICPW_OFF_BPS_SCRATCH + QCOM_CAM_ICPW_CAP_BPS_SCRATCH <= QCOM_CAM_ICPW_OFF_BPS_FW_CDM, "BPS scratch disjoint from BPS FW CDM");
     static_assert(QCOM_CAM_ICPW_OFF_BPS_FW_CDM + QCOM_CAM_ICPW_CAP_BPS_FW_CDM <= QCOM_CAM_ICPW_OFF_IPE_SCRATCH, "BPS FW CDM disjoint from IPE scratch");
     static_assert(QCOM_CAM_ICPW_OFF_IPE_SCRATCH + QCOM_CAM_ICPW_CAP_IPE_SCRATCH <= QCOM_CAM_ICPW_OFF_IPE_DMI, "IPE scratch disjoint from IPE DMI");
@@ -734,7 +734,8 @@ int main()
                full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y].output_l == 1080U);
         assert(full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C].en == 1U &&
                full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C].output_l == 540U);
-        assert(full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].en == 0U &&
+        assert(full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].en ==
+                   (full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].input_l != 2160U ? 1U : 0U) &&
                full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].output_l == 2160U);
         assert(full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].en == 1U &&
                full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].output_l == 1080U);
