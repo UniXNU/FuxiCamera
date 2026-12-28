@@ -1303,8 +1303,11 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u32(s0, 0x01ACU, snap->sphere_mode);
         wr_u16(s0, 0x01B0U, full_w);
         wr_u16(s0, 0x01B2U, full_h);
-        wr_u16(s0, 0x01BCU, snap->zoom_q8 ? snap->zoom_q8 : (uint16_t)FUXI_H16_ZOOM_1X_Q8);
-        wr_u16(s0, 0x01BEU, snap->zoom_q8 ? snap->zoom_q8 : (uint16_t)FUXI_H16_ZOOM_1X_Q8);
+        /* zoomFactorScaler0/1 are UQ6.10 (1.0x = 1024): CMCapture scales FinalCropRect by this value. */
+        const uint32_t zoom_q8  = snap->zoom_q8 ? snap->zoom_q8 : FUXI_H16_ZOOM_1X_Q8;
+        const uint32_t zoom_q10 = (zoom_q8 > (0xFFFFU >> 2)) ? 0xFFFFU : (zoom_q8 << 2);
+        wr_u16(s0, 0x01BCU, (uint16_t)zoom_q10);
+        wr_u16(s0, 0x01BEU, (uint16_t)zoom_q10);
         wr_u16(s0, 0x01CAU, (uint16_t)snap->channel);
         wr_u64(s0, 0x01D4U, snap->torch_on_ts);
         wr_u64(s0, 0x01DCU, snap->torch_off_ts);
