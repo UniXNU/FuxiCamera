@@ -485,7 +485,7 @@ int main()
     const uint32_t off13 = mockGetLe32(metaBuf + 0x14U + 13U * 4U);
     assert(metaBuf[off0 + 0x2AU] == 1U);
     assert(mockGetLe16(metaBuf + off0 + 0x17EU) == 800U);
-    assert(metaBuf[off1 + FUXI_H16_META_OUT_OFF_STILL_FLAG] == 1U);
+    assert(metaBuf[off1 + FUXI_H16_META_OUT_OFF_HIST_EN] == 0U && (off2 - off1) >= FUXI_H16_META_SZ_OUTPUT);
     assert(mockGetLe32(metaBuf + off2 + 0x1484U) >= 256U);
     assert(mockGetLe16(metaBuf + off13 + 0x0002U) == 2U);
     free(metaBuf);

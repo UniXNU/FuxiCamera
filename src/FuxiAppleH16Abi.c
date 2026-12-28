@@ -72,23 +72,6 @@ static inline int32_t rd_i32(const uint8_t *base, size_t off)
     return v;
 }
 
-/* Pure-integer uint32 -> IEEE-754 binary64 bit pattern (ZERO float instructions). */
-static uint64_t u32_to_ieee754_f64_bits(uint32_t v)
-{
-    if (v == 0U) {
-        return 0ULL;
-    }
-    uint32_t msb = 0U;
-    uint32_t tmp = v;
-    while (tmp > 1U) {
-        tmp >>= 1;
-        msb++;
-    }
-    const uint64_t exp  = (uint64_t)(1023U + msb);
-    const uint64_t mant = ((uint64_t)v << (52U - msb)) & ((1ULL << 52) - 1ULL);
-    return (exp << 52) | mant;
-}
-
 static uint16_t popcount16(uint16_t x)
 {
     uint16_t n = 0U;
@@ -1211,7 +1194,7 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
     }
 
     /* Zero header + reachable metadata footprint (capped at buf_len). */
-    const size_t max_used_est = 0x15000U;
+    const size_t max_used_est = FUXI_H16_META_BUF_SIZE;
     const size_t zero_len = (buf_len < max_used_est) ? buf_len : max_used_est;
     memset(buf, 0, zero_len);
 
@@ -1340,26 +1323,21 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         cursor += align16_sz(FUXI_H16_META_SZ_INPUT);
     }
 
-    /* Slot 1: Shared Output (0x0100 B, includes bStillCapture) */
+    /* Slot 1: Shared Output (0x1320 B; +0x00c..+0x100b is 4x1024 B RGBY histogram array).
+     * Keep bHistEnabled=0 until all 4 RGBY 256-bin histograms are populated: in V57AP
+     * H16ISP.mediacapture (0x24ebee510..0x24ebee6d0), bHistEnabled=1 with bHistSelSrcRGBY=0
+     * emits Histogram_RChannel without Histogram_GChannel, crashing CMCapture's autofocus
+     * processBuffer+0x11f4 (CFDataGetBytePtr(NULL) SIGSEGV in cameracaptured). */
     if (cursor + FUXI_H16_META_SZ_OUTPUT <= buf_len) {
         uint8_t *s1 = buf + cursor;
         wr_u32(buf, 0x14U + FUXI_H16_META_SLOT_OUTPUT * 4U, (uint32_t)cursor);
 
         wr_u16(s1, FUXI_H16_META_OUT_OFF_WIDTH, out_w);
         wr_u16(s1, FUXI_H16_META_OUT_OFF_HEIGHT, out_h);
-        wr_u8(s1,  FUXI_H16_META_OUT_OFF_HIST_EN, 1U);
-        wr_u16(s1, FUXI_H16_META_OUT_OFF_HIST_BIN, (uint16_t)QCOM_CAM_HIST_BINS);
-        wr_u64(s1, FUXI_H16_META_OUT_OFF_LUX_F64, u32_to_ieee754_f64_bits(snap->t3a.lux));
-
-        wr_u16(s1, FUXI_H16_META_OUT_OFF_SCALER_RECT + 4U, out_w);
-        wr_u16(s1, FUXI_H16_META_OUT_OFF_SCALER_RECT + 6U, out_h);
-        wr_u16(s1, FUXI_H16_META_OUT_OFF_PREV_PRI + 4U, out_w);
-        wr_u16(s1, FUXI_H16_META_OUT_OFF_PREV_PRI + 6U, out_h);
-        wr_u16(s1, FUXI_H16_META_OUT_OFF_PREV_SEC + 4U, out_w);
-        wr_u16(s1, FUXI_H16_META_OUT_OFF_PREV_SEC + 6U, out_h);
-        wr_u16(s1, FUXI_H16_META_OUT_OFF_STILL_RECT + 4U, out_w);
-        wr_u16(s1, FUXI_H16_META_OUT_OFF_STILL_RECT + 6U, out_h);
-        wr_u8(s1,  FUXI_H16_META_OUT_OFF_STILL_FLAG, snap->is_still ? 1U : 0U);
+        wr_u8(s1,  FUXI_H16_META_OUT_OFF_HIST_EN, 0U);
+        wr_u8(s1,  FUXI_H16_META_OUT_OFF_HIST_RGBY, 0U);
+        wr_u16(s1, FUXI_H16_META_OUT_OFF_HIST_BIN, 0U);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_LUX_U32, snap->t3a.lux);
 
         cursor += align16_sz(FUXI_H16_META_SZ_OUTPUT);
     }

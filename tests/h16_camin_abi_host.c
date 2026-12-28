@@ -745,12 +745,14 @@ static void test_79_slot_meta_and_diag_ring(void)
     assert(rd32(s0, 0x01ACU) == FUXI_H16_SPHERE_ACTIVE);
     assert(rdi32(s0, 0x0204U) == 420); /* apsPosition */
 
-    /* Slot 1: Shared Output */
+    /* Slot 1: Shared Output (non-overlapping 0x1320 B; bHistEnabled=0 prevents CMCapture GChannel NULL crash) */
     const uint8_t *s1 = buf + off1;
+    assert(off1 - off0 >= FUXI_H16_META_SZ_INPUT);
+    assert(off2 - off1 >= FUXI_H16_META_SZ_OUTPUT);
     assert(rd16(s1, FUXI_H16_META_OUT_OFF_WIDTH) == 4096U);
     assert(rd16(s1, FUXI_H16_META_OUT_OFF_HEIGHT) == 3072U);
-    assert(rd64(s1, FUXI_H16_META_OUT_OFF_LUX_F64) == 0x407F400000000000ULL); /* 500.0 in IEEE-754 f64 */
-    assert(s1[FUXI_H16_META_OUT_OFF_STILL_FLAG] == 1U); /* bStillCapture */
+    assert(s1[FUXI_H16_META_OUT_OFF_HIST_EN] == 0U);
+    assert(rd32(s1, FUXI_H16_META_OUT_OFF_LUX_U32) == 500U);
 
     /* Slot 2: Shared AE (including ispDGain at +0x1484!) */
     const uint8_t *s2 = buf + off2;
@@ -786,12 +788,14 @@ static void test_79_slot_meta_and_diag_ring(void)
     assert(rd64(s13, 0x0008U + 2U * 0x5CU) == 1000000ULL + 2ULL * FUXI_OIS_SAMPLE_PERIOD_NS);
 
     /* Bounds safety on small META buffers (ASan catches any OOB!) */
+    uint8_t small20k[20480];
+    const size_t used20 = fuxi_h16_write_meta_buffer(small20k, sizeof(small20k), &snap);
+    assert(used20 <= sizeof(small20k));
+    assert(rd32(small20k, 0x14U + 0U * 4U) != 0U);
+    assert(rd32(small20k, 0x14U + 4U * 4U) != 0U);
+    assert(rd32(small20k, 0x14U + 13U * 4U) == 0U); /* Slot 13 (61 KiB) cleanly omitted! */
     uint8_t small16k[16384];
-    const size_t used16 = fuxi_h16_write_meta_buffer(small16k, sizeof(small16k), &snap);
-    assert(used16 <= sizeof(small16k));
-    assert(rd32(small16k, 0x14U + 0U * 4U) != 0U);
-    assert(rd32(small16k, 0x14U + 4U * 4U) != 0U);
-    assert(rd32(small16k, 0x14U + 13U * 4U) == 0U); /* Slot 13 (61 KiB) cleanly omitted! */
+    assert(fuxi_h16_write_meta_buffer(small16k, sizeof(small16k), &snap) <= sizeof(small16k));
 
     uint8_t tiny[336];
     assert(fuxi_h16_write_meta_buffer(tiny, sizeof(tiny), &snap) <= sizeof(tiny));
