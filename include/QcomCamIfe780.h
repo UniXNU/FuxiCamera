@@ -34,9 +34,9 @@ extern "C" {
 #define IFE780_LITE_COUNT                  2U    /* IFE_LITE0, IFE_LITE1 */
 #define IFE780_WM_COUNT                    27U   /* BUS_WR WM[0..26] */
 #define IFE780_COMP_GROUP_COUNT            5U    /* Composite groups 0..4 */
-#define IFE780_DUAL_TRIGGER_MAX_W          4000U /* Exact Xiaomi 13 threshold: <=4000 single-IFE; >4000 (IMX800 4096+) dual-IFE */
+#define IFE780_DUAL_TRIGGER_MAX_W          4608U /* Live-proven Titan 780 single full-IFE line buffer = 4608 px: 4096x3072->4000x3000 @ 30fps, 0 ovf */
 #define IFE780_SINGLE_LINE_BUF_MAX         4608U /* 0x1200 px per-stripe hardware line buffer limit (libcamxifestriping.so) */
-#define IFE780_SINGLE_OUT_MAX_W            4000U /* Dual-IFE striping for full 4096+ outputs */
+#define IFE780_SINGLE_OUT_MAX_W            4608U /* Single-IFE handles <=4608 px; >4608 (50MP/8K/32MP) uses Dual-IFE */
 #define IFE780_DUAL_OVERLAP_FULL           256U  /* Official dual-IFE stripe overlap >= 256 px/side (Demosaic+LSC+MNDS warm-up) */
 #define IFE780_DUAL_OVERLAP_MIN            128U  /* Minimum dual-IFE overlap when BPCABF411 bypassed */
 #define IFE780_MAX_CLK_HZ                  785000000ULL /* 785 MHz nominal/turbo single IFE */
