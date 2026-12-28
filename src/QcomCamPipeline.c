@@ -399,7 +399,11 @@ static void pipeline_pack_stream_luts(const QcomCamPipeline *p, uint32_t idx)
     uint32_t *gam_r = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_R / 4U);
     uint32_t *gam_g = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_G / 4U);
     uint32_t *gam_b = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_B / 4U);
-    qcom_cam_ife780_pack_gamma151_lut(s->sensor_id, gam_r);
+    if (hw->exec_path == QCOM_CAM_HW_PATH_A_IFE_IPE) {
+        qcom_cam_ife780_pack_gamma151_linear_lut(gam_r);
+    } else {
+        qcom_cam_ife780_pack_gamma151_lut(s->sensor_id, gam_r);
+    }
     memcpy(gam_g, gam_r, IFE780_GAMMA151_DMI_BYTES);
     memcpy(gam_b, gam_r, IFE780_GAMMA151_DMI_BYTES);
     pipe_zero(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_IHIST_ZERO / 4U), 1024U);
@@ -707,9 +711,13 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
 
     uint32_t vid_w = ((dbgf & QCOM_CAM_DBG_VID_1080P) != 0U && in_w >= 1920U) ? 1920U : in_w;
     uint32_t vid_h = ((dbgf & QCOM_CAM_DBG_VID_1080P) != 0U && in_h >= 1080U) ? 1080U : in_h;
-    /* Run Path A (IFE -> IPE 3-pass) at full native sensor resolution (e.g. 4096x3072 dual-IFE
-     * on IMX800) so IPE always receives native IN_FULL >= disp_target (including iOS 27's
-     * 2304x1650 preview IOSurface) with zero downscaling or upscale violations. */
+    /* Official Xiaomi 13 R33 Path A (IFE -> UBWC TP10 -> IPE 3-pass) uses 4000x3000 (DS4=1000x750,
+     * DS16=250x188, UBWC split_out=1920 tile-aligned) for IMX800 4096x3072 full-res Dual-IFE so IPE
+     * matches official R33 striping 1:1 while cleanly exceeding iOS 27's 2304x1650 viewfinder. */
+    if (is_path_a && (dbgf & QCOM_CAM_DBG_VID_1080P) == 0U && in_w == 4096U && in_h == 3072U) {
+        vid_w = 4000U;
+        vid_h = 3000U;
+    }
     uint32_t disp_w = in_w;
     uint32_t disp_h = in_h;
     if (is_path_a) {
@@ -1270,20 +1278,25 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
         mo->video_out.y_iova      = (uint32_t)target->video_y_iova;
         mo->video_out.uv_iova     = (uint32_t)target->video_uv_iova;
     } else if (hw->bufs.icp_work_iova != 0U && hw->bufs.icp_work_bytes >= QCOM_CAM_ICP_WORK_SLAB_BYTES) {
-        /* Official Xiaomi 13 R21/R27 (4/4 cameras): ALWAYS keep slot 9 (OUT_VIDEO 320x240 NV12)
-         * enabled alongside slot 8 so Pst0/IQ dual-output topology matches hardware 1:1. */
+        /* Official Xiaomi 13 R21/R27 (4/4 cameras): keep slot 9 (OUT_VIDEO NV12) enabled alongside
+         * slot 8 within the 8x IPE MNDS downscale cap (640x480 for 4000x3000 -> 6.25x, 480 KiB < 1 MiB
+         * AUX_VID; 320x240 for <=2560 px inputs). */
         const uint32_t aux_y = hw->bufs.icp_work_iova + QCOM_CAM_ICPW_OFF_IPE_AUX_VID;
+        const uint32_t aux_w = (lay->width > 2560U) ? 640U : 320U;
+        const uint32_t aux_h = (lay->width > 2560U) ? 480U : 240U;
+        const uint32_t aux_ys = (lay->width > 2560U) ? 512U : 256U;
+        const uint32_t aux_cs = (lay->width > 2560U) ? 256U : 128U;
         mo->video_out.enabled     = 1U;
         mo->video_out.full_range  = 1U;
         mo->video_out.format      = QCOM_CAM_ICP_FMT_LINEAR_NV12;
-        mo->video_out.width       = 320U;
-        mo->video_out.height      = 240U;
-        mo->video_out.y_stride    = 320U;
-        mo->video_out.y_scanline  = 256U;
-        mo->video_out.uv_stride   = 320U;
-        mo->video_out.uv_scanline = 128U;
+        mo->video_out.width       = aux_w;
+        mo->video_out.height      = aux_h;
+        mo->video_out.y_stride    = aux_w;
+        mo->video_out.y_scanline  = aux_ys;
+        mo->video_out.uv_stride   = aux_w;
+        mo->video_out.uv_scanline = aux_cs;
         mo->video_out.y_iova      = aux_y;
-        mo->video_out.uv_iova     = aux_y + (320U * 256U);
+        mo->video_out.uv_iova     = aux_y + (aux_w * aux_ys);
     }
 
     if (target && target->app_y_iova != 0ULL && target->app_uv_iova != 0ULL) {
@@ -1751,7 +1764,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         memcpy(gam_b, gam_g, 0x0400U);
         memcpy(gam_r, gam_g, 0x0400U);
         uint32_t *uvg = (uint32_t *)(void *)(dmi_va + 0x0C00U);
-        qcom_cam_ife780_pack_uvgamma101_lut(uvg);
+        qcom_cam_ipe_pack_uvgamma101_lut(uvg);
     }
 
     memcpy(bl_va + 0x0000U, kFuxiIpePre0,  sizeof(kFuxiIpePre0));

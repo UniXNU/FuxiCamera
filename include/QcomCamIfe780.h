@@ -784,6 +784,7 @@ void     qcom_cam_ife780_pack_lsc421_luts(const QcomCamLscTable *lsc,
                                           uint32_t out_grid[IFE780_LSC_NODES]);
 void     qcom_cam_ife780_pack_gamma151_lut(QcomCamSensorId sensor_id,
                                            uint32_t out_lut[IFE780_GAMMA151_ENTRIES]);
+void     qcom_cam_ife780_pack_gamma151_linear_lut(uint32_t out_lut[IFE780_GAMMA151_ENTRIES]);
 void     qcom_cam_ife780_pack_uvgamma101_lut(uint32_t out_lut[IFE780_UVGAMMA101_ENTRIES]);
 #define IFE780_DSX_Y_WORDS            192U
 #define IFE780_DSX_Y_DMI_BYTES        (IFE780_DSX_Y_WORDS * 4U)

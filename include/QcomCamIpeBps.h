@@ -774,6 +774,7 @@ uint16_t qcom_cam_ipe_asf_comp_pct(QcomCamSensorId sensor_id);
 void     qcom_cam_ipe_compile_iq(const QcomCamIpeIqParams *in, QcomCamIpeCompiledIq *out);
 void     qcom_cam_ipe_compile_cc14(const int16_t ccm_rgb_q10[9], uint32_t *out_q_factor, uint32_t out_regs[5]);
 void     qcom_cam_ipe_pack_gamma15(const uint16_t knots_257[257], uint32_t bit_depth, uint32_t out_256[256]);
+void     qcom_cam_ipe_pack_uvgamma101_lut(uint32_t out_128[128]);
 int      qcom_cam_ipe_emit_pps_bypass_cdm(QcomCamCdmBuf *buf, uint32_t keep_mask);
 int      qcom_cam_ipe_emit_iq_cdm(QcomCamCdmBuf *buf, const QcomCamIpeIqParams *params,
                                   const QcomCamIpeCompiledIq *iq, uint8_t lut_bank,
