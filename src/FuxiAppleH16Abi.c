@@ -1289,6 +1289,10 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         memcpy(s0 + 0x0060U, "Fuxi-SM8550-Titan780-1.0", 25U);
         memcpy(s0 + 0x0080U, "2026-12-24", 11U);
         wr_i16(s0, 0x0150U, 32); /* sensorTemperature (C) */
+        /* V57AP H16ISP.mediacapture (0x24ebda110, 0x24ebda3ac, 0x24ebdbb3c, 0x24ecc1cac):
+         *   Slot 0 +0x153 = SynchronizedStreamsIsPrimaryStream (BOOL)
+         *   Slot 0 +0x1F8 = bit31 valid | [27:24] synced_ch_count | [23:0] SynchronizedStreamsCaptureID */
+        wr_u8(s0,  0x0153U, snap->sync_is_primary ? 1U : 0U);
         wr_u32(s0, 0x0178U, snap->black_level10);
         wr_u16(s0, 0x017CU, 800U); /* strobeCurrentMax (mA) */
         wr_u16(s0, 0x017EU, snap->flash_fired ? snap->strobe_current_ma : 0U);
@@ -1304,6 +1308,7 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u16(s0, 0x01CAU, (uint16_t)snap->channel);
         wr_u64(s0, 0x01D4U, snap->torch_on_ts);
         wr_u64(s0, 0x01DCU, snap->torch_off_ts);
+        wr_u32(s0, 0x01F8U, snap->sync_word);
         wr_i32(s0, 0x0204U, (int32_t)snap->af.cur_dac);
         wr_u64(s0, 0x0224U, snap->preflash_on_ts);
         wr_u64(s0, 0x022CU, snap->preflash_off_ts);
@@ -1319,6 +1324,13 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u16(s0, 0x02BAU, 0U);
         wr_u16(s0, 0x02BCU, raw_w);
         wr_u16(s0, 0x02BEU, raw_h);
+        if ((snap->sync_word & 0x80000000U) != 0U) {
+            /* Synchronized group primary PortType fields gated by Slot 0 +0x1F8 bit 31 */
+            wr_u8(s0,  0x0390U, 1U);
+            wr_u16(s0, 0x0392U, (uint16_t)snap->sync_primary_ch);
+            wr_u8(s0,  0x03ECU, 1U);
+            wr_u16(s0, 0x03EEU, (uint16_t)snap->sync_primary_ch);
+        }
 
         cursor += align16_sz(FUXI_H16_META_SZ_INPUT);
     }
@@ -1363,6 +1375,9 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u32(s2, 0x001CU, snap->t3a.avg_luma10);
         wr_u32(s2, 0x0020U, snap->t3a.target_luma8 << 2);
         wr_u32(s2, 0x0024U, snap->t3a.lux);
+        if ((snap->sync_word & 0x80000000U) != 0U) {
+            wr_u8(s2, 0x00ADU, snap->sync_primary_ch);
+        }
         wr_u32(s2, 0x023CU, snap->t3a.ae_manual ? 1U : 0U);
         wr_u32(s2, 0x0244U, snap->t3a.ae_settled ? 1U : 0U);
         wr_i16(s2, 0x024CU, (int16_t)snap->t3a.ae_bias_q8);
@@ -1473,6 +1488,9 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u16(s4, 0x0090U, wb_b);
         wr_u16(s4, 0x0092U, 1U); /* AWBStatsUpdated */
         wr_u32(s4, 0x0094U, snap->manual_awb_tag);
+        if ((snap->sync_word & 0x80000000U) != 0U) {
+            wr_u8(s4, 0x0504U, snap->sync_primary_ch);
+        }
 
         cursor += align16_sz(FUXI_H16_META_SZ_AWB);
     }
@@ -1825,6 +1843,9 @@ void fuxi_h16_ctrl_init(FuxiH16Controller *ctrl, uint32_t plat_id, int tele_over
         ctrl->tele_enabled = (uint8_t)fuxi_h16_platform_default_tele(ctrl->platform_id);
     }
 
+    for (uint32_t g = 0U; g < 3U; ++g) {
+        ctrl->multicam_group_primary[g] = 0xFFU;
+    }
     for (uint32_t s = 0U; s < QCOM_CAM_ACTIVE_STREAMS; ++s) {
         ctrl->stream_owner_ch[s] = 0xFFU;
     }
@@ -2034,7 +2055,20 @@ int32_t fuxi_h16_ctrl_create_multicam(FuxiH16Controller *ctrl, const FuxiH16Mult
     ctrl->multicam_union_mask = cmd.union_mask;
     ctrl->multicam_num_groups = cmd.num_groups;
     for (uint32_t g = 0U; g < 3U; ++g) {
-        ctrl->multicam_group_masks[g] = cmd.groups[g].mask;
+        const uint16_t gm = cmd.groups[g].mask;
+        ctrl->multicam_group_masks[g]    = gm;
+        ctrl->multicam_group_sync_seq[g] = 0U;
+        uint8_t def_pri = 0xFFU;
+        for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; ++c) {
+            if ((gm & (1U << c)) != 0U) {
+                def_pri = (uint8_t)c;
+                break;
+            }
+        }
+        ctrl->multicam_group_primary[g] = def_pri;
+    }
+    for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; ++c) {
+        ctrl->ch[c].last_sync_seq = 0U;
     }
     /* Coordinate Wide+Tele shared gyro role when both are part of the multi-cam session. */
     if ((cmd.union_mask & ((1U << FUXI_H16_CH_REAR_WIDE) | (1U << FUXI_H16_CH_REAR_TELE))) ==
@@ -2055,9 +2089,14 @@ int32_t fuxi_h16_ctrl_destroy_multicam(FuxiH16Controller *ctrl)
     ctrl->multicam_active     = 0U;
     ctrl->multicam_union_mask = 0U;
     ctrl->multicam_num_groups = 0U;
-    ctrl->multicam_group_masks[0] = 0U;
-    ctrl->multicam_group_masks[1] = 0U;
-    ctrl->multicam_group_masks[2] = 0U;
+    for (uint32_t g = 0U; g < 3U; ++g) {
+        ctrl->multicam_group_masks[g]    = 0U;
+        ctrl->multicam_group_primary[g]  = 0xFFU;
+        ctrl->multicam_group_sync_seq[g] = 0U;
+    }
+    for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; ++c) {
+        ctrl->ch[c].last_sync_seq = 0U;
+    }
     return FUXI_H16_RC_SUCCESS;
 }
 
@@ -3815,6 +3854,44 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             cs->param_1005[1] = rd_u32(buf, 0x10U);
         }
         break;
+    case FUXI_CISP_CMD_SYNC_PRIMARY_013A: /* 0x013a (16 B: +0x08 u32 primary_ch, +0x0c u32 primary_ch) */
+        if (size < 16U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else {
+            const uint32_t pri_ch = rd_u32(buf, 0x08U) & 0xFFFFU;
+            if (pri_ch < FUXI_H16_MAX_CHANNELS) {
+                for (uint32_t g = 0U; g < 3U; ++g) {
+                    if ((ctrl->multicam_group_masks[g] & (1U << pri_ch)) != 0U) {
+                        ctrl->multicam_group_primary[g] = (uint8_t)pri_ch;
+                    }
+                }
+            }
+        }
+        break;
+    case FUXI_CISP_CMD_MULTICAM_GROUP_MASTER_CFG: /* 0x3406 (88 B: SetGroupMasterConfiguration) */
+        if (size < 24U) {
+            cisp_status = FUXI_H16_CISP_STATUS_ERROR;
+            cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
+        } else {
+            uint32_t pri_ch = (uint32_t)buf[0x0CU];
+            if (pri_ch >= FUXI_H16_MAX_CHANNELS) {
+                pri_ch = rd_u32(buf, 0x08U) & 0xFFFFU;
+            }
+            if (pri_ch < FUXI_H16_MAX_CHANNELS) {
+                int matched = 0;
+                for (uint32_t g = 0U; g < 3U; ++g) {
+                    if ((ctrl->multicam_group_masks[g] & (1U << pri_ch)) != 0U) {
+                        ctrl->multicam_group_primary[g] = (uint8_t)pri_ch;
+                        matched = 1;
+                    }
+                }
+                if (!matched && ctrl->multicam_num_groups > 0U) {
+                    ctrl->multicam_group_primary[0] = (uint8_t)pri_ch;
+                }
+            }
+        }
+        break;
     case FUXI_CISP_CMD_MULTICAM_POOL_CFG_3408: /* 0x3408 (20 B: +0x08 u16 grp, +0x0a u16 mask) */
         if (size < 20U) {
             cisp_status = FUXI_H16_CISP_STATUS_ERROR;
@@ -3973,6 +4050,66 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
     snap.preflash_on_ts    = cs->preflash_on_ts;
     snap.preflash_off_ts   = cs->preflash_off_ts;
     snap.phys_sensor       = phys;
+
+    /* Multi-cam frame synchronization metadata (H16ISP 0x24ebda110 / 0x24ecc1cac & CMCapture 0x1b04da780):
+     * Emit matching 24-bit SynchronizedStreamsCaptureID + SynchronizedStreamsIsPrimaryStream across
+     * active channels in the same multi-cam sync group so BWMultiStream synchronizer emits every pair. */
+    if (ctrl->multicam_active != 0U) {
+        for (uint32_t g = 0U; g < 3U; ++g) {
+            const uint32_t gmask = (uint32_t)ctrl->multicam_group_masks[g];
+            if ((gmask & (1U << ch)) == 0U) continue;
+            const uint32_t active_mask = (gmask & ctrl->streaming_mask) | (1U << ch);
+            uint32_t sync_cnt = 0U;
+            uint32_t lowest_ch = ch;
+            int lowest_set = 0;
+            for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; ++c) {
+                if ((active_mask & (1U << c)) != 0U) {
+                    sync_cnt++;
+                    if (!lowest_set) { lowest_ch = c; lowest_set = 1; }
+                }
+            }
+            if (sync_cnt > 15U) sync_cnt = 15U;
+            uint32_t pri_ch = (uint32_t)ctrl->multicam_group_primary[g];
+            if (pri_ch >= FUXI_H16_MAX_CHANNELS || (active_mask & (1U << pri_ch)) == 0U) {
+                pri_ch = lowest_ch;
+            }
+            const uint8_t is_pri = (ch == pri_ch || sync_cnt <= 1U) ? 1U : 0U;
+            uint32_t gseq = ctrl->multicam_group_sync_seq[g];
+            uint32_t seq  = 1U;
+            if (is_pri != 0U) {
+                /* Primary advances group sequence; if a slave already ticked 1 ahead, meet it. */
+                uint32_t next_seq = (gseq >= 0x00FFFFFEU) ? 1U : (gseq + 1U);
+                uint32_t max_peer = 0U;
+                for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; ++c) {
+                    if (c != ch && (active_mask & (1U << c)) != 0U) {
+                        if (ctrl->ch[c].last_sync_seq > max_peer) {
+                            max_peer = ctrl->ch[c].last_sync_seq;
+                        }
+                    }
+                }
+                if (max_peer > gseq && (max_peer - gseq) <= 4U) {
+                    next_seq = max_peer;
+                }
+                seq = next_seq;
+                ctrl->multicam_group_sync_seq[g] = seq;
+            } else {
+                /* Slave pairs with latest primary capture ID; if slightly ahead, step +1 cleanly. */
+                if (gseq == 0U) {
+                    ctrl->multicam_group_sync_seq[g] = 1U;
+                    seq = 1U;
+                } else if (cs->last_sync_seq < gseq || (cs->last_sync_seq - gseq) > 4U) {
+                    seq = gseq;
+                } else {
+                    seq = (cs->last_sync_seq >= 0x00FFFFFEU) ? 1U : (cs->last_sync_seq + 1U);
+                }
+            }
+            cs->last_sync_seq    = seq;
+            snap.sync_word       = 0x80000000U | ((sync_cnt & 0xFU) << 24) | (seq & 0x00FFFFFFU);
+            snap.sync_is_primary = is_pri;
+            snap.sync_primary_ch = (uint8_t)pri_ch;
+            break;
+        }
+    }
 
     if (md != NULL && md->pixel_clk_hz > 0ULL && md->line_length_pclk > 0U) {
         const uint64_t line_ns = ((uint64_t)md->line_length_pclk * 1000000000ULL) / md->pixel_clk_hz;

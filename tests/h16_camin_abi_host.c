@@ -1224,6 +1224,73 @@ static void test_gdc_rect_max_strength_and_af_mod(void)
     free(ctrl);
 }
 
+static void test_multicam_sync_meta_and_0x3406(void)
+{
+    FuxiH16Controller *ctrl = (FuxiH16Controller *)calloc(1U, sizeof(*ctrl));
+    assert(ctrl != NULL);
+    fuxi_h16_ctrl_init(ctrl, FUXI_H16_PLATFORM_V57, -1, NULL);
+    uint32_t epoch = 0U;
+    assert(fuxi_h16_ctrl_power_on(ctrl, &epoch) == FUXI_H16_RC_SUCCESS);
+
+    /* Create multi-cam sync group {ch0 Wide, ch4 SuperWide} */
+    FuxiH16MultiCamSessionIn mc;
+    memset(&mc, 0, sizeof(mc));
+    mc.num_groups = 1U;
+    mc.groups[0].ch_mask = (1U << FUXI_H16_CH_REAR_WIDE) | (1U << FUXI_H16_CH_REAR_ULTRAWIDE);
+    assert(fuxi_h16_ctrl_create_multicam(ctrl, &mc) == FUXI_H16_RC_SUCCESS);
+    assert(ctrl->multicam_group_primary[0] == FUXI_H16_CH_REAR_WIDE);
+
+    /* CISP 0x3406 SetGroupMasterConfiguration switches primary -> ch4, then back -> ch0 */
+    uint8_t b3406[88];
+    uint16_t st = 0xFFFFU;
+    memset(b3406, 0, sizeof(b3406));
+    wr_u16(b3406, 0x04U, FUXI_CISP_CMD_MULTICAM_GROUP_MASTER_CFG);
+    wr_u32(b3406, 0x08U, 0x80000000U | FUXI_H16_CH_REAR_ULTRAWIDE);
+    b3406[0x0CU] = (uint8_t)FUXI_H16_CH_REAR_ULTRAWIDE;
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b3406, sizeof(b3406), &st) == FUXI_H16_RC_SUCCESS);
+    assert(st == FUXI_H16_CISP_STATUS_OK && ctrl->last_cmd_unhandled == 0U);
+    assert(ctrl->multicam_group_primary[0] == FUXI_H16_CH_REAR_ULTRAWIDE);
+
+    /* CISP 0x013a switches primary back -> ch0 */
+    uint8_t b013a[16];
+    memset(b013a, 0, sizeof(b013a));
+    wr_u16(b013a, 0x04U, FUXI_CISP_CMD_SYNC_PRIMARY_013A);
+    wr_u32(b013a, 0x08U, FUXI_H16_CH_REAR_WIDE);
+    wr_u32(b013a, 0x0CU, FUXI_H16_CH_REAR_WIDE);
+    assert(fuxi_h16_ctrl_send_command(ctrl, 2U, epoch, b013a, sizeof(b013a), &st) == FUXI_H16_RC_SUCCESS);
+    assert(st == FUXI_H16_CISP_STATUS_OK && ctrl->last_cmd_unhandled == 0U);
+    assert(ctrl->multicam_group_primary[0] == FUXI_H16_CH_REAR_WIDE);
+
+    /* Simulate ch0 & ch4 both streaming and verify paired Slot 0 +0x1F8 & +0x153 */
+    ctrl->streaming_mask = (1U << FUXI_H16_CH_REAR_WIDE) | (1U << FUXI_H16_CH_REAR_ULTRAWIDE);
+    uint8_t *m0 = (uint8_t *)calloc(1U, FUXI_H16_META_BUF_SIZE);
+    uint8_t *m4 = (uint8_t *)calloc(1U, FUXI_H16_META_BUF_SIZE);
+    assert(m0 != NULL && m4 != NULL);
+
+    for (uint32_t f = 1U; f <= 3U; ++f) {
+        assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_REAR_WIDE, f, 0U, 2304U, 1650U, m0, FUXI_H16_META_BUF_SIZE) > 0U);
+        assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_REAR_ULTRAWIDE, f, 0U, 2304U, 1650U, m4, FUXI_H16_META_BUF_SIZE) > 0U);
+        const uint8_t *s0_w = m0 + rd32(m0, 0x14U);
+        const uint8_t *s0_u = m4 + rd32(m4, 0x14U);
+        const uint32_t sw_w = rd32(s0_w, 0x01F8U);
+        const uint32_t sw_u = rd32(s0_u, 0x01F8U);
+        assert((sw_w & 0x80000000U) != 0U && (sw_u & 0x80000000U) != 0U);
+        assert(((sw_w >> 24) & 0xFU) == 2U && ((sw_u >> 24) & 0xFU) == 2U);
+        assert((sw_w & 0x00FFFFFFU) == f && (sw_u & 0x00FFFFFFU) == f);
+        assert(s0_w[0x0153U] == 1U && s0_u[0x0153U] == 0U);
+        assert(s0_w[0x0390U] == 1U && rd16(s0_w, 0x0392U) == 0U);
+        assert(s0_u[0x03ECU] == 1U && rd16(s0_u, 0x03EEU) == 0U);
+    }
+
+    /* Standalone front camera (ch2) outside sync group leaves Slot 0 +0x1F8 == 0 */
+    assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_FRONT, 1U, 0U, 1920U, 1440U, m0, FUXI_H16_META_BUF_SIZE) > 0U);
+    assert(rd32(m0 + rd32(m0, 0x14U), 0x01F8U) == 0U);
+
+    free(m0);
+    free(m4);
+    free(ctrl);
+}
+
 int main(void)
 {
     test_selector_table();
@@ -1237,6 +1304,7 @@ int main(void)
     test_color_cal_eeprom_awb_override();
     test_ipe_upscaling_and_meta_budget();
     test_gdc_rect_max_strength_and_af_mod();
+    test_multicam_sync_meta_and_0x3406();
     printf("h16_camin_abi_host: ALL PASSED\n");
     return 0;
 }

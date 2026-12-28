@@ -219,6 +219,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_CH_STILL_AUX_0132         = 0x0132U,
     FUXI_CISP_CMD_CH_STILL_AUX_0135         = 0x0135U,
     FUXI_CISP_CMD_CH_OIS_EXTENDED_STROKE    = 0x0137U,
+    FUXI_CISP_CMD_SYNC_PRIMARY_013A         = 0x013AU, /* 16 B: +0x08 u32 primary_ch, +0x0c u32 primary_ch */
     FUXI_CISP_CMD_CH_ENABLE_SBS             = 0x013BU, /* 16 B: +0x0c u8 enable */
     FUXI_CISP_CMD_CH_CAPTURE_CONFIG         = 0x0140U,
     FUXI_CISP_CMD_CH_LSC_POLY_COEFFS_GET    = 0x0142U,
@@ -352,6 +353,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_IPC_ENDPOINT_SET2         = 0x300CU,
     FUXI_CISP_CMD_MULTICAM_SESSION_CREATE   = 0x3400U,
     FUXI_CISP_CMD_MULTICAM_SESSION_DESTROY  = 0x3401U, /* Exact V57AP SEL 69 opcode! */
+    FUXI_CISP_CMD_MULTICAM_GROUP_MASTER_CFG = 0x3406U, /* 88 B: SetGroupMasterConfiguration (+0x0c u8 primary_ch) */
     FUXI_CISP_CMD_MULTICAM_POOL_CFG_3408    = 0x3408U, /* 20 B: +0x08 u16 grp, +0x0a u16 mask */
     FUXI_CISP_CMD_MULTICAM_SHARED_POOL_GET  = 0x3409U, /* 52 B (0x34): GetSharedRawBufferPoolInfo */
     FUXI_CISP_CMD_GDC_CALIBRATION_GET       = 0x7002U, /* GetGeometricDistortionCalibration (0x1118 B) */
@@ -687,7 +689,10 @@ typedef struct FuxiH16MetaSnapshot {
     uint8_t               bracketing_active;
     uint8_t               bracketing_count;
     uint8_t               bracketing_last;
-    uint8_t               pad_b;
+    uint8_t               sync_is_primary;  /* Slot 0 +0x153: SynchronizedStreamsIsPrimaryStream */
+    uint32_t              sync_word;        /* Slot 0 +0x1F8: bit31=valid | [27:24]=cnt | [23:0]=CaptureID */
+    uint8_t               sync_primary_ch;  /* Sync group primary channel index */
+    uint8_t               pad_sync[3];
     uint64_t              capture_ts;
     uint64_t              torch_on_ts;
     uint64_t              torch_off_ts;
@@ -856,6 +861,7 @@ typedef struct FuxiH16ChState {
     uint64_t         stream_start_abs;
     uint64_t         stream_total_abs;
     uint32_t         motion_rate_hz;     /* 0x0122 prop 0x090a */
+    uint32_t         last_sync_seq;      /* Last SynchronizedStreamsCaptureID emitted for ch */
     FuxiH16PropEntry props[FUXI_H16_MAX_PROPS_PER_CH];
 } FuxiH16ChState;
 
@@ -882,6 +888,9 @@ typedef struct FuxiH16Controller {
     uint16_t         multicam_union_mask;
     uint16_t         multicam_num_groups;
     uint16_t         multicam_group_masks[3];
+    uint8_t          multicam_group_primary[3]; /* Primary channel per sync group (0x3406 / 0x013a) */
+    uint8_t          pad_mc_pri;
+    uint32_t         multicam_group_sync_seq[3];/* Shared 24-bit SynchronizedStreamsCaptureID per group */
     uint8_t          last_cmd_unhandled; /* 1 if last send_command hit default: */
     uint8_t          last_cmd_ch;        /* diag_ch (0..5 or 0xFF) for last send_command */
     uint32_t         face_extrinsics[3];
