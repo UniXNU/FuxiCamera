@@ -340,6 +340,23 @@ static const uint16_t kV57SensorDimH[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
     (uint16_t)S5K3K1_4X3_RAW_HEIGHT, /* QCOM_CAM_REAR_TELE  (ch1, 0x0973) */
 };
 
+/* iOS focus positions run from 0 (infinity) to 255 (closest): CMCapture 0x1b0528944 publishes
+ * LensPosition = 1 - position / 255, and command 0x0702 carries the position in one byte. */
+static uint16_t h16_dac_to_focus_position(const QcomCamAfState *af, uint16_t dac)
+{
+    if (af->macro_dac <= af->inf_dac || dac <= af->inf_dac) return 0U;
+    if (dac >= af->macro_dac) return 255U;
+    const uint32_t span = (uint32_t)(af->macro_dac - af->inf_dac);
+    return (uint16_t)(((uint32_t)(dac - af->inf_dac) * 255U + span / 2U) / span);
+}
+
+static uint16_t h16_focus_position_to_dac(const QcomCamAfState *af, uint8_t position)
+{
+    if (af->macro_dac <= af->inf_dac) return af->inf_dac;
+    const uint32_t span = (uint32_t)(af->macro_dac - af->inf_dac);
+    return (uint16_t)(af->inf_dac + ((uint32_t)position * span + 127U) / 255U);
+}
+
 /* Physical Xiaomi 13 sensor minimum object distance in signed Q24.8 cm (0x07ae GetAFMinimumObjectDistance). */
 static const int32_t kSensorMinFocusDistCmQ8[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
     FUXI_H16_MIN_FOCUS_DIST_WIDE_Q8,  /* QCOM_CAM_REAR_MAIN  (ch0, IMX800  = 10.0 cm) */
@@ -1453,13 +1470,19 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
                                     snap->af.phase == QCOM_CAM_AF_PDAF_JUMP_1 ||
                                     snap->af.phase == QCOM_CAM_AF_PDAF_JUMP_2 ||
                                     snap->af.phase == QCOM_CAM_AF_CDAF_FINE_VERIFY) ? 1U : 0U;
+        /* focusingState. H16ISP 0x24ebde70c maps 2 -> status 2, 1 -> status 3 and anything else -> status 4.
+         * CMCapture treats status 2 as a scan in progress (0x1b08c0404) and starts and completes the focus
+         * indicator on its edges (0x1b04df51c, 0x1b04df5f0); status 4 is stable focus (0x1b04bfbf8). */
+        const int contrast_scan = (snap->af.phase == QCOM_CAM_AF_COARSE_SWEEP ||
+                                   snap->af.phase == QCOM_CAM_AF_FINE_SWEEP);
         int32_t focus_state = 0;
-        if (af_moving) focus_state = 1;
-        else if (snap->af.phase == QCOM_CAM_AF_LOCKED) focus_state = 2;
-        else if (snap->af.phase == QCOM_CAM_AF_MANUAL) focus_state = 3;
+        if (af_moving) focus_state = (contrast_scan || snap->af.now_active) ? 2 : 1;
 
-        const int32_t focus_method = (snap->af.phase == QCOM_CAM_AF_MANUAL)
-                                         ? 2 : (snap->pdaf_active ? 1 : 0);
+        /* focusingMethod: 0 NONE, 1 PDAF, 2 CBAF_ONESHOT, 3 CBAF_PEAKTRACKING (H16ISP table 0x269344588) */
+        int32_t focus_method = 0;
+        if (snap->af.phase != QCOM_CAM_AF_MANUAL && snap->af.phase != QCOM_CAM_AF_IDLE) {
+            focus_method = (contrast_scan || !snap->pdaf_active) ? 2 : 1;
+        }
 
         wr_i32(s3, 0x009CU, (int32_t)snap->af.roi.face_id);
         wr_u16(s3, 0x00A0U, (uint16_t)((snap->af.roi.x_q16 * raw_w) >> 16));
@@ -1472,18 +1495,18 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u16(s3, 0x0AA2U, 1U); /* AFStatsUpdated */
         wr_u32(s3, 0x0AA4U, snap->manual_focus_tag);
         wr_i32(s3, 0x0AA8U, focus_state);
-        wr_u8(s3,  0x0AACU, snap->af.auto_enabled ? 1U : 0U);
+        wr_u8(s3,  0x0AACU, snap->af.continuous ? 1U : 0U);
         wr_u8(s3,  0x0AADU, snap->pdaf_active ? 1U : 0U);
         wr_i32(s3, 0x0AB0U, focus_method);
         wr_i32(s3, 0x0AB4U, snap->af.last_pdaf.valid ? 1 : 0);
         wr_i16(s3, 0x0AB8U, (int16_t)snap->af.last_pdaf.delta_dac);
         wr_u16(s3, 0x0ABAU, (uint16_t)snap->af.last_pdaf.conf_q10);
         wr_u64(s3, 0x0AC0U, snap->af.last_score);
-        wr_u16(s3, 0x0ACAU, snap->af.best_dac);
+        wr_u16(s3, 0x0ACAU, h16_dac_to_focus_position(&snap->af, snap->af.best_dac));
         wr_u64(s3, 0x0ACCU, snap->af.best_score);
         wr_u32(s3, 0x0AD8U, snap->af_now_tag);
         wr_u16(s3, 0x0D3CU, 1U); /* valid */
-        wr_u16(s3, 0x0D3EU, snap->af.cur_dac);
+        wr_u16(s3, 0x0D3EU, h16_dac_to_focus_position(&snap->af, snap->af.cur_dac)); /* logicalOLPosFromCurrentDAC */
 
         cursor += align16_sz(FUXI_H16_META_SZ_AF);
     }
@@ -2164,12 +2187,43 @@ int32_t fuxi_h16_ctrl_destroy_multicam(FuxiH16Controller *ctrl)
     return FUXI_H16_RC_SUCCESS;
 }
 
-static uint32_t scale_coord_to_q16(uint16_t val, uint32_t raw_dim)
+/* AF and AE windows arrive in thousandths of the image: CMCapture 0x1b05193a4..0x1b05193d8 and
+ * 0x1b051957c multiply the normalized rectangle by 1000, H16ISP 0x24ec04e60 does the same for 0x841c. */
+static uint32_t permille_to_q16(uint16_t val)
 {
-    if (raw_dim > 0U && (uint32_t)val <= raw_dim) {
-        return (((uint32_t)val) << 16) / raw_dim;
+    return (val >= 1000U) ? 65536U : (((uint32_t)val << 16) / 1000U);
+}
+
+/* AF window record shared by 0x841b and 0x841c (H16ISP 0x24ec04e10..0x24ec04f08, 0x24ed12758..0x24ed12798):
+ * +0x00 u32 channel, +0x04 u16 index of the face window (0xffff = none), +0x06 u16 scale,
+ * +0x08 16 x {hStart, vStart, width, height} u16, +0x88 u16 window count, +0x8a 16 x u8 weight, +0x9a u16 mask. */
+#define FUXI_H16_AF_WINDOW_REC_BYTES 0x9CU
+
+static void ctrl_apply_af_windows(FuxiH16Controller *ctrl, uint32_t st, const uint8_t *rec)
+{
+    const uint16_t count    = rd_u16(rec, 0x88U);
+    const uint16_t face_idx = rd_u16(rec, 0x04U);
+    if (count == 0U || count > 16U) return;
+    const int is_face = (face_idx < count) ? 1 : 0;
+    const uint32_t i  = is_face ? (uint32_t)face_idx : 0U;
+
+    QcomCamAfRoi roi;
+    memset(&roi, 0, sizeof(roi));
+    roi.source  = is_face ? QCOM_CAM_AF_ROI_FACE : QCOM_CAM_AF_ROI_WINDOW;
+    roi.x_q16   = permille_to_q16(rd_u16(rec, 0x08U + i * 8U));
+    roi.y_q16   = permille_to_q16(rd_u16(rec, 0x0AU + i * 8U));
+    roi.w_q16   = permille_to_q16(rd_u16(rec, 0x0CU + i * 8U));
+    roi.h_q16   = permille_to_q16(rd_u16(rec, 0x0EU + i * 8U));
+    roi.weight  = 1000U;
+    roi.face_id = is_face ? 1U : 0U;
+    if (roi.w_q16 == 0U || roi.h_q16 == 0U) return;
+    if (is_face) {
+        if (ctrl->ops.update_face_roi != NULL) {
+            (void)ctrl->ops.update_face_roi(ctrl->ops.ctx, st, &roi, 1);
+        }
+    } else if (ctrl->ops.set_af_roi != NULL) {
+        (void)ctrl->ops.set_af_roi(ctrl->ops.ctx, st, &roi);
     }
-    return (uint32_t)val;
 }
 
 uint32_t fuxi_h16_ctrl_active_stream(const FuxiH16Controller *ctrl, uint32_t ch)
@@ -2948,41 +3002,32 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
         break;
     case FUXI_CISP_CMD_MANUAL_FOCUS_NOW: /* 0x0702 (20 B) */
         if (cs != NULL && size >= 20U) {
-            const uint32_t raw_pos = rd_u32(buf, 0x10U);
-            uint16_t dac_max = FUXI_VCM_DAC_MAX;
+            /* +0x0c u8 position (0..255), +0x10 u32 command tag (H16ISP 0x24ed11a9c, caller 0x24ec7f9d4) */
             QcomCamAfState af_st;
-            if (ctrl->ops.get_focus_state != NULL &&
-                ctrl->ops.get_focus_state(ctrl->ops.ctx, st, &af_st) == 0 && af_st.dac_max > 0U) {
-                dac_max = af_st.dac_max;
+            memset(&af_st, 0, sizeof(af_st));
+            if (ctrl->ops.get_focus_state != NULL) {
+                (void)ctrl->ops.get_focus_state(ctrl->ops.ctx, st, &af_st);
             }
-            uint16_t dac = 0U;
-            if (raw_pos <= (uint32_t)dac_max) {
-                dac = (uint16_t)raw_pos;
-            } else if (raw_pos <= 65535U) {
-                dac = (uint16_t)((raw_pos * (uint32_t)dac_max) / 65535U);
-            } else {
-                dac = dac_max;
-            }
+            const uint16_t dac = h16_focus_position_to_dac(&af_st, buf[0x0CU]);
             cs->af_continuous    = 0U;
             cs->manual_focus_dac = dac;
-            cs->manual_focus_tag = (uint32_t)buf[0x0CU];
             if (ctrl->ops.set_focus_auto != NULL) {
                 (void)ctrl->ops.set_focus_auto(ctrl->ops.ctx, st, 0);
             }
             if (ctrl->ops.set_focus_dac != NULL) {
                 (void)ctrl->ops.set_focus_dac(ctrl->ops.ctx, st, dac);
             }
+            cs->manual_focus_tag = rd_u32(buf, 0x10U);
         }
         break;
     case FUXI_CISP_CMD_AF_NOW: /* 0x8408 (20 B) */
-        if (cs != NULL && size >= 16U) {
-            cs->af_now_tag = rd_u32(buf, 0x0CU);
-            if (ctrl->ops.set_focus_auto != NULL) {
-                (void)ctrl->ops.set_focus_auto(ctrl->ops.ctx, st, 1);
-            }
+        if (cs != NULL && size >= 20U) {
             if (ctrl->ops.trigger_af != NULL) {
                 (void)ctrl->ops.trigger_af(ctrl->ops.ctx, st);
             }
+            /* +0x0c u32 scan type, +0x10 u32 command tag (H16ISP 0x24ec82250..0x24ec82260). CMCapture completes
+             * the request on a frame with this tag whose focus status is not 2, so the search starts first. */
+            cs->af_now_tag = rd_u32(buf, 0x10U);
         }
         break;
     case FUXI_CISP_CMD_AF_CONTINUOUS_OR_LOCK: /* 0x840f (16 B) */
@@ -2999,61 +3044,23 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             (void)ctrl->ops.trigger_af(ctrl->ops.ctx, st);
         }
         break;
-    case FUXI_CISP_CMD_AF_WINDOW_PARAMS: /* 0x841b (164 B, Tap-to-Focus ROI) */
-        if (cs != NULL && size >= 26U) {
-            const uint16_t num_win = rd_u16(buf, 0x0CU);
-            if (num_win == 0U) {
-                if (ctrl->ops.set_af_roi != NULL) {
-                    (void)ctrl->ops.set_af_roi(ctrl->ops.ctx, st, NULL);
-                }
-            } else {
-                const QcomCamSensorId phys = (QcomCamSensorId)st;
-                const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(phys, cs->active_mode);
-                const uint32_t rw = m ? m->raw_width : 0U;
-                const uint32_t rh = m ? m->raw_height : 0U;
-                QcomCamAfRoi roi;
-                memset(&roi, 0, sizeof(roi));
-                roi.source  = QCOM_CAM_AF_ROI_TOUCH;
-                roi.x_q16   = scale_coord_to_q16(rd_u16(buf, 0x10U), rw);
-                roi.y_q16   = scale_coord_to_q16(rd_u16(buf, 0x12U), rh);
-                roi.w_q16   = scale_coord_to_q16(rd_u16(buf, 0x14U), rw);
-                roi.h_q16   = scale_coord_to_q16(rd_u16(buf, 0x16U), rh);
-                roi.weight  = rd_u16(buf, 0x18U);
-                if (roi.weight == 0U) roi.weight = 1000U;
-                if (size >= 0x92U) {
-                    roi.face_id = (uint32_t)rd_u16(buf, 0x90U);
-                }
-                if (ctrl->ops.set_af_roi != NULL) {
-                    (void)ctrl->ops.set_af_roi(ctrl->ops.ctx, st, &roi);
-                }
-            }
+    case FUXI_CISP_CMD_AF_WINDOW_PARAMS: /* 0x841b (164 B): one window record at +0x08 */
+        if (cs != NULL && size >= 0x08U + FUXI_H16_AF_WINDOW_REC_BYTES) {
+            ctrl_apply_af_windows(ctrl, st, buf + 0x08U);
         }
         break;
-    case FUXI_CISP_CMD_AF_GROUP_WINDOW_PARAMS: /* 0x841c (952 B, Group/Face ROI) */
-        if (cs != NULL && size >= 26U) {
-            const uint16_t num_win = rd_u16(buf, 0x0CU);
-            if (num_win == 0U) {
-                if (ctrl->ops.update_face_roi != NULL) {
-                    (void)ctrl->ops.update_face_roi(ctrl->ops.ctx, st, NULL, 0);
+    case FUXI_CISP_CMD_AF_GROUP_WINDOW_PARAMS: /* 0x841c (952 B): +0x0c u32 count, records at +0x10 */
+        if (cs != NULL && size >= 0x10U + FUXI_H16_AF_WINDOW_REC_BYTES) {
+            uint32_t recs = rd_u32(buf, 0x0CU);
+            const uint32_t fit = (uint32_t)((size - 0x10U) / FUXI_H16_AF_WINDOW_REC_BYTES);
+            if (recs > fit) recs = fit;
+            for (uint32_t i = 0U; i < recs; i++) {
+                const uint8_t *rec = buf + 0x10U + i * FUXI_H16_AF_WINDOW_REC_BYTES;
+                const uint32_t rec_ch = rd_u32(rec, 0x00U) & 0x7FFFFFFFU;
+                if (rec_ch >= FUXI_H16_MAX_CHANNELS || ctrl->ch[rec_ch].backing_stream >= QCOM_CAM_ACTIVE_STREAMS) {
+                    continue;
                 }
-            } else {
-                const QcomCamSensorId phys = (QcomCamSensorId)st;
-                const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(phys, cs->active_mode);
-                const uint32_t rw = m ? m->raw_width : 0U;
-                const uint32_t rh = m ? m->raw_height : 0U;
-                QcomCamAfRoi roi;
-                memset(&roi, 0, sizeof(roi));
-                roi.source  = QCOM_CAM_AF_ROI_FACE;
-                roi.x_q16   = scale_coord_to_q16(rd_u16(buf, 0x10U), rw);
-                roi.y_q16   = scale_coord_to_q16(rd_u16(buf, 0x12U), rh);
-                roi.w_q16   = scale_coord_to_q16(rd_u16(buf, 0x14U), rw);
-                roi.h_q16   = scale_coord_to_q16(rd_u16(buf, 0x16U), rh);
-                roi.weight  = rd_u16(buf, 0x18U);
-                if (roi.weight == 0U) roi.weight = 1000U;
-                roi.face_id = 1U;
-                if (ctrl->ops.update_face_roi != NULL) {
-                    (void)ctrl->ops.update_face_roi(ctrl->ops.ctx, st, &roi, 1);
-                }
+                ctrl_apply_af_windows(ctrl, ctrl->ch[rec_ch].backing_stream, rec);
             }
         }
         break;
@@ -3133,15 +3140,11 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
                     (void)ctrl->ops.set_ae_roi(ctrl->ops.ctx, st, NULL);
                 }
             } else {
-                const QcomCamSensorId phys = (QcomCamSensorId)st;
-                const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(phys, cs->active_mode);
-                const uint32_t rw = m ? m->raw_width : 0U;
-                const uint32_t rh = m ? m->raw_height : 0U;
                 QcomCamAeRoi roi;
-                roi.x_q16  = scale_coord_to_q16(hs, rw);
-                roi.y_q16  = scale_coord_to_q16(vs, rh);
-                roi.w_q16  = scale_coord_to_q16(rw_in, rw);
-                roi.h_q16  = scale_coord_to_q16(rh_in, rh);
+                roi.x_q16  = permille_to_q16(hs);
+                roi.y_q16  = permille_to_q16(vs);
+                roi.w_q16  = permille_to_q16(rw_in);
+                roi.h_q16  = permille_to_q16(rh_in);
                 roi.weight = 1000U;
                 if (ctrl->ops.set_ae_roi != NULL) {
                     (void)ctrl->ops.set_ae_roi(ctrl->ops.ctx, st, &roi);

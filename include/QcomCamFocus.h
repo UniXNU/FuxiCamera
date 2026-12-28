@@ -376,9 +376,10 @@ typedef struct QcomCamAeState {
 } QcomCamAeState;
 
 typedef enum QcomCamAfRoiSource {
-    QCOM_CAM_AF_ROI_CENTER = 0, /* Default 25%x25% center box (x=0.375..0.625, y=0.375..0.625) */
+    QCOM_CAM_AF_ROI_CENTER = 0, /* Default center box, 34% of each side */
     QCOM_CAM_AF_ROI_TOUCH  = 1, /* User tap-to-focus box (highest priority) */
     QCOM_CAM_AF_ROI_FACE   = 2, /* Subject/face bounding box with EMA/deadband/15-frame hold */
+    QCOM_CAM_AF_ROI_WINDOW = 3, /* Continuous-AF window from the client: a new window keeps a lock */
 } QcomCamAfRoiSource;
 
 typedef struct QcomCamAfRoi {
@@ -432,6 +433,10 @@ typedef struct QcomCamAfState {
     uint8_t           touch_scene_frames;
     uint8_t           face_hold_frames;
     uint8_t           verify_idx;
+    uint8_t           continuous;          /* 1 = keep tracking after a lock; 0 = hold the lens once locked */
+    uint8_t           now_active;          /* A requested focus operation is running */
+    uint8_t           settle_frames;       /* Frames still exposed during a lens move or with the previous grid */
+    uint8_t           rebaseline;          /* Take the next score as the locked score (window changed while locked) */
     uint8_t           pad;
     uint16_t          dac_max;             /* 1023 or 4095 */
     uint16_t          min_dac;             /* Honoring infinityMargin */
@@ -569,6 +574,9 @@ void     qcom_cam_af_init(QcomCamAfState *af, QcomCamSensorId id, const QcomCamE
 void     qcom_cam_af_trigger(QcomCamAfState *af);
 void     qcom_cam_af_trigger_hybrid(QcomCamAfState *af, int use_pdaf);
 void     qcom_cam_af_set_auto(QcomCamAfState *af, int auto_enable);
+/* Requested one-time focus. With continuous AF off, the lens stays where the search locks. */
+void     qcom_cam_af_start_now(QcomCamAfState *af, int use_pdaf);
+void     qcom_cam_af_finish_now(QcomCamAfState *af);
 int      qcom_cam_af_set_roi(QcomCamAfState *af, const QcomCamAfRoi *roi);
 int      qcom_cam_af_update_face_roi(QcomCamAfState *af, const QcomCamAfRoi *face_roi, int face_present);
 uint16_t qcom_cam_af_set_manual(QcomCamAfState *af, uint16_t dac);

@@ -70,8 +70,8 @@ volatile int32_t native_camera_hw_stats[12];
 namespace {
 
 /* Multi-cam simultaneous DMA budget: ch0 (~153 MiB) + ch4 (~143 MiB) + icpHfiUncached (7 MiB)
- * = ~303 MiB, plus Tele pre-warm (~120 MiB) = ~423 MiB -> 512 MiB cap. */
-constexpr size_t   kMaxTotalCamDmaBytes = 512u * 1024u * 1024u;
+ * = ~303 MiB, plus Tele pre-warm (~120 MiB) = ~423 MiB. */
+constexpr size_t   kMaxTotalCamDmaBytes = 528u * 1024u * 1024u; /* 4 cameras: 504 MiB workspaces + 12.4 MiB PDAF rings */
 constexpr uint64_t kDmaMask36Page       = 0x0000000FFFFFF000ull; /* 36-bit PA (SM8550 apps_smmu OAS=36), 4 KiB aligned */
 constexpr uint64_t kDmaMask40Page       = 0x000000FFFFFFF000ull; /* 40-bit PA, 4 KiB aligned */
 constexpr uint32_t kDefaultTcsIdx       = 2u;
@@ -1180,6 +1180,39 @@ void freeStreamPool(uint32_t idx)
     pool.pd_bytes  = 0u;
 }
 
+/* PDAF ring for RDI1 (WM24): same CB_IFE | CB_ICP WB-IS mapping as the stats slab, so the CPU reads the
+ * completed slot without cache maintenance. Without a ring the stream runs on CAF10 alone. */
+bool allocAndAttachPdRing(uint32_t idx, const QcomCamSensorModeDesc *m)
+{
+    if (idx >= QCOM_CAM_ACTIVE_STREAMS || !m || !gCam.pipe.smmu_ready) return false;
+    QcomCamPdModeInfo pm{};
+    if (!qcom_cam_sensor_mode_pd_info(gCam.pipe.streams[idx].sensor_id, m, &pm)) return false;
+
+    freeStreamPool(idx);
+    StreamDmaPool &pool = gCam.streamDma[idx];
+    uint8_t *vas[QCOM_CAM_PD_RING_SLOTS]{};
+    uint64_t iovas[QCOM_CAM_PD_RING_SLOTS]{};
+    const size_t sz = align16k(pm.pd_bytes);
+    for (uint32_t i = 0u; i < QCOM_CAM_PD_RING_SLOTS; i++) {
+        if (!allocMappedDmaBuf(pool.pd[i], sz,
+                               QCOM_CAM_SMMU_CB_MASK_IFE | QCOM_CAM_SMMU_CB_MASK_ICP,
+                               QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
+            freeStreamPool(idx);
+            return false;
+        }
+        vas[i]   = pool.pd[i].va;
+        iovas[i] = pool.pd[i].iova;
+    }
+    pool.pd_slots = QCOM_CAM_PD_RING_SLOTS;
+    pool.pd_bytes = sz;
+    if (qcom_cam_pipeline_attach_pd_ring(&gCam.pipe, idx, vas, iovas, QCOM_CAM_PD_RING_SLOTS,
+                                         static_cast<uint32_t>(sz)) != 0) {
+        freeStreamPool(idx);
+        return false;
+    }
+    return true;
+}
+
 uint32_t countActiveStreams()
 {
     uint32_t n = 0u;
@@ -1814,6 +1847,7 @@ extern "C" int qcom_camera_start(uint32_t idx)
         IOLockUnlock(gCam.streamLock[idx]);
         return -2;
     }
+    const bool pdRing = allocAndAttachPdRing(idx, m);
 
     const int rc = qcom_cam_pipeline_start_hw_zero_copy(&gCam.pipe, idx, s.mode_id);
     opsTraceStep(&gCam, 38u, static_cast<uint32_t>(rc), static_cast<uint32_t>(s.hw.exec_path));
@@ -1829,6 +1863,14 @@ extern "C" int qcom_camera_start(uint32_t idx)
           static_cast<unsigned>(s.hw.exec_path),
           s.csid_ver, static_cast<int>(__atomic_load_n(&s.rst_done, __ATOMIC_ACQUIRE)),
           s.sensor_wr_ok, s.sensor_wr_err, rc);
+    if (qcom_cam_sensor_has_vcm(s.sensor_id)) {
+        const QcomCamPdafCal *pc = qcom_cam_pipeline_pdaf_cal(&gCam.pipe, s.sensor_id);
+        IOLog("[fuxi-cam] af st=%u caf=%u pd_ring=%u pd=%u %ux%u/%u cal=%u/%u inf=%u macro=%u bits=%u\n",
+              idx, s.hw.caf_active, static_cast<unsigned>(pdRing), s.pd_active,
+              s.pd_mode.pd_width, s.pd_mode.pd_height, s.pd_mode.pd_stride,
+              pc ? pc->primary.valid : 0u, pc ? pc->ext.valid : 0u,
+              s.af.inf_dac, s.af.macro_dac, s.af.vcm_data_bits);
+    }
     if (rc == 0) {
         QcomCamHwFaultDiag &hf = gCam.pipe.hw_fault;
         const StreamHwWorkspace &w = gCam.hwWork[idx];
@@ -1870,6 +1912,8 @@ extern "C" int qcom_camera_start(uint32_t idx)
     if (rc != 0) {
         qcom_cam_pipeline_detach_hw_workspace(&gCam.pipe, idx);
         freeStreamHwWorkspace(idx);
+        qcom_cam_pipeline_detach_rings(&gCam.pipe, idx);
+        freeStreamPool(idx);
         if (countActiveStreams() == 0u) {
             IOLockLock(gCam.boardLock);
             releaseIdleBoardResourcesLocked();
@@ -2841,6 +2885,9 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         const DmaBuf *db = nullptr;
         if (strcmp(tok[1], "stats") == 0) db = &gCam.hwWork[0].stats;
         else if (strcmp(tok[1], "tp10") == 0) db = &gCam.hwWork[0].tp10[0];
+        else if (strcmp(tok[1], "tstats") == 0) db = &gCam.hwWork[3].stats;
+        else if (strcmp(tok[1], "pd") == 0) db = &gCam.streamDma[0].pd[0];
+        else if (strcmp(tok[1], "tpd") == 0) db = &gCam.streamDma[3].pd[0];
         if (!db || !db->va || db->bytes < 4u) {
             snprintf(out, cap, "err: buf not allocated\n");
             return 0;
@@ -2868,6 +2915,47 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
                                                   (i % 4u == 0u) ? "\n  " : " ", w[i]));
         }
         if (pos + 2u < cap) { out[pos++] = '\n'; out[pos] = '\0'; }
+        return 0;
+    }
+
+    /* af [stream]: focus state, lens Hall position, PDAF result and the 5x5 CAF10 grid (read only) */
+    if (strcmp(tok[0], "af") == 0) {
+        bool ok = true;
+        const uint32_t st = (nt >= 2) ? dbgParseU32(tok[1], &ok) : 0u;
+        if (!ok || st >= QCOM_CAM_ACTIVE_STREAMS) {
+            snprintf(out, cap, "usage: af [0..3]\n");
+            return 0;
+        }
+        IOLockLock(gCam.streamLock[st]);
+        const QcomCamStreamState &s = gCam.pipe.streams[st];
+        const bool live = __atomic_load_n(&s.streaming, __ATOMIC_ACQUIRE) != 0;
+        uint16_t hall = 0u;
+        const uint32_t herr = live ? qcom_cam_vcm_read_hall_ex(&gCam.pipe.ops, s.sensor_id, s.af.vcm_data_bits, &hall)
+                                   : 0xFFFFu;
+        uint32_t pos = static_cast<uint32_t>(snprintf(out, cap,
+            "st=%u live=%d phase=%u auto=%u cont=%u now=%u dac=%u hall=%u(err=%#x) inf=%u macro=%u best=%u\n"
+            "roi src=%u %u,%u %ux%u score=%llu best_score=%llu locked=%llu luma=%u frames=%u\n"
+            "caf=%u pd=%u ring=%u pd_frames=%u valid=%u conf=%u raw=%d corr=%d dcc=%d delta=%d sign=%d/%u energy=%llu\n",
+            st, live ? 1 : 0, static_cast<unsigned>(s.af.phase), s.af.auto_enabled, s.af.continuous, s.af.now_active,
+            s.af.cur_dac, hall, herr, s.af.inf_dac, s.af.macro_dac, s.af.best_dac,
+            static_cast<unsigned>(s.af.roi.source), s.af.roi.x_q16, s.af.roi.y_q16, s.af.roi.w_q16, s.af.roi.h_q16,
+            static_cast<unsigned long long>(s.af.last_score), static_cast<unsigned long long>(s.af.best_score),
+            static_cast<unsigned long long>(s.af.locked_score), s.last_metrics.avg_luma10, s.hw.ife_frames,
+            s.hw.caf_active, s.pd_active, s.pd_ring_count, s.pd_frames,
+            s.af.last_pdaf.valid, s.af.last_pdaf.conf_q10, static_cast<int>(s.af.last_pdaf.pd_raw_q8),
+            static_cast<int>(s.af.last_pdaf.pd_corr_q8), static_cast<int>(s.af.last_pdaf.dcc_q),
+            static_cast<int>(s.af.last_pdaf.delta_dac), static_cast<int>(s.af.dcc_sign), s.af.dcc_sign_verified,
+            static_cast<unsigned long long>(s.af.last_pdaf.energy)));
+        if (live && s.hw.caf_active && s.hw.bufs.stats_va) {
+            const auto *c = reinterpret_cast<const QcomCamIfe780CafRoiCell *>(s.hw.bufs.stats_va + QCOM_CAM_STATS_OFF_CAF10);
+            for (uint32_t i = 0u; i < IFE780_CAF10_ROI_CELLS && pos + 64u < cap; i++) {
+                pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%llu/%u%s",
+                    static_cast<unsigned long long>((c[i].h1_sum_sq + c[i].v_sum_sq) & 0x1FFFFFFFFFFull),
+                    static_cast<unsigned>((c[i].h1_meta_sum >> 39) & 0x7FFFFFu),
+                    (i % IFE780_CAF10_ROI_GRID == IFE780_CAF10_ROI_GRID - 1u) ? "\n" : " "));
+            }
+        }
+        IOLockUnlock(gCam.streamLock[st]);
         return 0;
     }
 
@@ -3814,6 +3902,6 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
-    snprintf(out, cap, "usage: r|w|cfg|cfg2|perf|mem|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
+    snprintf(out, cap, "usage: r|w|cfg|cfg2|perf|mem|af|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
     return 0;
 }

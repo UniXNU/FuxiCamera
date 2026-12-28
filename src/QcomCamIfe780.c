@@ -2928,6 +2928,95 @@ int qcom_cam_ife780_emit_rs16_stats(QcomCamCdmBuf *buf, const QcomCamIfe780Rs16C
     return rc;
 }
 
+/*
+ * CAF10 (0xC658..0xC6FC, 41 registers, DMI 0xC608, WM16).
+ *
+ * Register values: golden_fuxi_isp_dump cam_packets.bin, identical in imx800_preview_1920x1440,
+ * imx800_photo_4096x3072, s5k3k1_preview_1920x1440 and s5k3k1_photo_3648x2736 from request 1 on
+ * (requests 2, 3, 5 and 6 repeat them). Field layout: libisphwsetting.so IFECAFStats10Titan780
+ * 0x263f0..0x26e84 and register groups 0x24d68..0x24f60; table packing: camera.qcom.so
+ * CAFStats10::Execute 0x9a1d78..0x9a1fac.
+ */
+#define IFE780_CAF10_MODULE_CFG            0x00220001U /* EN | H IIR (bit 17) | V IIR (bit 21), flexible grid (bit 24 = 0) */
+#define IFE780_CAF10_CELL_MIN              8U          /* camera.qcom.so 0x9a45ac, 0x9a47f4 */
+#define IFE780_CAF10_CELL_MAX              1024U       /* camera.qcom.so 0x9a45bc, 0x9a4808 */
+#define IFE780_CAF10_H_OFFSET_MIN          6U          /* camera.qcom.so 0x9a4528 */
+#define IFE780_CAF10_LEAD_IN               50U         /* Filter lead-in left of / above the grid: 1352 - 1302, 1204 - 1154 */
+
+/* 0xC668..0xC6E4: luma weights off, FIR off, H and V IIR coefficients (Q14), coring thresholds and LUTs */
+static const uint32_t kIfe780Caf10FilterRegs[32] QCOM_CAM_RO_DATA = {
+    0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, /* 0xC668..0xC67C */
+    0x000008DDU, 0x773BF723U, 0x08DDC763U, 0xF7230000U, 0xD11766A0U,              /* 0xC680..0xC690 H IIR */
+    0x000008DDU, 0x773BF723U, 0x08DDC763U, 0xF7230000U, 0xD11766A0U,              /* 0xC694..0xC6A4 V IIR */
+    0x00000011U,                                                                  /* 0xC6A8 output shifts */
+    0x00000011U, 0x00000000U, 0x03081040U, 0x0B247144U, 0x0000040DU,              /* 0xC6AC..0xC6BC H coring */
+    0x00000011U, 0x00000000U, 0x03081040U, 0x0B247144U, 0x0000040DU,              /* 0xC6C0..0xC6D0 V coring */
+    0x00000010U, 0x00000010U, 0x00000000U, 0x00000000U, 0x00000000U               /* 0xC6D4..0xC6E4 */
+};
+
+/*
+ * Focus region -> 5x5 grid. On the 4:3 modes the default region reproduces the official registers:
+ * IMX800 offset 1352,1014 with 278 px columns, S5K3K1 offset 1204,902. The column width is confirmed
+ * by the official dual-IFE split (1352 + 4 * 278 = 896 + 1568).
+ */
+int qcom_cam_ife780_caf10_layout(uint32_t raw_w, uint32_t raw_h, const QcomCamAfRoi *roi,
+                                 QcomCamIfe780Caf10Cfg *out)
+{
+    const uint32_t n = IFE780_CAF10_ROI_GRID;
+    if (!roi || !out || raw_w > 0x3FFFU || raw_h > 0x3FFFU ||
+        raw_w < n * IFE780_CAF10_CELL_MIN + IFE780_CAF10_H_OFFSET_MIN || raw_h < n * IFE780_CAF10_CELL_MIN) {
+        return -1;
+    }
+    ife780_zero_mem(out, sizeof(*out));
+
+    uint32_t x = (uint32_t)(((uint64_t)roi->x_q16 * raw_w + 32768ULL) >> 16);
+    uint32_t y = (uint32_t)(((uint64_t)roi->y_q16 * raw_h + 32768ULL) >> 16) & ~1U;
+    uint32_t w = (uint32_t)(((uint64_t)roi->w_q16 * raw_w + 32768ULL) >> 16);
+    uint32_t h = (uint32_t)(((uint64_t)roi->h_q16 * raw_h + 32768ULL) >> 16);
+
+    uint32_t cell_w = w / n;
+    uint32_t cell_h = (h / n) & ~1U;
+    if (cell_w < IFE780_CAF10_CELL_MIN) cell_w = IFE780_CAF10_CELL_MIN;
+    if (cell_w > IFE780_CAF10_CELL_MAX) cell_w = IFE780_CAF10_CELL_MAX;
+    if (cell_h < IFE780_CAF10_CELL_MIN) cell_h = IFE780_CAF10_CELL_MIN;
+    if (cell_h > IFE780_CAF10_CELL_MAX) cell_h = IFE780_CAF10_CELL_MAX;
+    const uint32_t cell_w_fit = (raw_w - IFE780_CAF10_H_OFFSET_MIN) / n;
+    const uint32_t cell_h_fit = (raw_h / n) & ~1U;
+    if (cell_w > cell_w_fit) cell_w = cell_w_fit;
+    if (cell_h > cell_h_fit) cell_h = cell_h_fit;
+    if (w < cell_w * n) w = cell_w * n;
+    if (h < cell_h * n) h = cell_h * n;
+
+    if (x > raw_w - cell_w * n) x = raw_w - cell_w * n;
+    if (x < IFE780_CAF10_H_OFFSET_MIN) x = IFE780_CAF10_H_OFFSET_MIN;
+    if (y > raw_h - cell_h * n) y = (raw_h - cell_h * n) & ~1U;
+
+    const uint32_t x_end = (x + w < raw_w) ? (x + w) : raw_w;
+    const uint32_t y_end = (y + h < raw_h) ? (y + h) : raw_h;
+    out->h_offset   = (uint16_t)x;
+    out->v_offset   = (uint16_t)y;
+    out->h_num      = (uint16_t)n;
+    out->v_num      = (uint16_t)n;
+    out->rgn_width  = (uint16_t)cell_w;
+    out->rgn_height = (uint16_t)cell_h;
+    out->act_x_min  = (uint16_t)((x > IFE780_CAF10_LEAD_IN + IFE780_CAF10_H_OFFSET_MIN)
+                                     ? (x - IFE780_CAF10_LEAD_IN) : IFE780_CAF10_H_OFFSET_MIN);
+    out->act_y_min  = (uint16_t)((y > IFE780_CAF10_LEAD_IN) ? (y - IFE780_CAF10_LEAD_IN) : 0U);
+    out->act_x_max  = (uint16_t)(x_end - 1U);
+    out->act_y_max  = (uint16_t)(y_end - 1U);
+    return 0;
+}
+
+void qcom_cam_ife780_pack_caf10_grid(const QcomCamIfe780Caf10Cfg *cfg, uint32_t *lut)
+{
+    if (!cfg || !lut) return;
+    const uint32_t words = IFE780_CAF10_GRID_LUT_BYTES / 4U;
+    for (uint32_t i = 0U; i < words; i++) {
+        lut[i]         = (i < cfg->h_num) ? ((uint32_t)cfg->rgn_width - 1U)  : 0U;
+        lut[words + i] = (i < cfg->v_num) ? ((uint32_t)cfg->rgn_height - 1U) : 0U;
+    }
+}
+
 int qcom_cam_ife780_emit_caf10_stats(QcomCamCdmBuf *buf, const QcomCamIfe780Caf10Cfg *cfg)
 {
     if (!buf || !cfg || cfg->h_num == 0U || cfg->h_num > IFE780_CAF10_MAX_GRID ||
@@ -2935,44 +3024,52 @@ int qcom_cam_ife780_emit_caf10_stats(QcomCamCdmBuf *buf, const QcomCamIfe780Caf1
         cfg->rgn_width == 0U || cfg->rgn_height == 0U) {
         return -1;
     }
-
-    int rc = 0;
-    if (cfg->roi_dmi_iova != 0U && cfg->roi_dmi_bytes > 0U) {
-        rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, cfg->roi_dmi_iova,
-                                   cfg->roi_dmi_bytes, 2U,
-                                   IFE780_STATS_CAF10_BASE + IFE780_DMI_OFF_CFG);
-        if (rc != 0) return rc;
-    }
+    const uint32_t cell_bytes = (uint32_t)cfg->h_num * (uint32_t)cfg->v_num *
+                                (uint32_t)sizeof(QcomCamIfe780CafRoiCell);
+    if (cfg->dma_bytes != 0U && cfg->dma_bytes < cell_bytes) return -1;
 
     const uint32_t bank = cfg->lut_bank & 1U;
     uint32_t hdr[3];
     hdr[0] = bank;
     hdr[1] = bank;
-    hdr[2] = 1U; /* MODULE_EN */
-    rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_STATS_CAF10_BASE + IFE780_DMI_OFF_LUT_BANK_SEL, hdr, 3U);
+    hdr[2] = IFE780_CAF10_MODULE_CFG;
+    int rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_STATS_CAF10_BASE + IFE780_DMI_OFF_LUT_BANK_SEL, hdr, 3U);
+    if (rc != 0) return rc;
+    rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_STATS_CAF10_BASE + 0x68U, kIfe780Caf10FilterRegs, 32U);
     if (rc != 0) return rc;
 
-    /* Active window, flexi-grid dims, and BT.601 luma weights at 0xC668..0xC674 */
-    uint32_t caf_regs[4];
-    caf_regs[0] = (((uint32_t)cfg->v_offset & 0x3FFFU) << 16) | ((uint32_t)cfg->h_offset & 0x3FFFU);
-    caf_regs[1] = (((uint32_t)(cfg->v_num - 1U) & 0x3FU) << 16) | ((uint32_t)(cfg->h_num - 1U) & 0x3FU);
-    caf_regs[2] = (((uint32_t)(cfg->rgn_height - 1U) & 0xFFFU) << 16) | ((uint32_t)(cfg->rgn_width - 1U) & 0xFFFU);
-    caf_regs[3] = (19U) | (38U << 8) | (7U << 16);
-    rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_STATS_CAF10_BASE + 0x68U, caf_regs, 4U);
+    uint32_t geom[6];
+    geom[0] = (((uint32_t)(cfg->h_num - 1U) & 0x3FU) << 16) | ((uint32_t)cfg->h_offset & 0x3FFFU);
+    geom[1] = (((uint32_t)(cfg->v_num - 1U) & 0x3FU) << 16) | ((uint32_t)cfg->v_offset & 0x1FFFU);
+    geom[2] = (((uint32_t)cfg->act_y_min & 0x3FFFU) << 16) | ((uint32_t)cfg->act_x_min & 0x3FFFU);
+    geom[3] = (((uint32_t)cfg->act_y_max & 0x3FFFU) << 16) | ((uint32_t)cfg->act_x_max & 0x3FFFU);
+    geom[4] = 0U;
+    geom[5] = 0U;
+    rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_STATS_CAF10_BASE + 0xE8U, geom, 6U);
     if (rc != 0) return rc;
+
+    if (cfg->grid_dmi_iova != 0U) {
+        for (uint32_t t = 0U; t < 2U; t++) {
+            rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI,
+                                       cfg->grid_dmi_iova + t * IFE780_CAF10_GRID_LUT_BYTES,
+                                       IFE780_CAF10_GRID_LUT_BYTES, (uint8_t)(3U + t),
+                                       IFE780_STATS_CAF10_BASE + IFE780_DMI_OFF_CFG);
+            if (rc != 0) return rc;
+        }
+    }
 
     if (cfg->dma_iova != 0ULL) {
-        const uint32_t tot_bytes = (uint32_t)cfg->h_num * (uint32_t)cfg->v_num * (uint32_t)sizeof(QcomCamIfe780CafRoiCell);
+        const uint32_t slot_bytes = cfg->dma_bytes ? cfg->dma_bytes : ife780_align_up(cell_bytes, 256U);
         QcomCamIfe780WmCfg wm;
         ife780_zero_mem(&wm, sizeof(wm));
         wm.wm_id       = (uint8_t)IFE780_WM_STATS_CAF;
         wm.is_1d_mode  = 1U;
         wm.fmt         = IFE780_FMT_STATS_PLAIN64;
         wm.image_iova  = cfg->dma_iova;
-        wm.width       = (tot_bytes <= 0xFFFFU) ? tot_bytes : 0xFFFFU;
+        wm.width       = slot_bytes;
         wm.height      = 1U;
-        wm.stride      = ife780_align_up((tot_bytes <= 0xFFFFU) ? tot_bytes : 0xFFFFU, 16U);
-        wm.frame_bytes = tot_bytes;
+        wm.stride      = slot_bytes;
+        wm.frame_bytes = slot_bytes;
         rc = qcom_cam_ife780_emit_wm_config(buf, &wm);
     }
     return rc;

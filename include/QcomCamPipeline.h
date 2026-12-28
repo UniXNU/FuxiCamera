@@ -56,6 +56,8 @@ extern "C" {
 #define QCOM_CAM_LUT_OFF_IHIST_ZERO   0x2000U /* 1 KiB zeroed DMI init buffer for IFEIHist (0xC008) */
 #define QCOM_CAM_LUT_OFF_DSX_Y        0x2400U /* 768 B (192 words) DSX101 Y polyphase DMI LUT (0xA008) */
 #define QCOM_CAM_LUT_OFF_DSX_C        0x2800U /* 384 B (96 words)  DSX101 C polyphase DMI LUT (0xA208) */
+#define QCOM_CAM_LUT_OFF_CAF_GRID0    0x2A00U /* 384 B CAF10 grid tables for DMI bank 0 (0xC608, tables 3 and 4) */
+#define QCOM_CAM_LUT_OFF_CAF_GRID1    0x2E00U /* 384 B CAF10 grid tables for DMI bank 1 */
 #define QCOM_CAM_LUT_OFF_UVGAMMA      0x2C00U /* 512 B (128 words) UVGamma101 DMI LUT (0x6308) */
 #define QCOM_CAM_LUT_OFF_ZERO_4K      0x3000U /* 4 KiB zeroed DMI slab (LSC banks 4..7 & aux DMI) */
 #define QCOM_CAM_LUT_SLAB_BYTES       0x4000U /* 16 KiB */
@@ -63,7 +65,8 @@ extern "C" {
 /* Hardware 3A / AFD / CAF10 / LTM / FD Stats slab (CB_IFE WB-IS) — non-overlapping 4 KiB-aligned regions */
 #define QCOM_CAM_STATS_OFF_AEC_BE     0x00000U /* 16x16 x 24B = 6,144 B (32 KiB slot) */
 #define QCOM_CAM_STATS_OFF_AWB_BG     0x08000U /* up to 64x48 x 64B (256 KiB slot: 0x08000..0x48000) */
-#define QCOM_CAM_STATS_OFF_CAF10      0x48000U /* 16x12 x 32B = 6,144 B (32 KiB slot) */
+#define QCOM_CAM_STATS_OFF_CAF10      0x48000U /* 5x5 x 32B = 800 B (32 KiB slot) */
+#define QCOM_CAM_STATS_CAF10_SLOT     0x08000U
 #define QCOM_CAM_STATS_OFF_RS16       0x50000U /* 8x256 up to 16B/cell = 32,768 B (0x50000..0x58000) */
 #define QCOM_CAM_STATS_OFF_LTM_DC     0x58000U /* 15x13 x  4B =   780 B */
 #define QCOM_CAM_STATS_OFF_BHIST      0x59000U /* 4,096 B */
@@ -157,6 +160,7 @@ extern "C" {
 #define QCOM_CAM_HWEVT_CDM_ERR        (1U << 8)
 #define QCOM_CAM_HWEVT_ICP_DONE       (1U << 9)
 #define QCOM_CAM_HWEVT_STILL_REQ      (1U << 10)
+#define QCOM_CAM_HWEVT_IFE_CAF        (1U << 11)
 
 /* TMP_CAMDBG live bisection flags (removed once camera bring-up is complete) */
 #define QCOM_CAM_DBG_FORCE_PATH_B     (1U << 0) /* Force DISPLAY_FULL WM4/5 Linear NV12 */
@@ -219,6 +223,8 @@ extern "C" {
 #define QCOM_CAM_DBG2_NO_TF_DSX_MFH   (1U << 23) /* TMP_CAMDBG: zero Tf, Dsx, Mfhdr CDM array addrs */
 #define QCOM_CAM_DBG2_SKIP_PST24      (1U << 24) /* TMP_CAMDBG: set PST[1](0x12)/PST[2](0x13) type=SKIP(0xFF) */
 #define QCOM_CAM_DBG2_NO_IPE_SUBMIT   (1U << 25) /* TMP_CAMDBG: skip auto IPE submit for clean icpw/icpgo hot-inject */
+#define QCOM_CAM_DBG2_NO_CAF          (1U << 26) /* next stream start: leave CAF10 (0xC600) bypassed */
+#define QCOM_CAM_DBG2_NO_PD           (1U << 27) /* next stream start: leave the PDAF path (RDI1, WM24) off */
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,
@@ -597,6 +603,9 @@ typedef struct QcomCamStreamHwState {
     uint32_t                 eis_samples;
     uint32_t                 ltm_dc_mean;
     volatile uint32_t        pending_events;    /* Atomic QCOM_CAM_HWEVT_* mask */
+    uint8_t                  caf_active;        /* CAF10 runs for this stream; decided at stream start */
+    uint8_t                  caf_since_pd;      /* CAF10 frames since the last PD buffer (saturates at 3) */
+    uint8_t                  pad2[2];
 
     uint64_t                 last_sof_qtimer;
     uint64_t                 prev_sof_qtimer;
