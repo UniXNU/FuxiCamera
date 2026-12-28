@@ -1544,15 +1544,13 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     __atomic_add_fetch(&p->dbg_ipe_cfg_cnt, 1U, __ATOMIC_RELAXED);
     if (cfg_rc != 0) return -2;
 
-    /* Find an open in-flight IPE tracking slot (0..3) */
-    uint32_t if_slot = QCOM_CAM_IPE_INFLIGHT_SLOTS;
+    /* Serialize IPE submissions because off_fw_cdm is a single shared 32 MiB buffer. */
+    uint32_t if_slot = 0U;
     for (uint32_t k = 0U; k < QCOM_CAM_IPE_INFLIGHT_SLOTS; k++) {
-        if (__atomic_load_n(&hw->inflight_ipe_valid[k], __ATOMIC_ACQUIRE) == 0U) {
-            if_slot = k;
-            break;
+        if (__atomic_load_n(&hw->inflight_ipe_valid[k], __ATOMIC_ACQUIRE) != 0U) {
+            return -3;
         }
     }
-    if (if_slot >= QCOM_CAM_IPE_INFLIGHT_SLOTS) return -3;
 
     /* Disjoint per-slot descriptor + Xtensa FW-compiled CDM slice so frame N+1 never overwrites frame N! */
     const uint32_t slot_base     = QCOM_CAM_ICPW_SLOT_BASE(if_slot);

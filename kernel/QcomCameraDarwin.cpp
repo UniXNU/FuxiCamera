@@ -1028,9 +1028,11 @@ bool allocAndAttachHwWorkspace(uint32_t idx, const QcomCamSensorModeDesc *m)
     const uint32_t sw = (m->raw_width > 1920u) ? 1920u : (m->raw_width & ~1u);
     const uint32_t sh = (m->raw_height > 1080u) ? 1080u : (m->raw_height & ~1u);
     const uint32_t s_str = align64(sw);
-    const size_t y_bytes = static_cast<size_t>(s_str) * static_cast<size_t>(sh);
-    const size_t uv_off  = align4k(y_bytes);
-    const size_t scr_sz  = align16k(uv_off + static_cast<size_t>(s_str) * static_cast<size_t>(sh / 2u));
+    const uint32_t sh_y  = align64(sh);
+    const uint32_t sh_uv = align64(sh / 2u);
+    const size_t y_bytes = static_cast<size_t>(s_str) * static_cast<size_t>(sh_y);
+    const size_t uv_off  = y_bytes;
+    const size_t scr_sz  = (uv_off + static_cast<size_t>(s_str) * static_cast<size_t>(sh_uv) + 0xFFFFu) & ~static_cast<size_t>(0xFFFFu);
     if (!allocMappedDmaBuf(w.scratch, scr_sz,
                            QCOM_CAM_SMMU_CB_MASK_IFE | QCOM_CAM_SMMU_CB_MASK_ICP,
                            QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
@@ -3814,6 +3816,15 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
-    snprintf(out, cap, "usage: r|w|cfg|cfg2|perf|mem|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
+    if (strcmp(tok[0], "h16") == 0) {
+        extern int fuxi_apple_h16_dbg_cmd(const char *subcmd, char *out, uint32_t cap);
+        const char *sp = cmd;
+        while (*sp == ' ' || *sp == '\t') sp++;
+        if (strncmp(sp, "h16", 3) == 0) sp += 3;
+        while (*sp == ' ' || *sp == '\t') sp++;
+        return fuxi_apple_h16_dbg_cmd(sp, out, cap);
+    }
+
+    snprintf(out, cap, "usage: h16|r|w|cfg|cfg2|perf|mem|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
     return 0;
 }

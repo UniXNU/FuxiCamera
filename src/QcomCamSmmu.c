@@ -714,11 +714,10 @@ void qcom_cam_smmu_teardown(QcomCamSmmu *smmu)
     smmu->initialized = 0U;
 }
 
-/* ---- Interval Allocator Public Wrappers ---- */
-int qcom_cam_smmu_alloc_iova(QcomCamSmmu *smmu, uint32_t pool_id, uint64_t bytes,
-                             uint64_t align, uint64_t *out_iova)
+/* ---- Interval Allocator Internal (Unlocked) & Public Wrappers ---- */
+static int alloc_iova_unlocked(QcomCamSmmu *smmu, uint32_t pool_id, uint64_t bytes,
+                               uint64_t align, uint64_t *out_iova)
 {
-    if (!smmu || !smmu->initialized || !out_iova) return QCOM_CAM_SMMU_ERR_ARG;
     if (pool_id == (uint32_t)QCOM_CAM_SMMU_POOL_SURFACE_AUTO) {
         int rc = iova_pool_alloc(&smmu->pools[QCOM_CAM_SMMU_POOL_SURFACE_IO32], bytes, align, out_iova);
         if (rc == QCOM_CAM_SMMU_OK) return rc;
@@ -732,12 +731,30 @@ int qcom_cam_smmu_alloc_iova(QcomCamSmmu *smmu, uint32_t pool_id, uint64_t bytes
     return iova_pool_alloc(&smmu->pools[pool_id], bytes, align, out_iova);
 }
 
-int qcom_cam_smmu_free_iova(QcomCamSmmu *smmu, uint32_t pool_id, uint64_t iova, uint64_t bytes)
+static int free_iova_unlocked(QcomCamSmmu *smmu, uint32_t pool_id, uint64_t iova, uint64_t bytes)
 {
-    if (!smmu || !smmu->initialized) return QCOM_CAM_SMMU_ERR_ARG;
     const int resolved = resolve_pool_for_free(smmu, pool_id, iova);
     if (resolved < 0) return QCOM_CAM_SMMU_ERR_RANGE;
     return iova_pool_free(&smmu->pools[resolved], iova, bytes);
+}
+
+int qcom_cam_smmu_alloc_iova(QcomCamSmmu *smmu, uint32_t pool_id, uint64_t bytes,
+                             uint64_t align, uint64_t *out_iova)
+{
+    if (!smmu || !smmu->initialized || !out_iova) return QCOM_CAM_SMMU_ERR_ARG;
+    if (!smmu_lock(smmu->ops)) return QCOM_CAM_SMMU_ERR_LOCK;
+    const int rc = alloc_iova_unlocked(smmu, pool_id, bytes, align, out_iova);
+    smmu_unlock(smmu->ops);
+    return rc;
+}
+
+int qcom_cam_smmu_free_iova(QcomCamSmmu *smmu, uint32_t pool_id, uint64_t iova, uint64_t bytes)
+{
+    if (!smmu || !smmu->initialized) return QCOM_CAM_SMMU_ERR_ARG;
+    if (!smmu_lock(smmu->ops)) return QCOM_CAM_SMMU_ERR_LOCK;
+    const int rc = free_iova_unlocked(smmu, pool_id, iova, bytes);
+    smmu_unlock(smmu->ops);
+    return rc;
 }
 
 /* ---- 3-Level (L1 -> L2 -> L3) Live Page-Table Map & Unmap Engine ---- */
@@ -997,13 +1014,13 @@ int qcom_cam_smmu_map_sg_shared(QcomCamSmmu *smmu, uint32_t cb_mask, uint32_t po
         total_bytes += segs[i].len;
     }
 
-    uint64_t iova = 0ULL;
-    int rc = qcom_cam_smmu_alloc_iova(smmu, pool_id, total_bytes, QCOM_CAM_SMMU_PAGE_SIZE, &iova);
-    if (rc != QCOM_CAM_SMMU_OK) return rc;
+    if (!smmu_lock(smmu->ops)) return QCOM_CAM_SMMU_ERR_LOCK;
 
-    if (!smmu_lock(smmu->ops)) {
-        (void)qcom_cam_smmu_free_iova(smmu, pool_id, iova, total_bytes);
-        return QCOM_CAM_SMMU_ERR_LOCK;
+    uint64_t iova = 0ULL;
+    int rc = alloc_iova_unlocked(smmu, pool_id, total_bytes, QCOM_CAM_SMMU_PAGE_SIZE, &iova);
+    if (rc != QCOM_CAM_SMMU_OK) {
+        smmu_unlock(smmu->ops);
+        return rc;
     }
 
     uint32_t mapped_mask = 0U;
@@ -1016,8 +1033,8 @@ int qcom_cam_smmu_map_sg_shared(QcomCamSmmu *smmu, uint32_t cb_mask, uint32_t po
                     clear_leaf_range_unlocked(smmu, &smmu->domains[u], iova, total_bytes);
                 }
             }
+            (void)free_iova_unlocked(smmu, pool_id, iova, total_bytes);
             smmu_unlock(smmu->ops);
-            (void)qcom_cam_smmu_free_iova(smmu, pool_id, iova, total_bytes);
             return rc;
         }
         mapped_mask |= (1U << d);
@@ -1082,12 +1099,11 @@ int qcom_cam_smmu_unmap_and_free(QcomCamSmmu *smmu, uint32_t cb_mask, uint32_t p
         const int r = unmap_domain_unlocked(smmu, &smmu->domains[d], iova, bytes);
         if (r != QCOM_CAM_SMMU_OK && rc == QCOM_CAM_SMMU_OK) rc = r;
     }
-    smmu_unlock(smmu->ops);
-
-    /* Free IOVA ONLY AFTER TLBSYNC completes on every bank! */
+    /* Free IOVA ONLY AFTER TLBSYNC completes on every bank (under smmu_lock)! */
     if (rc == QCOM_CAM_SMMU_OK) {
-        rc = qcom_cam_smmu_free_iova(smmu, pool_id, iova, bytes);
+        rc = free_iova_unlocked(smmu, pool_id, iova, bytes);
     }
+    smmu_unlock(smmu->ops);
     return rc;
 }
 
