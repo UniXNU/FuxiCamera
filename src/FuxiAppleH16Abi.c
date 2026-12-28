@@ -1300,6 +1300,10 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u16(s0, 0x017CU, 800U); /* strobeCurrentMax (mA) */
         wr_u16(s0, 0x017EU, snap->flash_fired ? snap->strobe_current_ma : 0U);
         wr_u16(s0, 0x0180U, snap->flash_fired ? snap->strobe_cct_k : 0U);
+        /* ispDGainRangeExpansionFactor (Q8.8). BWFrameStatistics divides AGC * sensorDGain * ispDGain by
+         * it and returns NaN for 0, which aborts cameracaptured on still capture. ispDGain below is
+         * the complete ISP gain, so the factor is 1.0. */
+        wr_u16(s0, 0x0184U, 256U);
         wr_u32(s0, 0x0188U, 24000000U); /* timeStampFrequency */
         wr_u32(s0, 0x01A4U, snap->has_ois ? 1U : 0U);
         wr_u32(s0, 0x01A8U, snap->sphere_status);

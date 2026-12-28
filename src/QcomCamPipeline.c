@@ -1042,7 +1042,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             const uint16_t quad_x = (uint16_t)(st_x / 2U);
 
             /* Live Titan 780 silicon proof (H16CamHw17 0x059a/0x0b8b & imx800_preview 0xB860=0xFFFF0201):
-             * AEC_BE & AWB_BG grid dimensions are in full sensor pixels and hardware ALWAYS emits 40-byte
+             * AEC_BE & AWB_BG grid dimensions are in full sensor pixels and hardware ALWAYS emits 80-byte
              * 64-bit/ch cells ([33:0]=14b sum, [63:48]=16b quad count). Clamp rgn_w/h <= 510 even. */
             uint32_t aec_rw = (st_w / QCOM_CAM_AE_GRID_W) & ~1U;
             uint32_t aec_rh = (in_h / QCOM_CAM_AE_GRID_H) & ~1U;
@@ -1053,7 +1053,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             pipe_zero(&aec_cfg, sizeof(aec_cfg));
             aec_cfg.mod_base       = IFE780_STATS_AEC_BE_CFG;
             aec_cfg.wm_id          = (uint8_t)IFE780_WM_STATS_AEC_BE;
-            aec_cfg.extended_40b   = 1U;
+            aec_cfg.extended       = 1U;
             aec_cfg.h_offset       = (uint16_t)(st_x & ~1U);
             aec_cfg.v_offset       = 0U;
             aec_cfg.h_num          = QCOM_CAM_AE_GRID_W;
@@ -1075,7 +1075,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             pipe_zero(&awb_cfg, sizeof(awb_cfg));
             awb_cfg.mod_base       = IFE780_STATS_AWB_BG_CFG;
             awb_cfg.wm_id          = (uint8_t)IFE780_WM_STATS_AWB_BG;
-            awb_cfg.extended_40b   = 1U;
+            awb_cfg.extended       = 1U;
             awb_cfg.h_offset       = (uint16_t)(st_x & ~1U);
             awb_cfg.v_offset       = 0U;
             awb_cfg.h_num          = QCOM_CAM_BG_GRID_W;
@@ -2200,7 +2200,7 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx)
     const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
     if (!m || !hw->bufs.stats_va || hw->bufs.stats_bytes < QCOM_CAM_STATS_SLAB_BYTES) return;
 
-    /* 1. Hardware AEC_BE (WM[11]) -> unified N+2 AE controller (40-byte 64b/ch extended cells!) */
+    /* 1. Hardware AEC_BE (WM[11]) -> unified N+2 AE controller (80-byte unsaturated + saturated cells) */
     QcomCamIfe780AecBeParsed aec;
     if (qcom_cam_ife780_parse_aec_be(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AEC_BE,
                                      QCOM_CAM_AE_GRID_W, QCOM_CAM_AE_GRID_H, 1, &aec) == 0 && aec.valid) {
@@ -2230,7 +2230,7 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx)
         }
     }
 
-    /* 2. Hardware AWB_BG (WM[14]) -> multi-zone Chromatix AWB (40-byte 64b/ch extended cells!) */
+    /* 2. Hardware AWB_BG (WM[14]) -> multi-zone Chromatix AWB (80-byte unsaturated + saturated cells) */
     if (qcom_cam_ife780_parse_awb_bg(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AWB_BG,
                                      QCOM_CAM_BG_GRID_W, QCOM_CAM_BG_GRID_H, 1,
                                      s->sensor_id, &s->isp_cfg, &s->last_stats) == 0) {

@@ -2785,7 +2785,7 @@ int qcom_cam_ife780_emit_bg_stats(QcomCamCdmBuf *buf, const QcomCamIfe780BgCfg *
      *   +0x0C x5 -> +0x20 x10 -> +0x08 x1 -> +0x04 x1 -> +0x00 (MODULE_CFG) x1 LAST!
      *   - rgn_width / rgn_height rounded down to even (camera.qcom.so 0x979538..0x97953c)
      *   - +0x04 = sat_min / pedestal (0U, matching sat_regs[5..9] = 0U per 0xeda380..0xeda538)
-     *   - +0x00 = bits[31:16] = 0xFFFF (0x979e14 / 0x97709c) | extended_40b<<9 | MODULE_EN */
+     *   - +0x00 = bits[31:16] = 0xFFFF (0x979e14 / 0x97709c) | extended<<9 | MODULE_EN */
     uint32_t rw = (uint32_t)cfg->rgn_width & ~1U;
     uint32_t rh = (uint32_t)cfg->rgn_height & ~1U;
     if (rw < 2U) rw = 2U;
@@ -2808,7 +2808,8 @@ int qcom_cam_ife780_emit_bg_stats(QcomCamCdmBuf *buf, const QcomCamIfe780BgCfg *
     /* Exact Xiaomi 13 golden (imx800_preview_1920x1440) + camera.qcom.so 0xcca170..0xcca2c8:
      *   +0x08 = RGB->Y luma weights (R=5<<9, G=9<<17, B=2<<25)
      *   +0x04 = 0x0F000000U
-     *   +0x00 = 0xFFFF0001U (40B/cell unsat {R,Gr,Gb,B,Y}), or | (1U<<9) (0xFFFF0201U: 80B/cell unsat+sat) */
+     *   +0x00 = 0xFFFF0201U: bit 9 adds the saturated-pixel half of the 80-byte cell. The hardware writes
+     *           80-byte cells with bit 9 clear too, leaving that half zero. */
     uint32_t r08 = (5U << 9) | (9U << 17) | (2U << 25);
     rc = qcom_cam_cdm_emit_reg_cont(buf, cfg->mod_base + 0x08U, &r08, 1U);
     if (rc != 0) return rc;
@@ -2817,15 +2818,13 @@ int qcom_cam_ife780_emit_bg_stats(QcomCamCdmBuf *buf, const QcomCamIfe780BgCfg *
     rc = qcom_cam_cdm_emit_reg_cont(buf, cfg->mod_base + 0x04U, &r04, 1U);
     if (rc != 0) return rc;
 
-    uint32_t r00 = 0xFFFF0001U | ((cfg->extended_40b >= 2U) ? (1U << 9) : 0U);
+    uint32_t r00 = 0xFFFF0001U | (cfg->extended ? (1U << 9) : 0U);
     rc = qcom_cam_cdm_emit_reg_cont(buf, cfg->mod_base, &r00, 1U);
     if (rc != 0) return rc;
 
     if (cfg->dma_iova != 0ULL) {
-        const uint32_t cell_bytes = (cfg->extended_40b >= 2U)
-                                        ? (2U * (uint32_t)sizeof(QcomCamIfe780BgExtendedCell))
-                                        : (cfg->extended_40b ? (uint32_t)sizeof(QcomCamIfe780BgExtendedCell)
-                                                             : (uint32_t)sizeof(QcomCamIfe780BgRegularCell));
+        const uint32_t cell_bytes = cfg->extended ? (uint32_t)sizeof(QcomCamIfe780BgExtendedCell)
+                                                  : (uint32_t)sizeof(QcomCamIfe780BgRegularCell);
         const uint32_t tot_bytes = (uint32_t)cfg->h_num * (uint32_t)cfg->v_num * cell_bytes;
         QcomCamIfe780WmCfg wm;
         ife780_zero_mem(&wm, sizeof(wm));
@@ -3125,26 +3124,28 @@ int qcom_cam_ife780_emit_ltm_stats(QcomCamCdmBuf *buf, uint32_t in_w, uint32_t i
  * 9. Zero-Copy Hardware Stats Parsers (WM11..26)
  * ========================================================================= */
 
-static void ife780_unpack_bg_cell(const void *buf, uint32_t idx, int extended_40b,
+static void ife780_unpack_bg_cell(const void *buf, uint32_t idx, int extended,
                                   uint64_t *r_s, uint64_t *gr_s, uint64_t *gb_s, uint64_t *b_s,
-                                  uint32_t *r_c, uint32_t *gr_c, uint32_t *gb_c, uint32_t *b_c,
-                                  uint32_t *sat_c)
+                                  uint32_t *r_c, uint32_t *gr_c, uint32_t *gb_c, uint32_t *b_c)
 {
-    if (extended_40b) {
-        /* Proven verbatim from camera.qcom.so @ 0xcca170..0xcca2c8:
-         *   - 40B mode (extended_40b == 1, 0xFFFF0001): 1x 40B cell {R, Gr, Gb, B, Y}; ch[4] is Y luma (NOT sat_c!).
-         *   - 80B mode (extended_40b >= 2, 0xFFFF0201): 2x 40B cells (unsat[0..4] + sat[0..4]). */
-        const uint32_t stride_cells = (extended_40b >= 2) ? 2U : 1U;
-        const QcomCamIfe780BgExtendedCell *c = ((const QcomCamIfe780BgExtendedCell *)buf) + (idx * stride_cells);
-        *r_s   = c->ch[0] & 0x3FFFFFFFFULL;
-        *gr_s  = c->ch[1] & 0x3FFFFFFFFULL;
-        *gb_s  = c->ch[2] & 0x3FFFFFFFFULL;
-        *b_s   = c->ch[3] & 0x3FFFFFFFFULL;
-        *r_c   = (uint32_t)((c->ch[0] >> 48) & 0xFFFFULL);
-        *gr_c  = (uint32_t)((c->ch[1] >> 48) & 0xFFFFULL);
-        *gb_c  = (uint32_t)((c->ch[2] >> 48) & 0xFFFFULL);
-        *b_c   = (uint32_t)((c->ch[3] >> 48) & 0xFFFFULL);
-        *sat_c = (extended_40b >= 2) ? (uint32_t)((c[1].ch[4] >> 48) & 0xFFFFULL) : 0U;
+    if (extended) {
+        /* camera.qcom.so 0xcca170..0xcca2c8 steps 0x50 per cell: pixels below the saturation threshold in the
+         * first five channels, pixels above it in the last five. The cell average needs both parts. */
+        const QcomCamIfe780BgExtendedCell *c = ((const QcomCamIfe780BgExtendedCell *)buf) + idx;
+        uint64_t sum[4];
+        uint32_t cnt[4];
+        for (uint32_t k = 0U; k < 4U; k++) {
+            sum[k] = (c->unsat[k] & 0x3FFFFFFFFULL) + (c->sat[k] & 0x3FFFFFFFFULL);
+            cnt[k] = (uint32_t)((c->unsat[k] >> 48) & 0xFFFFULL) + (uint32_t)((c->sat[k] >> 48) & 0xFFFFULL);
+        }
+        *r_s  = sum[0];
+        *gr_s = sum[1];
+        *gb_s = sum[2];
+        *b_s  = sum[3];
+        *r_c  = cnt[0];
+        *gr_c = cnt[1];
+        *gb_c = cnt[2];
+        *b_c  = cnt[3];
     } else {
         const QcomCamIfe780BgRegularCell *c = ((const QcomCamIfe780BgRegularCell *)buf) + idx;
         *r_s   = (uint64_t)(c->r_sum  & 0x3FFFFFFFU);
@@ -3155,12 +3156,11 @@ static void ife780_unpack_bg_cell(const void *buf, uint32_t idx, int extended_40
         *gr_c  = (uint32_t)c->gr_cnt;
         *gb_c  = (uint32_t)c->gb_cnt;
         *b_c   = (uint32_t)c->b_cnt;
-        *sat_c = 0U;
     }
 }
 
 int qcom_cam_ife780_parse_aec_be(const void *buf, uint32_t h_num, uint32_t v_num,
-                                 int extended_40b, QcomCamIfe780AecBeParsed *out)
+                                 int extended, QcomCamIfe780AecBeParsed *out)
 {
     if (!buf || !out || h_num == 0U || v_num == 0U ||
         h_num > IFE780_BG_MAX_H_NUM || v_num > IFE780_BG_MAX_V_NUM) {
@@ -3183,9 +3183,9 @@ int qcom_cam_ife780_parse_aec_be(const void *buf, uint32_t h_num, uint32_t v_num
         const uint32_t ae_r = (v * QCOM_CAM_AE_GRID_H) / v_num;
         for (uint32_t h = 0U; h < h_num; h++) {
             uint64_t rs = 0ULL, grs = 0ULL, gbs = 0ULL, bs = 0ULL;
-            uint32_t rc = 0U, grc = 0U, gbc = 0U, bc = 0U, satc = 0U;
-            ife780_unpack_bg_cell(buf, v * h_num + h, extended_40b,
-                                  &rs, &grs, &gbs, &bs, &rc, &grc, &gbc, &bc, &satc);
+            uint32_t rc = 0U, grc = 0U, gbc = 0U, bc = 0U;
+            ife780_unpack_bg_cell(buf, v * h_num + h, extended,
+                                  &rs, &grs, &gbs, &bs, &rc, &grc, &gbc, &bc);
             const uint32_t gc = grc + gbc;
             if (rc == 0U || gc == 0U || bc == 0U) continue;
 
@@ -3204,7 +3204,7 @@ int qcom_cam_ife780_parse_aec_be(const void *buf, uint32_t h_num, uint32_t v_num
             hist64[y10 >> 4]++;
             total_y10 += (uint64_t)y10;
             total_cells++;
-            if (y10 >= 964U || satc > 0U) sat_cells++;
+            if (y10 >= 964U) sat_cells++;
         }
     }
 
@@ -3236,7 +3236,7 @@ int qcom_cam_ife780_parse_aec_be(const void *buf, uint32_t h_num, uint32_t v_num
 }
 
 int qcom_cam_ife780_parse_awb_bg(const void *buf, uint32_t h_num, uint32_t v_num,
-                                 int extended_40b, QcomCamSensorId sensor_id,
+                                 int extended, QcomCamSensorId sensor_id,
                                  const QcomCamIspConfig *cfg, QcomCamCompactStats *out_stats)
 {
     if (!buf || !out_stats || h_num == 0U || v_num == 0U ||
@@ -3273,9 +3273,9 @@ int qcom_cam_ife780_parse_awb_bg(const void *buf, uint32_t h_num, uint32_t v_num
         const uint32_t ae_r = (v * QCOM_CAM_AE_GRID_H) / v_num;
         for (uint32_t h = 0U; h < h_num; h++) {
             uint64_t rs = 0ULL, grs = 0ULL, gbs = 0ULL, bs = 0ULL;
-            uint32_t rc = 0U, grc = 0U, gbc = 0U, bc = 0U, satc = 0U;
-            ife780_unpack_bg_cell(buf, v * h_num + h, extended_40b,
-                                  &rs, &grs, &gbs, &bs, &rc, &grc, &gbc, &bc, &satc);
+            uint32_t rc = 0U, grc = 0U, gbc = 0U, bc = 0U;
+            ife780_unpack_bg_cell(buf, v * h_num + h, extended,
+                                  &rs, &grs, &gbs, &bs, &rc, &grc, &gbc, &bc);
             const uint32_t gc = grc + gbc;
             if (rc == 0U || gc == 0U || bc == 0U) continue;
 
@@ -3294,7 +3294,7 @@ int qcom_cam_ife780_parse_awb_bg(const void *buf, uint32_t h_num, uint32_t v_num
             total_g += (uint64_t)ife780_clamp_u32(gg, 0U, 1023U);
             total_cnt++;
             out_stats->hist64[y10 >> 4]++;
-            if (rr >= 964U || gg >= 964U || bb >= 964U || satc > 0U) {
+            if (rr >= 964U || gg >= 964U || bb >= 964U) {
                 sat_cnt++;
                 continue;
             }

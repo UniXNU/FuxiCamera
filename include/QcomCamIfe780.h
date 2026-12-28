@@ -614,8 +614,10 @@ typedef struct __attribute__((packed)) QcomCamIfe780BgRegularCell {
 } QcomCamIfe780BgRegularCell; /* sizeof == 24 B */
 
 typedef struct __attribute__((packed)) QcomCamIfe780BgExtendedCell {
-    uint64_t ch[5];   /* R, Gr, Gb, B, Y/Sat: [33:0]=34-bit sum, [63:48]=16-bit count */
-} QcomCamIfe780BgExtendedCell; /* sizeof == 40 B */
+    /* R, Gr, Gb, B, Y: [33:0] = 34-bit sum, [63:48] = 16-bit count */
+    uint64_t unsat[5];  /* pixels below the saturation threshold */
+    uint64_t sat[5];    /* pixels above it */
+} QcomCamIfe780BgExtendedCell; /* sizeof == 80 B */
 
 typedef struct __attribute__((packed)) QcomCamIfe780CafRoiCell {
     uint64_t h1_meta_sum; /* [36:0]=H1 sum, [61:39]=23b count, [63]=sat */
@@ -639,7 +641,7 @@ typedef struct __attribute__((packed)) QcomCamIfe780LtmDcStats {
 typedef struct QcomCamIfe780BgCfg {
     uint32_t mod_base;      /* IFE780_STATS_AEC_BE_CFG / TINTLESS_BG_CFG / AWB_BG_CFG */
     uint8_t  wm_id;         /* WM11 / WM13 / WM14 */
-    uint8_t  extended_40b;  /* 0 = 24B Regular, 1 = 40B Extended Y/Sat */
+    uint8_t  extended;      /* 0 = 24-byte regular cells, 1 = 80-byte unsaturated + saturated cells */
     uint16_t h_offset;
     uint16_t v_offset;
     uint16_t h_num;         /* 1..64 */
@@ -876,9 +878,9 @@ int      qcom_cam_ife780_emit_ltm_stats(QcomCamCdmBuf *buf, uint32_t in_w, uint3
 
 /* Zero-Copy Hardware Stats Parsers (WM11..26) */
 int      qcom_cam_ife780_parse_aec_be(const void *buf, uint32_t h_num, uint32_t v_num,
-                                      int extended_40b, QcomCamIfe780AecBeParsed *out);
+                                      int extended, QcomCamIfe780AecBeParsed *out);
 int      qcom_cam_ife780_parse_awb_bg(const void *buf, uint32_t h_num, uint32_t v_num,
-                                      int extended_40b, QcomCamSensorId sensor_id,
+                                      int extended, QcomCamSensorId sensor_id,
                                       const QcomCamIspConfig *cfg, QcomCamCompactStats *out_stats);
 uint64_t qcom_cam_ife780_parse_caf10(const QcomCamIfe780CafRoiCell *cells,
                                      uint32_t h_num, uint32_t v_num, const QcomCamAfRoi *opt_roi);
