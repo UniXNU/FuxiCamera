@@ -2372,29 +2372,29 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
                 *(uint32_t *)(void *)(st->asf + 0x18U) = asf_w;
                 *(uint32_t *)(void *)(st->asf + 0x1CU) = ph;
                 if (p == 0U) {
-                    /* Live r33_1920 P0S0: asf2 mirrors asf1 with +0x3cc = 0x00320000. */
-                    *(uint32_t *)(void *)(st->asf + 0x20U) = *(uint32_t *)(void *)(st->asf + 0x0CU);
-                    *(uint32_t *)(void *)(st->asf + 0x24U) = *(uint32_t *)(void *)(st->asf + 0x08U);
-                    *(uint32_t *)(void *)(st->asf + 0x28U) = 0x00320000U;
-                    *(uint32_t *)(void *)(st->asf + 0x2CU) = 0U;
-                    *(uint32_t *)(void *)(st->asf + 0x30U) = ph ? (pw / 2U) : 0U;
-                    *(uint32_t *)(void *)(st->asf + 0x34U) = ph / 2U;
-                    *(uint32_t *)(void *)(st->asf + 0x38U) = pw;
-                    *(uint32_t *)(void *)(st->asf + 0x3CU) = ph;
+                    /* Live r33_1920 P0S0: hnr (+0x3c4) mirrors asf (+0x3a4) with +0x3cc = 0x00320000. */
+                    *(uint32_t *)(void *)(st->hnr + 0x00U) = *(uint32_t *)(void *)(st->asf + 0x0CU);
+                    *(uint32_t *)(void *)(st->hnr + 0x04U) = *(uint32_t *)(void *)(st->asf + 0x08U);
+                    *(uint32_t *)(void *)(st->hnr + 0x08U) = 0x00320000U;
+                    *(uint32_t *)(void *)(st->hnr + 0x0CU) = 0U;
+                    *(uint32_t *)(void *)(st->hnr + 0x10U) = ph ? (pw / 2U) : 0U;
+                    *(uint32_t *)(void *)(st->hnr + 0x14U) = ph / 2U;
+                    *(uint32_t *)(void *)(st->hnr + 0x18U) = pw;
+                    *(uint32_t *)(void *)(st->hnr + 0x1CU) = ph;
                 } else {
                     const uint32_t asf_x2 = sp->is_first ? 0U : ((uint32_t)sp->in_first + 12U);
                     const int32_t  asf_dx2 = (int32_t)asf_x2 - (int32_t)(pw / 2U);
                     const uint32_t asf_ov2 = (sp->is_first ? 0U : 12U) + (sp->is_last ? 0U : 12U);
                     const uint32_t asf_w2  = (iw > asf_ov2) ? (iw - asf_ov2) : iw;
-                    *(uint32_t *)(void *)(st->asf + 0x20U) = (((uint32_t)asf_dy & 0xFFFFU) << 16) |
+                    *(uint32_t *)(void *)(st->hnr + 0x00U) = (((uint32_t)asf_dy & 0xFFFFU) << 16) |
                                                              ((uint32_t)asf_dx2 & 0xFFFFU);
-                    *(uint32_t *)(void *)(st->asf + 0x24U) = (uint32_t)(asf_dx2 * asf_dx2 + asf_dy * asf_dy);
-                    *(uint32_t *)(void *)(st->asf + 0x28U) = (p == 1U) ? 0x002F0004U : 0x002E0008U;
-                    *(uint32_t *)(void *)(st->asf + 0x2CU) = asf_x2;
-                    *(uint32_t *)(void *)(st->asf + 0x30U) = asf_w2 / 2U;
-                    *(uint32_t *)(void *)(st->asf + 0x34U) = ph / 2U;
-                    *(uint32_t *)(void *)(st->asf + 0x38U) = asf_w2;
-                    *(uint32_t *)(void *)(st->asf + 0x3CU) = ph;
+                    *(uint32_t *)(void *)(st->hnr + 0x04U) = (uint32_t)(asf_dx2 * asf_dx2 + asf_dy * asf_dy);
+                    *(uint32_t *)(void *)(st->hnr + 0x08U) = (p == 1U) ? 0x002F0004U : 0x002E0008U;
+                    *(uint32_t *)(void *)(st->hnr + 0x0CU) = asf_x2;
+                    *(uint32_t *)(void *)(st->hnr + 0x10U) = asf_w2 / 2U;
+                    *(uint32_t *)(void *)(st->hnr + 0x14U) = ph / 2U;
+                    *(uint32_t *)(void *)(st->hnr + 0x18U) = asf_w2;
+                    *(uint32_t *)(void *)(st->hnr + 0x1CU) = ph;
                 }
                 /* tailMid (+0x7c4..+0x874): mfhdr_mac, dsx, LtmMultiPass (verified exact on r31_1920 & r31_4k!) */
                 *(uint32_t *)(void *)(st->tailMid + 0x004U) = 0x00010000U;
@@ -2417,8 +2417,8 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
                 if (p == 2U) {
                     *(uint32_t *)(void *)(st->tailMid + 0x0A4U) = ((((tm_w + 3U) / 4U) + ((sp->is_first || sp->is_last) ? 0U : 1U)) << 16);
                     *(uint32_t *)(void *)(st->tailMid + 0x0A8U) = tm_w;
-                    *(uint32_t *)(void *)(st->tailMid + 0x0ACU) = tm_w;
-                    *(uint32_t *)(void *)(st->tailMid + 0x0B0U) = 1U;
+                    st->ltm_rgb_in_width = tm_w;
+                    st->mfhdr_ltm_rgb_in_width = 1U;
                 } else {
                     *(uint32_t *)(void *)(st->tailMid + 0x0A4U) = (p == 0U) ? 0U : (((ltm_w + 3U) / 4U) << 16);
                     *(uint32_t *)(void *)(st->tailMid + 0x0A8U) = ltm_w;
