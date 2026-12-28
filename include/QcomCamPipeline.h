@@ -661,6 +661,9 @@ typedef struct QcomCamStreamState {
     uint32_t            probed;
     uint32_t            chip_id;
     uint32_t            probe_err;
+    int32_t             sensor_temp_c;
+    uint8_t             sensor_temp_valid;
+    uint8_t             pad_temp[3];
     QcomCamAfState      af;
     QcomCamAeState      ae;
     QcomCamAwbState     awb;
@@ -695,6 +698,8 @@ typedef struct QcomCamera3ATelemetry {
     uint8_t  awb_manual;
     uint8_t  isp_quality;
     uint8_t  orientation_comp;
+    uint8_t  sensor_temp_valid;
+    int32_t  sensor_temp_c;
 } QcomCamera3ATelemetry;
 
 typedef struct QcomCamPipeline {

@@ -362,6 +362,8 @@ typedef struct QcomCamAeState {
     uint32_t               min_lines;
     uint32_t               max_lines;            /* Strictly frame_length_lines - exposure_margin */
     uint32_t               max_gain_q8;          /* Sensor analog gain cap in Q8 */
+    uint32_t               min_gain_q8;          /* Sensor analog gain floor in Q8 */
+    uint32_t               line_step;            /* Exposure line granularity */
     uint32_t               band_step_50hz;       /* Exact lines per 10.0 ms at mode FPS */
     uint32_t               band_step_60hz;       /* Exact lines per  8.33 ms at mode FPS */
     uint32_t               target_luma10;        /* Legacy scalar target (256) */

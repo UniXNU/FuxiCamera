@@ -721,7 +721,7 @@ static void test_unified_single_master_ae_and_3a_pipeline(void)
         QcomCamAeDecision dec;
         (void)qcom_cam_ae_step_unified(&ae, dark_grid, 10U, 10U, 0U, f, &dec);
         if (dec.shutter_lines >= ae.band_step_60hz) {
-            assert((dec.shutter_lines % ae.band_step_60hz) == 0U);
+            assert((dec.shutter_lines + ae.line_step - 1U) % ae.band_step_60hz < ae.line_step);
         }
     }
 

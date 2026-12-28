@@ -832,10 +832,12 @@ int fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConf
     const uint32_t min_fps      = 1U;
     const uint32_t max_integ_us = 1000000U / min_fps;
 
+    QcomCamSensorAeLimits lim;
+    qcom_cam_sensor_ae_limits(sid, m, &lim);
     uint32_t min_integ_us = 10U;
     if (m->pixel_clk_hz > 0ULL && m->line_length_pclk > 0U) {
         const uint64_t line_ns = ((uint64_t)m->line_length_pclk * 1000000000ULL) / m->pixel_clk_hz;
-        const uint64_t min_us  = ((uint64_t)sd->min_exposure_lines * line_ns) / 1000ULL;
+        const uint64_t min_us  = ((uint64_t)lim.min_lines * line_ns) / 1000ULL;
         if (min_us > 10ULL && min_us < max_integ_us) {
             min_integ_us = (uint32_t)min_us;
         }
@@ -844,7 +846,7 @@ int fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConf
     const uint32_t iso_base     = (sid == QCOM_CAM_REAR_TELE)
                                       ? FUXI_H16_ISO_BASE_TELE
                                       : FUXI_H16_ISO_BASE_DEFAULT;
-    const uint16_t max_gain_q8  = (uint16_t)qcom_cam_sensor_max_gain_q8(sid);
+    const uint16_t max_gain_q8  = (uint16_t)lim.max_gain_q8;
     const uint32_t bit_depth    = (m->raw_dt == 0x2AU)
                                       ? FUXI_H16_RAW_BIT_DEPTH_8
                                       : FUXI_H16_RAW_BIT_DEPTH_10;
@@ -1288,7 +1290,7 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u16(s0, 0x005EU, snap->raw_stride);
         memcpy(s0 + 0x0060U, "Fuxi-SM8550-Titan780-1.0", 25U);
         memcpy(s0 + 0x0080U, "2026-12-24", 11U);
-        wr_i16(s0, 0x0150U, 32); /* sensorTemperature (C) */
+        wr_i16(s0, 0x0150U, snap->t3a.sensor_temp_valid ? (int16_t)snap->t3a.sensor_temp_c : 32); /* sensorTemperature (C) */
         /* V57AP H16ISP.mediacapture (0x24ebda110, 0x24ebda3ac, 0x24ebdbb3c, 0x24ecc1cac):
          *   Slot 0 +0x153 = SynchronizedStreamsIsPrimaryStream (BOOL)
          *   Slot 0 +0x1F8 = bit31 valid | [27:24] synced_ch_count | [23:0] SynchronizedStreamsCaptureID */

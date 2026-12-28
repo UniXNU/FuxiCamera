@@ -720,10 +720,57 @@ uint32_t qcom_cam_sensor_set_gain(const QcomCamOps *ops, QcomCamSensorId id, uin
     return CCI2_ERR_BAD_ARG;
 }
 
+uint32_t qcom_cam_sensor_set_exposure_gain(const QcomCamOps *ops, QcomCamSensorId id,
+                                           uint32_t lines, uint32_t gain_q8)
+{
+    const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
+    if (!ops || !d) return CCI2_ERR_BAD_ARG;
+    const uint16_t gain_reg = qcom_cam_sensor_gain_q8_to_reg(id, gain_q8);
+
+    /* IMX800 7.3: values written between GRP_PARAM_HOLD=1 and =0 are latched on one frame. */
+    const int hold = (id == QCOM_CAM_REAR_MAIN);
+    uint32_t err = 0U;
+    if (hold) {
+        err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x0104U, 1U, 1U);
+    }
+    const uint32_t ee = qcom_cam_sensor_set_exposure(ops, id, lines);
+    if (err == 0U) err = ee;
+    const uint32_t eg = qcom_cam_sensor_set_gain(ops, id, gain_reg);
+    if (err == 0U) err = eg;
+    if (hold) {
+        /* A hold left set blocks every later exposure/gain update, so retry the release. */
+        uint32_t er = 0U;
+        for (uint32_t i = 0U; i < 3U; i++) {
+            er = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x0104U, 0U, 1U);
+            if (er == 0U) break;
+        }
+        if (err == 0U) err = er;
+    }
+    return err;
+}
+
+uint32_t qcom_cam_sensor_read_temperature(const QcomCamOps *ops, QcomCamSensorId id, int32_t *out_c)
+{
+    const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
+    if (!ops || !d || !out_c || id != QCOM_CAM_REAR_MAIN) return CCI2_ERR_BAD_ARG;
+    /* TEMP_SEN_CTL (0x0138) is enabled by the init table; TEMP_SEN_OUT is signed degrees C,
+     * saturating at -20 and 85. 0x80 is outside the documented code range. */
+    uint8_t v = 0x80U;
+    const uint32_t err = qcom_cam_cci_read_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
+                                               0x013AU, 2U, &v, 1U);
+    if (err) return err;
+    if (v == 0x80U) return CCI2_ERR_BAD_ARG;
+    int32_t c = (v & 0x80U) ? (int32_t)v - 256 : (int32_t)v;
+    if (c < -20) c = -20;
+    if (c > 85)  c = 85;
+    *out_c = c;
+    return 0U;
+}
+
 /* =========================================================================
  * Official Xiaomi 13 (fuxi) OS3.0.310.0.WMCCNXM Analog Gain Register Formulas
  * Verified 1:1 from com.qti.sensor.fuxi_*.so RealToRegisterGain disassembly:
- *   - IMX800  : reg = 16384 - 16384/gain, clamped [0x0000..0x3F00] (1x..64x)
+ *   - IMX800  : reg = 16384 - 16384/gain, multiple of 4, clamped [0x0000..0x3F00] (1x..64x)
  *   - OV32C   : reg = gain_q8 quantized per band (2/4/8/16), [0x0100..0x0FF0]
  *   - OV13B10 : reg = gain_q8 quantized per band (16/32/64/128), [0x0100..0x0F80]
  *   - S5K3K1  : reg = gain * 32 (gain_q8 >> 3), [0x0020..0x0200] (1x..16x)
@@ -740,6 +787,34 @@ uint32_t qcom_cam_sensor_max_gain_q8(QcomCamSensorId id)
     }
 }
 
+void qcom_cam_sensor_ae_limits(QcomCamSensorId id, const QcomCamSensorModeDesc *m,
+                               QcomCamSensorAeLimits *out)
+{
+    if (!out) return;
+    const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
+    out->min_lines   = (d && d->min_exposure_lines) ? d->min_exposure_lines : 4U;
+    out->line_step   = 1U;
+    out->min_gain_q8 = 256U;
+    out->max_gain_q8 = qcom_cam_sensor_max_gain_q8(id);
+    if (id != QCOM_CAM_REAR_MAIN || !m) return;
+
+    /* IMX800 Software Reference Manual Table 5-27 (exposure lines) and Table 5-30 (analog gain) */
+    if (m->binning_h <= 1U) {
+        /* Full resolution: 0..15360 (1x..16x) */
+        out->min_lines   = 15U;
+        out->max_gain_q8 = 4096U;
+        return;
+    }
+    out->min_gain_q8 = 366U;                    /* 4916..16128 (3.1 dB..36 dB) */
+    if (m->binning_h == 2U && m->hdr_exp_count <= 1U) {
+        out->min_lines = 6U;                    /* 2x2 adjacent pixel binning */
+        out->line_step = 2U;
+    } else {
+        out->min_lines = 8U;                    /* V2H2 and DOL variants */
+        out->line_step = 4U;
+    }
+}
+
 uint16_t qcom_cam_sensor_gain_q8_to_reg(QcomCamSensorId id, uint32_t gain_q8)
 {
     if (gain_q8 < 256U) gain_q8 = 256U;
@@ -747,8 +822,9 @@ uint16_t qcom_cam_sensor_gain_q8_to_reg(QcomCamSensorId id, uint32_t gain_q8)
     if (gain_q8 > max_q8) gain_q8 = max_q8;
 
     if (id == QCOM_CAM_REAR_MAIN) {
-        /* 14-bit Sony SMIA: reg = 16384 - (16384 * 256) / gain_q8 */
-        const uint32_t denom = (16384U * 256U) / gain_q8;
+        /* 14-bit Sony SMIA: reg = 16384 - (16384 * 256) / gain_q8, multiple of 4.
+         * Rounded towards lower gain; gain_reg_to_q8 rounds up so the pair is idempotent. */
+        const uint32_t denom = ((16384U * 256U + gain_q8 - 1U) / gain_q8 + 3U) & ~3U;
         uint32_t reg = (denom < 16384U) ? (16384U - denom) : 0U;
         if (reg > 0x3F00U) reg = 0x3F00U;
         return (uint16_t)reg;
@@ -788,7 +864,7 @@ uint32_t qcom_cam_sensor_gain_reg_to_q8(QcomCamSensorId id, uint16_t gain_reg)
 {
     if (id == QCOM_CAM_REAR_MAIN) {
         const uint32_t r = (gain_reg > 0x3F00U) ? 0x3F00U : (uint32_t)gain_reg;
-        return (16384U * 256U) / (16384U - r);
+        return (16384U * 256U + (16384U - r) - 1U) / (16384U - r);
     }
     if (id == QCOM_CAM_FRONT) {
         uint32_t r = (uint32_t)gain_reg;
@@ -812,20 +888,24 @@ uint32_t qcom_cam_sensor_gain_reg_to_q8(QcomCamSensorId id, uint16_t gain_reg)
 }
 
 static uint32_t sensor_startup_exposure_lines_fll(const QcomCamSensorDesc *d,
-                                                  uint32_t fll, uint32_t max_fps)
+                                                  const QcomCamSensorModeDesc *m, uint32_t fll)
 {
+    QcomCamSensorAeLimits lim;
+    qcom_cam_sensor_ae_limits(d->id, m, &lim);
+
     /* Default 10 ms (1x 50Hz mains half-cycle) exposure, strictly <= fll - exposure_margin */
     const uint32_t max_l = (fll > d->exposure_margin)
-                               ? (fll - d->exposure_margin) : d->min_exposure_lines;
-    uint32_t lines = (fll * max_fps + 50U) / 100U;
+                               ? (fll - d->exposure_margin) : lim.min_lines;
+    uint32_t lines = (fll * m->max_fps + 50U) / 100U;
     if (lines > max_l) lines = max_l;
-    if (lines < d->min_exposure_lines) lines = d->min_exposure_lines;
+    lines -= lines % lim.line_step;
+    if (lines < lim.min_lines) lines = lim.min_lines;
     return lines;
 }
 
 static uint32_t sensor_startup_exposure_lines(const QcomCamSensorDesc *d, const QcomCamSensorModeDesc *m)
 {
-    return sensor_startup_exposure_lines_fll(d, m->frame_length_lines, m->max_fps);
+    return sensor_startup_exposure_lines_fll(d, m, m->frame_length_lines);
 }
 
 static uint32_t sensor_upload_burst_9(const QcomCamOps *ops, const QcomCamSensorDesc *d,
@@ -944,7 +1024,7 @@ static uint32_t sensor_start_official_mode_cal(const QcomCamOps *ops, QcomCamSen
             const uint32_t ev = qcom_cam_sensor_set_vts(ops, id, vts_override);
             if (first_err == 0U) first_err = ev;
         }
-        (void)qcom_cam_sensor_set_exposure(ops, id, sensor_startup_exposure_lines_fll(d, eff_fll, m->max_fps));
+        (void)qcom_cam_sensor_set_exposure(ops, id, sensor_startup_exposure_lines_fll(d, m, eff_fll));
         (void)qcom_cam_sensor_set_gain(ops, id, qcom_cam_sensor_gain_q8_to_reg(id, 4U * 256U));
         /* Official IMX800 streamOn: 0x0101=0x03 (H+V 180 deg flip -> BGGR), 0x0100=0x01 */
         (void)qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x0101U, 0x0003U, 1U);
@@ -976,7 +1056,7 @@ static uint32_t sensor_start_official_mode_cal(const QcomCamOps *ops, QcomCamSen
                 const uint32_t ev = qcom_cam_sensor_set_vts(ops, id, vts_override);
                 if (first_err == 0U) first_err = ev;
             }
-            (void)qcom_cam_sensor_set_exposure(ops, id, sensor_startup_exposure_lines_fll(d, eff_fll, m->max_fps));
+            (void)qcom_cam_sensor_set_exposure(ops, id, sensor_startup_exposure_lines_fll(d, m, eff_fll));
             (void)qcom_cam_sensor_set_gain(ops, id, qcom_cam_sensor_gain_q8_to_reg(id, 4U * 256U));
             const uint32_t es = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
                                                        0x0100U, 0x0001U, 1U);
@@ -998,7 +1078,7 @@ static uint32_t sensor_start_official_mode_cal(const QcomCamOps *ops, QcomCamSen
             const uint32_t ev = qcom_cam_sensor_set_vts(ops, id, vts_override);
             if (first_err == 0U) first_err = ev;
         }
-        (void)qcom_cam_sensor_set_exposure(ops, id, sensor_startup_exposure_lines_fll(d, eff_fll, m->max_fps));
+        (void)qcom_cam_sensor_set_exposure(ops, id, sensor_startup_exposure_lines_fll(d, m, eff_fll));
         (void)qcom_cam_sensor_set_gain(ops, id, qcom_cam_sensor_gain_q8_to_reg(id, 4U * 256U));
         const uint32_t es = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
                                                    0x0100U, 0x0001U, 1U);
@@ -1021,7 +1101,7 @@ static uint32_t sensor_start_official_mode_cal(const QcomCamOps *ops, QcomCamSen
             const uint32_t ev = qcom_cam_sensor_set_vts(ops, id, vts_override);
             if (first_err == 0U) first_err = ev;
         }
-        (void)qcom_cam_sensor_set_exposure(ops, id, sensor_startup_exposure_lines_fll(d, eff_fll, m->max_fps));
+        (void)qcom_cam_sensor_set_exposure(ops, id, sensor_startup_exposure_lines_fll(d, m, eff_fll));
         (void)qcom_cam_sensor_set_gain(ops, id, qcom_cam_sensor_gain_q8_to_reg(id, 4U * 256U));
         /* Official S5K3K1 streamOn: 0x0100=0x0100, 0x6028=0x4000 */
         const uint32_t es = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,

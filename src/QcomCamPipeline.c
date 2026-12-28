@@ -2216,9 +2216,16 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx)
                                                         aec.sat_ratio_q10, hw->ife_frames, &dec);
         qcom_cam_pipeline_sync_frame_isp_cfg(p, idx, hw->ife_frames + 1U);
         if (changed) {
-            (void)qcom_cam_sensor_set_exposure(&p->ops, s->sensor_id, dec.shutter_lines);
-            (void)qcom_cam_sensor_set_gain(&p->ops, s->sensor_id,
-                                           qcom_cam_sensor_gain_q8_to_reg(s->sensor_id, dec.analog_gain_q8));
+            (void)qcom_cam_sensor_set_exposure_gain(&p->ops, s->sensor_id, dec.shutter_lines, dec.analog_gain_q8);
+        }
+    }
+
+    /* Thermal meter output is settled a few frames after stream-on and changes slowly. */
+    if ((hw->ife_frames % 60U) == 30U) {
+        int32_t temp_c = 0;
+        if (qcom_cam_sensor_read_temperature(&p->ops, s->sensor_id, &temp_c) == 0U) {
+            s->sensor_temp_c     = temp_c;
+            s->sensor_temp_valid = 1U;
         }
     }
 
@@ -2973,6 +2980,7 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
     const uint32_t awb_mg    = s->awb.manual_g_q12;
     const uint32_t awb_mb    = s->awb.manual_b_q12;
     qcom_cam_ae_init(&s->ae, s->sensor_id, s->mode_id, s->ae.antiband);
+    s->sensor_temp_valid = 0U;
     s->ae.auto_enabled = ae_auto;
     s->ae.locked       = ae_locked;
     s->ae.ev_bias_q8   = ae_bias;
@@ -4664,6 +4672,7 @@ int qcom_cam_pipeline_start_mode(QcomCamPipeline *p, uint32_t idx, QcomCamModeId
     const uint32_t awb_mg    = s->awb.manual_g_q12;
     const uint32_t awb_mb    = s->awb.manual_b_q12;
     qcom_cam_ae_init(&s->ae, s->sensor_id, s->mode_id, s->ae.antiband);
+    s->sensor_temp_valid = 0U;
     s->ae.auto_enabled = ae_auto;
     s->ae.locked       = ae_locked;
     s->ae.ev_bias_q8   = ae_bias;
@@ -5116,9 +5125,7 @@ int qcom_cam_pipeline_set_manual_ae(QcomCamPipeline *p, uint32_t idx,
     s->isp_cfg.digital_gain_q8 = s->ae.cur_isp_dgain_q8;
     s->isp_cfg.analog_gain_q8  = s->ae.cur_gain_q8;
     if (__atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) {
-        (void)qcom_cam_sensor_set_exposure(&p->ops, s->sensor_id, s->ae.cur_lines);
-        (void)qcom_cam_sensor_set_gain(&p->ops, s->sensor_id,
-                                       qcom_cam_sensor_gain_q8_to_reg(s->sensor_id, s->ae.cur_gain_q8));
+        (void)qcom_cam_sensor_set_exposure_gain(&p->ops, s->sensor_id, s->ae.cur_lines, s->ae.cur_gain_q8);
     }
     return 0;
 }
@@ -5180,9 +5187,7 @@ int qcom_cam_pipeline_step_ae(QcomCamPipeline *p, uint32_t idx, uint32_t avg_lum
     uint32_t gain_q8 = s->ae.cur_gain_q8;
     if (!qcom_cam_ae_step(&s->ae, avg_luma10, &lines, &gain_q8)) return 0;
 
-    (void)qcom_cam_sensor_set_exposure(&p->ops, s->sensor_id, lines);
-    (void)qcom_cam_sensor_set_gain(&p->ops, s->sensor_id,
-                                   qcom_cam_sensor_gain_q8_to_reg(s->sensor_id, gain_q8));
+    (void)qcom_cam_sensor_set_exposure_gain(&p->ops, s->sensor_id, lines, gain_q8);
     return 1;
 }
 
@@ -5199,9 +5204,7 @@ int qcom_cam_pipeline_step_ae_unified(QcomCamPipeline *p, uint32_t idx,
                                                     stats->sat_ratio_q10, frame_seq, &dec);
     qcom_cam_pipeline_sync_frame_isp_cfg(p, idx, frame_seq + 1U);
     if (hw_changed) {
-        (void)qcom_cam_sensor_set_exposure(&p->ops, s->sensor_id, dec.shutter_lines);
-        (void)qcom_cam_sensor_set_gain(&p->ops, s->sensor_id,
-                                       qcom_cam_sensor_gain_q8_to_reg(s->sensor_id, dec.analog_gain_q8));
+        (void)qcom_cam_sensor_set_exposure_gain(&p->ops, s->sensor_id, dec.shutter_lines, dec.analog_gain_q8);
     }
     return hw_changed;
 }
@@ -5242,6 +5245,8 @@ int qcom_cam_pipeline_get_3a_telemetry(const QcomCamPipeline *p, uint32_t idx,
     out->awb_manual       = (s->awb.manual_gains || !s->isp_cfg.wb_auto) ? 1U : 0U;
     out->isp_quality      = (uint8_t)s->isp_cfg.quality;
     out->orientation_comp = s->isp_cfg.orientation_compensate;
+    out->sensor_temp_valid = s->sensor_temp_valid;
+    out->sensor_temp_c     = s->sensor_temp_c;
     return 0;
 }
 

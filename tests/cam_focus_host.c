@@ -1105,7 +1105,7 @@ static void test_gain_formulas_ae_and_lsc(void)
             qcom_cam_ae_set_antibanding(&ae, QCOM_CAM_ANTIBAND_60HZ);
             assert(qcom_cam_ae_step(&ae, 350U, &lines, &gain_q8) == 1);
             if (lines >= ae.band_step_60hz && ae.band_step_60hz > 0U) {
-                assert((lines % ae.band_step_60hz) == 0U);
+                assert((lines + ae.line_step - 1U) % ae.band_step_60hz < ae.line_step);
             }
             assert(qcom_cam_ae_step(&ae, 256U, &lines, &gain_q8) == 0 && ae.settled == 1U);
         }
