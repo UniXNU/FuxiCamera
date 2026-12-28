@@ -3189,11 +3189,11 @@ int qcom_cam_ife780_parse_aec_be(const void *buf, uint32_t h_num, uint32_t v_num
             const uint32_t gc = grc + gbc;
             if (rc == 0U || gc == 0U || bc == 0U) continue;
 
-            /* Live Titan 780 silicon proof (H16CamHw17: 6336 quads * 16384 = 0x06300000):
-             * AEC_BE (WM[11]) accumulates 14-bit [0..16384] Bayer pixels; shift >> 4 to 10-bit [0..1023]! */
-            const uint32_t r_avg = ife780_clamp_u32((uint32_t)((rs / (uint64_t)rc) >> 4), 0U, 1023U);
-            const uint32_t g_avg = ife780_clamp_u32((uint32_t)(((grs + gbs) / (uint64_t)gc) >> 4), 0U, 1023U);
-            const uint32_t b_avg = ife780_clamp_u32((uint32_t)((bs / (uint64_t)bc) >> 4), 0U, 1023U);
+            /* Live Titan 780 silicon proof (live WM[11] readback max = 61282 = 0xEF62 <= 0xF000):
+             * AEC_BE (WM[11]) accumulates 16-bit [0..61440] Bayer pixels; shift >> 6 to 10-bit [0..1023]! */
+            const uint32_t r_avg = ife780_clamp_u32((uint32_t)((rs / (uint64_t)rc) >> 6), 0U, 1023U);
+            const uint32_t g_avg = ife780_clamp_u32((uint32_t)(((grs + gbs) / (uint64_t)gc) >> 6), 0U, 1023U);
+            const uint32_t b_avg = ife780_clamp_u32((uint32_t)((bs / (uint64_t)bc) >> 6), 0U, 1023U);
             const uint32_t y10   = ife780_clamp_u32((r_avg * 306U + g_avg * 601U + b_avg * 116U + 512U) >> 10, 0U, 1023U);
 
             const uint32_t ae_c = (h * QCOM_CAM_AE_GRID_W) / h_num;
@@ -3279,11 +3279,11 @@ int qcom_cam_ife780_parse_awb_bg(const void *buf, uint32_t h_num, uint32_t v_num
             const uint32_t gc = grc + gbc;
             if (rc == 0U || gc == 0U || bc == 0U) continue;
 
-            /* Live Titan 780 silicon proof: AWB_BG (WM[14]) accumulates 14-bit [0..16384] Bayer pixels
-             * (matching sat_thresh_14b = 15424); shift >> 4 to 10-bit [0..1023] before saturation gating. */
-            const uint32_t rr = (uint32_t)((rs / (uint64_t)rc) >> 4);
-            const uint32_t gg = (uint32_t)(((grs + gbs) / (uint64_t)gc) >> 4);
-            const uint32_t bb = (uint32_t)((bs / (uint64_t)bc) >> 4);
+            /* Live Titan 780 silicon proof: AWB_BG (WM[14]) accumulates 16-bit [0..61440] Bayer pixels
+             * matching AEC_BE (WM[11]); shift >> 6 to 10-bit [0..1023] before saturation gating. */
+            const uint32_t rr = (uint32_t)((rs / (uint64_t)rc) >> 6);
+            const uint32_t gg = (uint32_t)(((grs + gbs) / (uint64_t)gc) >> 6);
+            const uint32_t bb = (uint32_t)((bs / (uint64_t)bc) >> 6);
 
             out_stats->raw_sum_r += (uint64_t)rr;
             out_stats->raw_sum_g += (uint64_t)gg;
