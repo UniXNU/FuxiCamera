@@ -647,9 +647,7 @@ uint32_t qcom_cam_sensor_set_exposure(const QcomCamOps *ops, QcomCamSensorId id,
     }
     if (id == QCOM_CAM_FRONT) {
         const uint32_t clamped = (lines > 0xFFFFFFU) ? 0xFFFFFFU : lines;
-        uint32_t err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x3208U, 0x00U, 1U);
-        if (err) return err;
-        err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
+        uint32_t err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
                                      0x3500U, (uint16_t)((clamped >> 16) & 0xFFU), 1U);
         if (err) return err;
         err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
@@ -657,10 +655,7 @@ uint32_t qcom_cam_sensor_set_exposure(const QcomCamOps *ops, QcomCamSensorId id,
         if (err) return err;
         err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
                                      0x3502U, (uint16_t)(clamped & 0xFFU), 1U);
-        if (err) return err;
-        err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x3208U, 0x10U, 1U);
-        if (err) return err;
-        return qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x3208U, 0xA0U, 1U);
+        return err;
     }
     if (id == QCOM_CAM_REAR_ULTRA) {
         const uint32_t clamped = (lines > 0xFFFFFFU) ? 0xFFFFFFU : lines;
@@ -694,17 +689,12 @@ uint32_t qcom_cam_sensor_set_gain(const QcomCamOps *ops, QcomCamSensorId id, uin
                                       0x0205U, (uint16_t)(gain_reg & 0xFFU), 1U);
     }
     if (id == QCOM_CAM_FRONT) {
-        uint32_t err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x3208U, 0x00U, 1U);
-        if (err) return err;
-        err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
+        uint32_t err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
                                      0x3508U, (uint16_t)((gain_reg >> 8) & 0x1FU), 1U);
         if (err) return err;
         err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
                                      0x3509U, (uint16_t)(gain_reg & 0xFFU), 1U);
-        if (err) return err;
-        err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x3208U, 0x10U, 1U);
-        if (err) return err;
-        return qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x3208U, 0xA0U, 1U);
+        return err;
     }
     if (id == QCOM_CAM_REAR_ULTRA) {
         const uint32_t err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
@@ -720,6 +710,24 @@ uint32_t qcom_cam_sensor_set_gain(const QcomCamOps *ops, QcomCamSensorId id, uin
     return CCI2_ERR_BAD_ARG;
 }
 
+/* groupHoldOn / groupHoldOff of the official com.qti.sensormodule.fuxi_*.bin, one byte each. */
+typedef struct SensorGroupHold {
+    uint16_t reg;
+    uint8_t  on;
+    uint8_t  off[2];
+    uint8_t  off_count;
+} SensorGroupHold;
+
+static SensorGroupHold sensor_group_hold(QcomCamSensorId id)
+{
+    const SensorGroupHold smia  = { 0x0104U, 0x01U, { 0x00U, 0x00U }, 1U }; /* IMX800, S5K3K1 */
+    const SensorGroupHold ov13b = { 0x3208U, 0x00U, { 0x10U, 0xA0U }, 2U };
+    const SensorGroupHold ov32c = { 0x3208U, 0x03U, { 0x13U, 0xA3U }, 2U };
+    if (id == QCOM_CAM_FRONT)      return ov32c;
+    if (id == QCOM_CAM_REAR_ULTRA) return ov13b;
+    return smia;
+}
+
 uint32_t qcom_cam_sensor_set_exposure_gain(const QcomCamOps *ops, QcomCamSensorId id,
                                            const QcomCamSensorModeDesc *m,
                                            uint32_t lines, uint32_t gain_q8)
@@ -727,22 +735,20 @@ uint32_t qcom_cam_sensor_set_exposure_gain(const QcomCamOps *ops, QcomCamSensorI
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
     if (!ops || !d) return CCI2_ERR_BAD_ARG;
     const uint16_t gain_reg = qcom_cam_sensor_gain_q8_to_reg(id, m, gain_q8);
+    const SensorGroupHold gh = sensor_group_hold(id);
 
-    /* IMX800 7.3: values written between GRP_PARAM_HOLD=1 and =0 are latched on one frame. */
-    const int hold = (id == QCOM_CAM_REAR_MAIN);
-    uint32_t err = 0U;
-    if (hold) {
-        err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x0104U, 1U, 1U);
-    }
+    uint32_t err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
+                                          gh.reg, gh.on, 1U);
     const uint32_t ee = qcom_cam_sensor_set_exposure(ops, id, lines);
     if (err == 0U) err = ee;
     const uint32_t eg = qcom_cam_sensor_set_gain(ops, id, gain_reg);
     if (err == 0U) err = eg;
-    if (hold) {
-        /* A hold left set blocks every later exposure/gain update, so retry the release. */
+    /* A hold left set blocks every later exposure/gain update, so retry the release. */
+    for (uint32_t k = 0U; k < gh.off_count; k++) {
         uint32_t er = 0U;
         for (uint32_t i = 0U; i < 3U; i++) {
-            er = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x0104U, 0U, 1U);
+            er = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
+                                        gh.reg, gh.off[k], 1U);
             if (er == 0U) break;
         }
         if (err == 0U) err = er;
@@ -805,6 +811,7 @@ void qcom_cam_sensor_ae_limits(QcomCamSensorId id, const QcomCamSensorModeDesc *
     out->line_step   = 1U;
     out->min_gain_q8 = 256U;
     out->max_gain_q8 = qcom_cam_sensor_max_gain_q8(id);
+    if (id == QCOM_CAM_FRONT) out->max_gain_q8 = 4070U; /* sensormodule maxAnalogGain 15.9 */
     if (id != QCOM_CAM_REAR_MAIN || !m) return;
 
     /* Exposure lines: manual Table 5-27, same rule as the official library (0x5e90).

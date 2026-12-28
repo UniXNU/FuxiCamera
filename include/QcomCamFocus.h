@@ -83,9 +83,9 @@ extern "C" {
 #define FUXI_VCM_DAC_MIN             0U
 #define FUXI_VCM_DAC_MAX             1023U
 #define FUXI_VCM_DAC_MAX_12B         4095U
-#define FUXI_VCM_DEFAULT_INF_DAC     180U
-#define FUXI_VCM_DEFAULT_MACRO_DAC   820U
-#define FUXI_VCM_DEFAULT_HYPER_DAC   300U
+/* Used without a valid EEPROM AF block: sensormodule minDacofActuator / maxDacofActuator */
+#define FUXI_VCM_DEFAULT_INF_DAC     0U
+#define FUXI_VCM_DEFAULT_MACRO_DAC   1023U
 
 #define FUXI_EEPROM_HDR_BYTES        84U    /* 0x0000..0x0053 covers Module + AF + AWB blocks */
 #define FUXI_EEPROM_LSC_W            17U    /* Official 17x13 LSC mesh (221 nodes) */
@@ -235,7 +235,6 @@ typedef struct QcomCamEepromCal {
     uint16_t      vcm_dac_max;       /* 1023 (10-bit) or 4095 (12-bit) */
     uint16_t      af_inf_dac;        /* Calibrated infinity DAC (0..vcm_dac_max) */
     uint16_t      af_macro_dac;      /* Calibrated macro DAC (0..vcm_dac_max) */
-    uint16_t      af_hyperfocal_dac; /* Starting focus DAC */
     uint16_t      awb_rg_q10;        /* Module D50 R/G * 1024 (BE16 @ 0x4B) */
     uint16_t      awb_bg_q10;        /* Module D50 B/G * 1024 (BE16 @ 0x4D) */
     uint16_t      awb_gbgr_q10;      /* Module D50 Gb/Gr * 1024 (BE16 @ 0x4F) */

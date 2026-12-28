@@ -836,7 +836,7 @@ static void test_eeprom_parse_and_read(void)
     assert(qcom_cam_eeprom_read(&ops, QCOM_CAM_REAR_MAIN, &cal) == 0U);
     assert(cal.present == 1U && cal.module_valid == 1U && cal.af_valid == 1U && cal.awb_valid == 1U);
     assert(cal.module_id == FUXI_MOD_ID_WIDE_SEMCO);
-    assert(cal.af_inf_dac == 220U && cal.af_macro_dac == 780U && cal.af_hyperfocal_dac == 332U);
+    assert(cal.af_inf_dac == 220U && cal.af_macro_dac == 780U);
     assert(cal.awb_rg_q10 == 510U && cal.awb_bg_q10 == 620U && cal.awb_gbgr_q10 == 1020U);
 
     assert(qcom_cam_eeprom_read(&ops, QCOM_CAM_REAR_TELE, &cal) == 0U);
@@ -880,7 +880,6 @@ static void test_cdaf_convergence(void)
     cal.af_valid = 1U;
     cal.af_inf_dac = 200U;
     cal.af_macro_dac = 800U;
-    cal.af_hyperfocal_dac = 320U;
 
     QcomCamAfState af;
     qcom_cam_af_init(&af, QCOM_CAM_REAR_MAIN, &cal);
@@ -1549,7 +1548,6 @@ static void test_hybrid_pdaf_convergence_and_rois(void)
     ecal.af_valid = 1U;
     ecal.af_inf_dac = 180U;
     ecal.af_macro_dac = 820U;
-    ecal.af_hyperfocal_dac = 260U;
 
     QcomCamAfState af;
     qcom_cam_af_init(&af, QCOM_CAM_REAR_MAIN, &ecal);

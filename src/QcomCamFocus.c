@@ -969,7 +969,6 @@ void qcom_cam_eeprom_defaults(QcomCamEepromCal *out_cal)
     out_cal->vcm_dac_max       = FUXI_VCM_DAC_MAX;
     out_cal->af_inf_dac        = FUXI_VCM_DEFAULT_INF_DAC;
     out_cal->af_macro_dac      = FUXI_VCM_DEFAULT_MACRO_DAC;
-    out_cal->af_hyperfocal_dac = FUXI_VCM_DEFAULT_HYPER_DAC;
     out_cal->awb_rg_q10        = 1024U;
     out_cal->awb_bg_q10        = 1024U;
     out_cal->awb_gbgr_q10      = 1024U;
@@ -1024,7 +1023,6 @@ int qcom_cam_eeprom_parse(QcomCamSensorId id, const uint8_t *hdr, uint32_t len, 
             out_cal->af_valid          = 1U;
             out_cal->af_inf_dac        = lo;
             out_cal->af_macro_dac      = hi;
-            out_cal->af_hyperfocal_dac = (uint16_t)(lo + ((hi - lo) / 5U));
         }
     }
 
@@ -1849,9 +1847,7 @@ void qcom_cam_ae_init(QcomCamAeState *ae, QcomCamSensorId id, QcomCamModeId mode
         ae->band_step_50hz = (lps + 50U) / 100U;
         ae->band_step_60hz = (lps + 60U) / 120U;
     }
-    uint32_t mg = lim.max_gain_q8;
-    if (mg > 16U * 256U) mg = 16U * 256U;
-    ae->max_gain_q8 = mg;
+    ae->max_gain_q8 = lim.max_gain_q8;
     uint32_t start_l = ae->band_step_50hz;
     if (start_l > ae->max_lines) start_l = ae->max_lines;
     ae->cur_lines      = ae_align_lines(ae, start_l);
@@ -3063,13 +3059,14 @@ void qcom_cam_af_init(QcomCamAfState *af, QcomCamSensorId id, const QcomCamEepro
     if (cal && cal->af_valid && cal->af_macro_dac > cal->af_inf_dac) {
         af->inf_dac   = cal->af_inf_dac;
         af->macro_dac = cal->af_macro_dac;
-        af->cur_dac   = cal->af_hyperfocal_dac;
     } else {
         const uint16_t scale = (af->vcm_data_bits == 12U) ? 4U : 1U;
         af->inf_dac   = (uint16_t)(FUXI_VCM_DEFAULT_INF_DAC * scale);
         af->macro_dac = (uint16_t)(FUXI_VCM_DEFAULT_MACRO_DAC * scale);
-        af->cur_dac   = (uint16_t)(FUXI_VCM_DEFAULT_HYPER_DAC * scale);
     }
+    /* Rest position: the infinity calibration point. The module files give a hyperfocal distance of
+     * 10 m for both VCM cameras; lens travel f^2/d from infinity to 10 m is 3..5 um. */
+    af->cur_dac = af->inf_dac;
 
     /* Apply official Xiaomi AF margins (spec §4.2): IMX800 (+10% inf / -20% macro), S5K3K1 (+30% / -50%) */
     const uint32_t span     = (af->macro_dac > af->inf_dac) ? (uint32_t)(af->macro_dac - af->inf_dac) : 128U;
@@ -3288,6 +3285,17 @@ int qcom_cam_af_step(QcomCamAfState *af, uint64_t score, uint16_t *out_next_dac)
         }
         if ((uint32_t)af->cur_dac + (uint32_t)af->sweep_step <= (uint32_t)af->sweep_end) {
             af->cur_dac = (uint16_t)(af->cur_dac + af->sweep_step);
+            if (out_next_dac) *out_next_dac = af->cur_dac;
+            return 1;
+        }
+        if (af->best_score == 0ULL) {
+            /* No sharpness signal anywhere in the range: return to the rest position. PDAF, touch
+             * or a new trigger still starts another search from here. */
+            af->phase         = QCOM_CAM_AF_LOCKED;
+            af->cur_dac       = af->inf_dac;
+            af->best_dac      = af->inf_dac;
+            af->locked_score  = 0ULL;
+            af->stable_frames = 0U;
             if (out_next_dac) *out_next_dac = af->cur_dac;
             return 1;
         }

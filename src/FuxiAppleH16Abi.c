@@ -1290,7 +1290,8 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u16(s0, 0x005EU, snap->raw_stride);
         memcpy(s0 + 0x0060U, "Fuxi-SM8550-Titan780-1.0", 25U);
         memcpy(s0 + 0x0080U, "2026-12-24", 11U);
-        wr_i16(s0, 0x0150U, snap->t3a.sensor_temp_valid ? (int16_t)snap->t3a.sensor_temp_c : 32); /* sensorTemperature (C) */
+        /* sensorTemperature (C); H16ISP 0x24ebd9684 skips the attachment for 0 and 0xFFFF */
+        wr_i16(s0, 0x0150U, snap->t3a.sensor_temp_valid ? (int16_t)snap->t3a.sensor_temp_c : (int16_t)-1);
         /* V57AP H16ISP.mediacapture (0x24ebda110, 0x24ebda3ac, 0x24ebdbb3c, 0x24ecc1cac):
          *   Slot 0 +0x153 = SynchronizedStreamsIsPrimaryStream (BOOL)
          *   Slot 0 +0x1F8 = bit31 valid | [27:24] synced_ch_count | [23:0] SynchronizedStreamsCaptureID */
