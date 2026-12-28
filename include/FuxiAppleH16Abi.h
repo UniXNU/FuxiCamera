@@ -586,6 +586,11 @@ typedef struct __attribute__((packed)) FuxiH16CispMultiCamCreate {
 #define FUXI_H16_META_OUT_OFF_HIST_EN      0x0008U /* bHistEnabled (0=disabled; 1 requires bHistSelSrcRGBY=1) */
 #define FUXI_H16_META_OUT_OFF_HIST_RGBY    0x0009U /* bHistSelSrcRGBY (0 skips G/Y -> CMCapture NULL crash!) */
 #define FUXI_H16_META_OUT_OFF_HIST_BIN     0x000AU
+#define FUXI_H16_META_OUT_OFF_SCALER_RECT  0x0018U
+#define FUXI_H16_META_OUT_OFF_PREV_PRI     0x0020U
+#define FUXI_H16_META_OUT_OFF_PREV_SEC     0x0028U
+#define FUXI_H16_META_OUT_OFF_STILL_RECT   0x0030U
+#define FUXI_H16_META_OUT_OFF_STILL_FLAG   0x0038U /* bStillCapture: 1=still, 0=preview/video */
 #define FUXI_H16_META_OUT_OFF_LUX_U32      0x100CU /* V57AP Slot 1 lux value (0x24ebe1ed0) */
 
 typedef struct __attribute__((packed)) FuxiH16MetaHeader {

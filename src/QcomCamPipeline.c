@@ -399,11 +399,7 @@ static void pipeline_pack_stream_luts(const QcomCamPipeline *p, uint32_t idx)
     uint32_t *gam_r = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_R / 4U);
     uint32_t *gam_g = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_G / 4U);
     uint32_t *gam_b = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_B / 4U);
-    if (hw->exec_path == QCOM_CAM_HW_PATH_A_IFE_IPE) {
-        qcom_cam_ife780_pack_gamma151_linear_lut(gam_r);
-    } else {
-        qcom_cam_ife780_pack_gamma151_lut(s->sensor_id, gam_r);
-    }
+    qcom_cam_ife780_pack_gamma151_lut(s->sensor_id, gam_r);
     memcpy(gam_g, gam_r, IFE780_GAMMA151_DMI_BYTES);
     memcpy(gam_b, gam_r, IFE780_GAMMA151_DMI_BYTES);
     pipe_zero(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_IHIST_ZERO / 4U), 1024U);

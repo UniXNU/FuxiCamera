@@ -2033,6 +2033,7 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
         ic[(0x0278U - 4U) / 4U] = (uint32_t)(((uint64_t)full_h << 21) / (uint64_t)vh);
         ic[(0x027CU - 4U) / 4U] = 3U;
         ic[(0x0280U - 4U) / 4U] = 3U;
+        ic[(0x0284U - 4U) / 4U] = (cfg->disp_width > 0U && cfg->disp_height > 0U) ? 1U : 0U;
         ic[(0x0288U - 4U) / 4U] = (uint32_t)(((uint64_t)full_w << 21) / (uint64_t)dw);
         ic[(0x028CU - 4U) / 4U] = (uint32_t)(((uint64_t)full_h << 21) / (uint64_t)dh);
         ic[(0x0290U - 4U) / 4U] = 3U;

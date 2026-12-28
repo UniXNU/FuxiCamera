@@ -1349,6 +1349,15 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u8(s1,  FUXI_H16_META_OUT_OFF_HIST_EN, 0U);
         wr_u8(s1,  FUXI_H16_META_OUT_OFF_HIST_RGBY, 0U);
         wr_u16(s1, FUXI_H16_META_OUT_OFF_HIST_BIN, 0U);
+        wr_u16(s1, FUXI_H16_META_OUT_OFF_SCALER_RECT + 4U, out_w);
+        wr_u16(s1, FUXI_H16_META_OUT_OFF_SCALER_RECT + 6U, out_h);
+        wr_u16(s1, FUXI_H16_META_OUT_OFF_PREV_PRI + 4U, out_w);
+        wr_u16(s1, FUXI_H16_META_OUT_OFF_PREV_PRI + 6U, out_h);
+        wr_u16(s1, FUXI_H16_META_OUT_OFF_PREV_SEC + 4U, out_w);
+        wr_u16(s1, FUXI_H16_META_OUT_OFF_PREV_SEC + 6U, out_h);
+        wr_u16(s1, FUXI_H16_META_OUT_OFF_STILL_RECT + 4U, out_w);
+        wr_u16(s1, FUXI_H16_META_OUT_OFF_STILL_RECT + 6U, out_h);
+        wr_u8(s1,  FUXI_H16_META_OUT_OFF_STILL_FLAG, snap->is_still ? 1U : 0U);
         wr_u32(s1, FUXI_H16_META_OUT_OFF_LUX_U32, snap->t3a.lux);
 
         cursor += align16_sz(FUXI_H16_META_SZ_OUTPUT);

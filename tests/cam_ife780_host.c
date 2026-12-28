@@ -915,11 +915,11 @@ static void test_hw_stats_emit_and_parse(void)
     assert(ext_cells != NULL);
     for (uint32_t i = 0U; i < 64U * 48U; i++) {
         const uint64_t cnt = 100ULL;
-        ext_cells[i].ch[0] = (cnt << 48) | (960ULL * cnt); /* R = 960 (14b -> 60 in 10b) */
-        ext_cells[i].ch[1] = (cnt << 48) | (960ULL * cnt); /* Gr = 960 */
-        ext_cells[i].ch[2] = (cnt << 48) | (960ULL * cnt); /* Gb = 960 */
-        ext_cells[i].ch[3] = (cnt << 48) | (960ULL * cnt); /* B = 960 */
-        ext_cells[i].ch[4] = (cnt << 48) | (960ULL * cnt); /* Y luma (NOT sat_c!) */
+        ext_cells[i].ch[0] = (cnt << 48) | (3840ULL * cnt); /* R = 3840 (16b -> 60 in 10b) */
+        ext_cells[i].ch[1] = (cnt << 48) | (3840ULL * cnt); /* Gr = 3840 */
+        ext_cells[i].ch[2] = (cnt << 48) | (3840ULL * cnt); /* Gb = 3840 */
+        ext_cells[i].ch[3] = (cnt << 48) | (3840ULL * cnt); /* B = 3840 */
+        ext_cells[i].ch[4] = (cnt << 48) | (3840ULL * cnt); /* Y luma (NOT sat_c!) */
     }
     QcomCamIfe780AecBeParsed be_parsed;
     assert(qcom_cam_ife780_parse_aec_be(ext_cells, 64U, 48U, 1, &be_parsed) == 0);
@@ -941,10 +941,10 @@ static void test_hw_stats_emit_and_parse(void)
     QcomCamIfe780BgRegularCell *reg_cells = (QcomCamIfe780BgRegularCell *)calloc(64U * 48U, sizeof(*reg_cells));
     assert(reg_cells != NULL);
     for (uint32_t i = 0U; i < 64U * 48U; i++) {
-        reg_cells[i].r_sum  = (250U << 4) * 64U;
-        reg_cells[i].gr_sum = (512U << 4) * 64U;
-        reg_cells[i].gb_sum = (512U << 4) * 64U;
-        reg_cells[i].b_sum  = (300U << 4) * 64U;
+        reg_cells[i].r_sum  = (250U << 6) * 64U;
+        reg_cells[i].gr_sum = (512U << 6) * 64U;
+        reg_cells[i].gb_sum = (512U << 6) * 64U;
+        reg_cells[i].b_sum  = (300U << 6) * 64U;
         reg_cells[i].r_cnt  = 64U;
         reg_cells[i].gr_cnt = 64U;
         reg_cells[i].gb_cnt = 64U;
@@ -1242,11 +1242,11 @@ int main(void)
         assert(awb40 != NULL);
         for (uint32_t i = 0U; i < 64U * 48U; i++) {
             const uint64_t cnt = 512ULL;
-            awb40[i].ch[0] = (cnt << 48) | ((250ULL << 4) * cnt);
-            awb40[i].ch[1] = (cnt << 48) | ((512ULL << 4) * cnt);
-            awb40[i].ch[2] = (cnt << 48) | ((512ULL << 4) * cnt);
-            awb40[i].ch[3] = (cnt << 48) | ((300ULL << 4) * cnt);
-            awb40[i].ch[4] = (cnt << 48) | ((400ULL << 4) * cnt);
+            awb40[i].ch[0] = (cnt << 48) | ((250ULL << 6) * cnt);
+            awb40[i].ch[1] = (cnt << 48) | ((512ULL << 6) * cnt);
+            awb40[i].ch[2] = (cnt << 48) | ((512ULL << 6) * cnt);
+            awb40[i].ch[3] = (cnt << 48) | ((300ULL << 6) * cnt);
+            awb40[i].ch[4] = (cnt << 48) | ((400ULL << 6) * cnt);
         }
         QcomCamIspConfig icfg40;
         qcom_cam_isp_default_config(&icfg40, QCOM_CAM_REAR_MAIN);
