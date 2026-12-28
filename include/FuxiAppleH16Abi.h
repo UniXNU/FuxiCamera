@@ -587,12 +587,18 @@ typedef struct __attribute__((packed)) FuxiH16CispMultiCamCreate {
 #define FUXI_H16_META_OUT_OFF_HIST_RGBY    0x0009U /* bHistSelSrcRGBY (0 skips G/Y -> CMCapture NULL crash!) */
 #define FUXI_H16_META_OUT_OFF_HIST_BIN     0x000AU
 #define FUXI_H16_META_OUT_OFF_LUX_U32      0x100CU /* V57AP Slot 1 lux value (0x24ebe1ed0) */
-/* Exact V57AP Slot 1 CGRect {i32 x, i32 y, u32 w, u32 h} offsets (0x24ebe2770/1c24/264c/1d84):
- *   +0x103c (tag 0xEE, unconditional!), +0x1060 (tag 0xF9), +0x1070 (tag 0xFA), +0x1080 (tag 0xFB) */
-#define FUXI_H16_META_OUT_OFF_RECT_EE      0x103CU /* Unconditional CGRect (0x24ebe2770: x,y,w,h u32) */
-#define FUXI_H16_META_OUT_OFF_RECT_F9      0x1060U /* Guarded CGRect (0x24ebe1c24: x,y,w,h u32) */
-#define FUXI_H16_META_OUT_OFF_RECT_FA      0x1070U /* Guarded CGRect (0x24ebe264c: x,y,w,h u32) */
-#define FUXI_H16_META_OUT_OFF_RECT_FB      0x1080U /* Guarded CGRect (0x24ebe1d84: x,y,w,h u32) */
+/* Exact V57AP Slot 1 CGRect {i32 x, i32 y, u32 w, u32 h} offsets:
+ *   +0x102c/+0x104c (tag 0x55 = ValidBufferRect, 0x24ebe20f8/2aa4, unconditional fallback to +0x102c!),
+ *   +0x103c (tag 0xEE = SecondaryScalerValidBufferRect, 0x24ebe2770, unconditional!),
+ *   +0x1060 (tag 0xF9 = SensorRawValidBufferRect, 0x24ebe1c24),
+ *   +0x1070 (tag 0xFA = SecondaryScalerSensorRawValidBufferRect, 0x24ebe264c),
+ *   +0x1080 (tag 0xFB = IntermediateTapSensorRawValidBufferRect, 0x24ebe1d84) */
+#define FUXI_H16_META_OUT_OFF_RECT_55_FB   0x102CU /* ValidBufferRect fallback (0x24ebe2aa4: x,y,w,h u32) */
+#define FUXI_H16_META_OUT_OFF_RECT_EE      0x103CU /* SecondaryScalerValidBufferRect (0x24ebe2770) */
+#define FUXI_H16_META_OUT_OFF_RECT_55_PRI  0x104CU /* ValidBufferRect primary (0x24ebe20f8: x,y,w,h u32) */
+#define FUXI_H16_META_OUT_OFF_RECT_F9      0x1060U /* SensorRawValidBufferRect (0x24ebe1c24) */
+#define FUXI_H16_META_OUT_OFF_RECT_FA      0x1070U /* SecondaryScalerSensorRawValidBufferRect (0x24ebe264c) */
+#define FUXI_H16_META_OUT_OFF_RECT_FB      0x1080U /* IntermediateTapSensorRawValidBufferRect (0x24ebe1d84) */
 #define FUXI_H16_META_OUT_OFF_RECT_16CD_EN 0x12E4U /* Gate byte for +0x12E8 (0x16C) & +0x12F8 (0x16D) */
 #define FUXI_H16_META_OUT_OFF_RECT_16C     0x12E8U
 #define FUXI_H16_META_OUT_OFF_RECT_16D     0x12F8U
