@@ -70,8 +70,8 @@ volatile int32_t native_camera_hw_stats[12];
 namespace {
 
 /* Multi-cam simultaneous DMA budget: ch0 (~153 MiB) + ch4 (~143 MiB) + icpHfiUncached (7 MiB)
- * = ~303 MiB, plus Tele pre-warm (~120 MiB) = ~423 MiB -> 512 MiB cap. */
-constexpr size_t   kMaxTotalCamDmaBytes = 512u * 1024u * 1024u;
+ * = ~303 MiB, plus Tele pre-warm (~120 MiB) = ~423 MiB. */
+constexpr size_t   kMaxTotalCamDmaBytes = 528u * 1024u * 1024u; /* 4 cameras: 504 MiB workspaces + 12.4 MiB PDAF rings */
 constexpr uint64_t kDmaMask36Page       = 0x0000000FFFFFF000ull; /* 36-bit PA (SM8550 apps_smmu OAS=36), 4 KiB aligned */
 constexpr uint64_t kDmaMask40Page       = 0x000000FFFFFFF000ull; /* 40-bit PA, 4 KiB aligned */
 constexpr uint32_t kDefaultTcsIdx       = 2u;
@@ -1180,6 +1180,39 @@ void freeStreamPool(uint32_t idx)
     pool.pd_bytes  = 0u;
 }
 
+/* PDAF ring for RDI1 (WM24): same CB_IFE | CB_ICP WB-IS mapping as the stats slab, so the CPU reads the
+ * completed slot without cache maintenance. Without a ring the stream runs on CAF10 alone. */
+bool allocAndAttachPdRing(uint32_t idx, const QcomCamSensorModeDesc *m)
+{
+    if (idx >= QCOM_CAM_ACTIVE_STREAMS || !m || !gCam.pipe.smmu_ready) return false;
+    QcomCamPdModeInfo pm{};
+    if (!qcom_cam_sensor_mode_pd_info(gCam.pipe.streams[idx].sensor_id, m, &pm)) return false;
+
+    freeStreamPool(idx);
+    StreamDmaPool &pool = gCam.streamDma[idx];
+    uint8_t *vas[QCOM_CAM_PD_RING_SLOTS]{};
+    uint64_t iovas[QCOM_CAM_PD_RING_SLOTS]{};
+    const size_t sz = align16k(pm.pd_bytes);
+    for (uint32_t i = 0u; i < QCOM_CAM_PD_RING_SLOTS; i++) {
+        if (!allocMappedDmaBuf(pool.pd[i], sz,
+                               QCOM_CAM_SMMU_CB_MASK_IFE | QCOM_CAM_SMMU_CB_MASK_ICP,
+                               QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
+            freeStreamPool(idx);
+            return false;
+        }
+        vas[i]   = pool.pd[i].va;
+        iovas[i] = pool.pd[i].iova;
+    }
+    pool.pd_slots = QCOM_CAM_PD_RING_SLOTS;
+    pool.pd_bytes = sz;
+    if (qcom_cam_pipeline_attach_pd_ring(&gCam.pipe, idx, vas, iovas, QCOM_CAM_PD_RING_SLOTS,
+                                         static_cast<uint32_t>(sz)) != 0) {
+        freeStreamPool(idx);
+        return false;
+    }
+    return true;
+}
+
 uint32_t countActiveStreams()
 {
     uint32_t n = 0u;
@@ -1814,6 +1847,7 @@ extern "C" int qcom_camera_start(uint32_t idx)
         IOLockUnlock(gCam.streamLock[idx]);
         return -2;
     }
+    (void)allocAndAttachPdRing(idx, m);
 
     const int rc = qcom_cam_pipeline_start_hw_zero_copy(&gCam.pipe, idx, s.mode_id);
     opsTraceStep(&gCam, 38u, static_cast<uint32_t>(rc), static_cast<uint32_t>(s.hw.exec_path));
@@ -1870,6 +1904,8 @@ extern "C" int qcom_camera_start(uint32_t idx)
     if (rc != 0) {
         qcom_cam_pipeline_detach_hw_workspace(&gCam.pipe, idx);
         freeStreamHwWorkspace(idx);
+        qcom_cam_pipeline_detach_rings(&gCam.pipe, idx);
+        freeStreamPool(idx);
         if (countActiveStreams() == 0u) {
             IOLockLock(gCam.boardLock);
             releaseIdleBoardResourcesLocked();

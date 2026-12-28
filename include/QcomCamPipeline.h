@@ -224,6 +224,7 @@ extern "C" {
 #define QCOM_CAM_DBG2_SKIP_PST24      (1U << 24) /* TMP_CAMDBG: set PST[1](0x12)/PST[2](0x13) type=SKIP(0xFF) */
 #define QCOM_CAM_DBG2_NO_IPE_SUBMIT   (1U << 25) /* TMP_CAMDBG: skip auto IPE submit for clean icpw/icpgo hot-inject */
 #define QCOM_CAM_DBG2_NO_CAF          (1U << 26) /* next stream start: leave CAF10 (0xC600) bypassed */
+#define QCOM_CAM_DBG2_NO_PD           (1U << 27) /* next stream start: leave the PDAF path (RDI1, WM24) off */
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,

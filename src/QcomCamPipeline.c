@@ -3009,9 +3009,10 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
     s->pd_rdi_irq_last = 0U;
     const int has_pd = qcom_cam_sensor_mode_pd_info(s->sensor_id, m, &s->pd_mode);
     const uint32_t start_dbg2 = __atomic_load_n(&p->dbg_flags2, __ATOMIC_ACQUIRE);
-    const int pd_active = (has_pd && s->pd_ring_count >= 2U &&
+    const int pd_active = (has_pd && !hw->route.is_lite && s->pd_ring_count >= 2U &&
                            s->pd_pa[0] != 0ULL && s->pd_pa[1] != 0ULL &&
-                           s->pd_bytes >= s->pd_mode.pd_bytes) ? 1 : 0;
+                           s->pd_bytes >= s->pd_mode.pd_bytes &&
+                           (start_dbg2 & QCOM_CAM_DBG2_NO_PD) == 0U) ? 1 : 0;
     s->pd_active     = (uint8_t)pd_active;
     hw->caf_active   = (qcom_cam_sensor_has_vcm(s->sensor_id) && !hw->route.is_lite && !hw->route.is_dual_ife &&
                         hw->bufs.lut_va != NULL && hw->bufs.lut_iova != 0U &&
@@ -3066,7 +3067,8 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
             CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_STATS_BG) |
             CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_STATS_CAF) |
             CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_STATS_RS) |
-            CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_STATS_IHIST);
+            CSID780_FULL_BUF_DONE_COMP(IFE780_COMP_GRP_STATS_IHIST) |
+            (pd_active ? CSID780_FULL_BUF_DONE_RDI(1U) : 0U); /* Official CSID1 +0x90 = 0xE7FF has bit 15 set */
         pipe_trace(p, 32U, core_cnt, hw->route.primary.vfe_region);
         /* TMP_CAMDBG: arm VFE0 PERF_COUNT_0/1 right before CSID0 starts */
         if ((__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_ENABLE_PERF) != 0U && p->ops.wr32) {
@@ -3188,6 +3190,8 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
                                          s->pd_pa[0], s->pd_mode.pd_stride, s->pd_mode.pd_height) != 0) {
                 s->pd_active = 0U;
             } else {
+                /* The official full-IFE readback has BUS_CGC_OVERRIDE = 0; the WM start above sets it. */
+                p->ops.wr32(p->ops.ctx, hw->route.primary.vfe_region, IFE780_BUS_CGC_OVERRIDE, 0U);
                 qcom_cam_csid_rup_aup_mask(&p->ops, hw->route.primary.csid_region, 0x02U);
             }
         }

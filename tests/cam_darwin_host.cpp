@@ -581,8 +581,8 @@ int main()
     qcom_camera_get_info(&info);
     assert(info.rear_streaming == 1U && info.front_streaming == 1U &&
            info.ultra_streaming == 1U && info.tele_streaming == 1U);
-    /* P0 #6: Simultaneous Wide 4:3 + Ultra 4:3 + Front + Tele fits cleanly inside 512 MiB DMA cap! */
-    assert(qcom_camera_total_dma_bytes() <= 512U * 1024U * 1024U);
+    /* P0 #6: Simultaneous Wide 4:3 + Ultra 4:3 + Front + Tele fits cleanly inside 528 MiB DMA cap! */
+    assert(qcom_camera_total_dma_bytes() <= 528U * 1024U * 1024U);
 
     /* P0 #6: pipeline_submit_ipe_frame() MUST reject >= 4 GiB IOVAs (never silently truncate to u32)! */
     {
