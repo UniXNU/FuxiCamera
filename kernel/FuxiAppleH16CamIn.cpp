@@ -572,6 +572,49 @@ uint64_t opsNowCont(void *) { return mach_continuous_time(); }
 
 }  // namespace
 
+
+/* TMP_CAMDBG: live H16 ABI inspection & Slot 0/1/metaBuf hot-patch state (remove in Phase C) */
+namespace {
+struct H16DbgMetaPoke {
+    uint8_t  valid;
+    uint8_t  slot;
+    uint8_t  width;
+    uint8_t  pad;
+    uint32_t off;
+    uint32_t val;
+};
+struct H16DbgCispRec {
+    uint16_t op;
+    uint16_t sz;
+    uint8_t  ch;
+    uint8_t  unh;
+    uint16_t st;
+    int32_t  rc;
+    uint32_t w[4];
+    uint32_t r[4];
+};
+struct H16DbgMetaRec {
+    uint32_t valid;
+    uint32_t ch;
+    uint32_t seq;
+    uint32_t has_meta;
+    uint32_t meta_len;
+    uint32_t wrote;
+    uint16_t px_w, px_h;
+    uint16_t is_still;
+    uint16_t snap_len;
+};
+constexpr uint32_t kH16DbgMaxPokes = 16U;
+constexpr uint32_t kH16DbgCispCap  = 48U;
+constexpr uint32_t kH16DbgSnapMax  = 0x1900U;
+H16DbgMetaPoke gH16DbgPokes[kH16DbgMaxPokes];
+H16DbgCispRec  gH16DbgCisp[kH16DbgCispCap];
+uint32_t       gH16DbgCispWr = 0U;
+H16DbgMetaRec  gH16DbgLastMeta;
+uint8_t        gH16DbgMetaSnap[kH16DbgSnapMax];
+uint32_t       gH16DbgPokeLock = 0U;
+}
+
 class AppleH16CamIn : public IOService {
     OSDeclareDefaultStructors(AppleH16CamIn)
 
@@ -1350,6 +1393,40 @@ class AppleH16CamIn : public IOService {
                     paired_w, paired_h, sec_w, sec_h, target->sof_qtimer, &color, va, static_cast<size_t>(len));
             }
             if (wrote > 0U) {
+                if (__atomic_load_n(&gH16DbgPokeLock, __ATOMIC_ACQUIRE) == 0U && wrote >= 0x150U) {
+                    for (uint32_t i = 0U; i < kH16DbgMaxPokes; ++i) {
+                        if (!gH16DbgPokes[i].valid) continue;
+                        uint32_t base = 0U;
+                        if (gH16DbgPokes[i].slot < FUXI_H16_META_MAX_SLOTS) {
+                            memcpy(&base, va + 0x14U + gH16DbgPokes[i].slot * 4U, 4U);
+                        }
+                        if (base > 0U && base + gH16DbgPokes[i].off + gH16DbgPokes[i].width <= len) {
+                            uint8_t *dst = va + base + gH16DbgPokes[i].off;
+                            if (gH16DbgPokes[i].width == 1U) {
+                                uint8_t v = static_cast<uint8_t>(gH16DbgPokes[i].val);
+                                memcpy(dst, &v, 1U);
+                            } else if (gH16DbgPokes[i].width == 2U) {
+                                uint16_t v = static_cast<uint16_t>(gH16DbgPokes[i].val);
+                                memcpy(dst, &v, 2U);
+                            } else {
+                                uint32_t v = gH16DbgPokes[i].val;
+                                memcpy(dst, &v, 4U);
+                            }
+                        }
+                    }
+                }
+                const uint32_t snap = static_cast<uint32_t>(wrote > kH16DbgSnapMax ? kH16DbgSnapMax : wrote);
+                memcpy(gH16DbgMetaSnap, va, snap);
+                gH16DbgLastMeta.valid    = 1U;
+                gH16DbgLastMeta.ch       = ch;
+                gH16DbgLastMeta.seq      = frame_seq;
+                gH16DbgLastMeta.has_meta = 1U;
+                gH16DbgLastMeta.meta_len = static_cast<uint32_t>(len);
+                gH16DbgLastMeta.wrote    = static_cast<uint32_t>(wrote);
+                gH16DbgLastMeta.px_w     = paired_w;
+                gH16DbgLastMeta.px_h     = paired_h;
+                gH16DbgLastMeta.is_still = is_still ? 1U : 0U;
+                gH16DbgLastMeta.snap_len = static_cast<uint16_t>(snap);
                 flushMetaForClient(va, static_cast<uint64_t>(wrote));
             }
         }
@@ -2707,11 +2784,16 @@ public:
                   w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
         }
 
+        uint32_t dbg_in_w[4] = { 0U, 0U, 0U, 0U };
+        for (uint32_t i = 0U; i < 4U && (8U + (i + 1U) * 4U) <= size; ++i) {
+            memcpy(&dbg_in_w[i], buf + 8U + i * 4U, 4U);
+        }
         uint16_t cisp_status = FUXI_H16_CISP_STATUS_OK;
         int32_t rc = 0;
         bool log_unhandled = false;
         bool pub_diag = false;
         uint8_t unhandled_ch = 0xFFU;
+        uint8_t dbg_unh = 0U;
         uint32_t newly_started_mask = 0U;
         {
             CtrlLockGuard cg(this);
@@ -2726,8 +2808,9 @@ public:
                 ((cmd_seq & 63) == 0)) {
                 pub_diag = true;
             }
+            dbg_unh = fCtrl->last_cmd_unhandled;
+            unhandled_ch = fCtrl->last_cmd_ch;
             if (fCtrl->last_cmd_unhandled != 0U) {
-                unhandled_ch = fCtrl->last_cmd_ch;
                 const uint32_t key = (static_cast<uint32_t>(opcode) << 8) | static_cast<uint32_t>(unhandled_ch);
                 bool seen = false;
                 for (uint32_t i = 0U; i < fSeenUnhandledCount; ++i) {
@@ -2740,6 +2823,21 @@ public:
                     fSeenUnhandledKeys[fSeenUnhandledCount++] = key;
                     log_unhandled = true;
                 }
+            }
+        }
+        {
+            const uint32_t dslot = __atomic_fetch_add(&gH16DbgCispWr, 1U, __ATOMIC_RELAXED) % kH16DbgCispCap;
+            H16DbgCispRec &dr = gH16DbgCisp[dslot];
+            dr.op  = opcode;
+            dr.sz  = static_cast<uint16_t>(size > 0xFFFFU ? 0xFFFFU : size);
+            dr.ch  = unhandled_ch;
+            dr.unh = dbg_unh;
+            dr.st  = cisp_status;
+            dr.rc  = rc;
+            memcpy(dr.w, dbg_in_w, sizeof(dr.w));
+            memset(dr.r, 0, sizeof(dr.r));
+            for (uint32_t i = 0U; i < 4U && (8U + (i + 1U) * 4U) <= size; ++i) {
+                memcpy(&dr.r[i], buf + 8U + i * 4U, 4U);
             }
         }
         if (log_unhandled) {
@@ -4207,6 +4305,153 @@ extern "C" void fuxi_apple_h16_camin_start(void)
     svc->release();
     OSSafeReleaseNULL(ispEntry);
     started = true;
+}
+
+extern "C" int snprintf(char *, size_t, const char *, ...);
+
+extern "C" int fuxi_apple_h16_dbg_cmd(const char *cmd, char *out, uint32_t cap) {
+    if (!out || cap == 0U) return -1;
+    out[0] = '\0';
+    if (!cmd) cmd = "";
+    while (*cmd == ' ' || *cmd == '\t') cmd++;
+
+    auto parse_u32 = [](const char **pp, uint32_t *val) -> bool {
+        const char *s = *pp;
+        while (*s == ' ' || *s == '\t') s++;
+        if (*s == '\0') return false;
+        uint32_t base = 10U;
+        if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+            base = 16U;
+            s += 2;
+        }
+        uint32_t v = 0U;
+        bool any = false;
+        while (*s) {
+            uint32_t d = 99U;
+            if (*s >= '0' && *s <= '9') d = static_cast<uint32_t>(*s - '0');
+            else if (base == 16U && *s >= 'a' && *s <= 'f') d = static_cast<uint32_t>(*s - 'a' + 10);
+            else if (base == 16U && *s >= 'A' && *s <= 'F') d = static_cast<uint32_t>(*s - 'A' + 10);
+            else break;
+            v = v * base + d;
+            s++;
+            any = true;
+        }
+        if (!any) return false;
+        *val = v;
+        *pp = s;
+        return true;
+    };
+
+    if (strncmp(cmd, "meta", 4) == 0) {
+        const H16DbgMetaRec &m = gH16DbgLastMeta;
+        if (!m.valid) {
+            snprintf(out, cap, "meta: none yet\n");
+            return 0;
+        }
+        uint32_t s[5] = { 0U, 0U, 0U, 0U, 0U };
+        if (m.snap_len >= 0x150U) {
+            for (uint32_t i = 0U; i < 5U; ++i) {
+                memcpy(&s[i], gH16DbgMetaSnap + 0x14U + i * 4U, 4U);
+            }
+        }
+        snprintf(out, cap,
+                 "meta: ch=%u seq=%u has=%u len=%u wrote=%u px=%ux%u still=%u s=[%#x %#x %#x %#x %#x]\n",
+                 m.ch, m.seq, m.has_meta, m.meta_len, m.wrote, m.px_w, m.px_h, m.is_still,
+                 s[0], s[1], s[2], s[3], s[4]);
+        return 0;
+    }
+
+    if (strncmp(cmd, "clear", 5) == 0) {
+        __atomic_store_n(&gH16DbgPokeLock, 1U, __ATOMIC_RELEASE);
+        memset(gH16DbgPokes, 0, sizeof(gH16DbgPokes));
+        __atomic_store_n(&gH16DbgPokeLock, 0U, __ATOMIC_RELEASE);
+        snprintf(out, cap, "h16 pokes cleared\n");
+        return 0;
+    }
+
+    if (strncmp(cmd, "poke", 4) == 0) {
+        const char *p = cmd + 4;
+        uint32_t slot = 0U, off = 0U, val = 0U, width = 4U;
+        if (!parse_u32(&p, &slot) || !parse_u32(&p, &off) || !parse_u32(&p, &val)) {
+            snprintf(out, cap, "usage: h16 poke <slot> <off> <val> [1|2|4]\n");
+            return 0;
+        }
+        (void)parse_u32(&p, &width);
+        if (width != 1U && width != 2U && width != 4U) width = 4U;
+        __atomic_store_n(&gH16DbgPokeLock, 1U, __ATOMIC_RELEASE);
+        int idx = -1;
+        for (uint32_t i = 0U; i < kH16DbgMaxPokes; ++i) {
+            if (gH16DbgPokes[i].valid && gH16DbgPokes[i].slot == slot && gH16DbgPokes[i].off == off) {
+                idx = static_cast<int>(i);
+                break;
+            }
+        }
+        if (idx < 0) {
+            for (uint32_t i = 0U; i < kH16DbgMaxPokes; ++i) {
+                if (!gH16DbgPokes[i].valid) {
+                    idx = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+        if (idx >= 0) {
+            gH16DbgPokes[idx].slot  = static_cast<uint8_t>(slot);
+            gH16DbgPokes[idx].width = static_cast<uint8_t>(width);
+            gH16DbgPokes[idx].off   = off;
+            gH16DbgPokes[idx].val   = val;
+            gH16DbgPokes[idx].valid = 1U;
+        }
+        __atomic_store_n(&gH16DbgPokeLock, 0U, __ATOMIC_RELEASE);
+        snprintf(out, cap, "h16 poke[%d]: slot=%u off=%#x val=%#x w=%u\n", idx, slot, off, val, width);
+        return 0;
+    }
+
+    if (strncmp(cmd, "dump", 4) == 0) {
+        const char *p = cmd + 4;
+        uint32_t slot = 0U, off = 0U, len = 64U;
+        if (!parse_u32(&p, &slot) || !parse_u32(&p, &off)) {
+            snprintf(out, cap, "usage: h16 dump <slot> <off> [len]\n");
+            return 0;
+        }
+        (void)parse_u32(&p, &len);
+        if (len > 128U) len = 128U;
+        uint32_t base = 0U;
+        if (slot < FUXI_H16_META_MAX_SLOTS && gH16DbgLastMeta.snap_len >= 0x150U) {
+            memcpy(&base, gH16DbgMetaSnap + 0x14U + slot * 4U, 4U);
+        }
+        int pos = snprintf(out, cap, "s%u@%#x+%#x:", slot, base, off);
+        for (uint32_t i = 0U; i < len && pos + 10 < static_cast<int>(cap); i += 4U) {
+            if (base + off + i + 4U > gH16DbgLastMeta.snap_len) break;
+            uint32_t v = 0U;
+            memcpy(&v, gH16DbgMetaSnap + base + off + i, 4U);
+            pos += snprintf(out + pos, cap - static_cast<uint32_t>(pos), " %08x", v);
+        }
+        if (pos + 2 < static_cast<int>(cap)) {
+            out[pos++] = '\n';
+            out[pos] = '\0';
+        }
+        return 0;
+    }
+
+    if (strncmp(cmd, "log", 3) == 0) {
+        const uint32_t wr = __atomic_load_n(&gH16DbgCispWr, __ATOMIC_ACQUIRE);
+        const uint32_t cnt = (wr < kH16DbgCispCap) ? wr : kH16DbgCispCap;
+        const uint32_t start = wr - cnt;
+        int pos = snprintf(out, cap, "cisp_wr=%u\n", wr);
+        for (uint32_t i = 0U; i < cnt && pos + 110 < static_cast<int>(cap); ++i) {
+            const uint32_t idx = (start + i) % kH16DbgCispCap;
+            const H16DbgCispRec &d = gH16DbgCisp[idx];
+            pos += snprintf(out + pos, cap - static_cast<uint32_t>(pos),
+                            "%#06x%s sz=%u ch=%u rc=%#x w=%x,%x,%x,%x r=%x,%x,%x,%x\n",
+                            d.op, d.unh ? "*" : "", d.sz, d.ch, static_cast<unsigned>(d.rc),
+                            d.w[0], d.w[1], d.w[2], d.w[3],
+                            d.r[0], d.r[1], d.r[2], d.r[3]);
+        }
+        return 0;
+    }
+
+    snprintf(out, cap, "usage: h16 meta|log|poke <slot> <off> <val> [1|2|4]|dump <slot> <off> [len]|clear\n");
+    return 0;
 }
 
 #endif  // KERNEL || XNU_KERNEL_PRIVATE

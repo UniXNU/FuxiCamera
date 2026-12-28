@@ -4765,6 +4765,15 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
+    if (strcmp(tok[0], "h16") == 0) {
+        extern int fuxi_apple_h16_dbg_cmd(const char *subcmd, char *out, uint32_t cap);
+        const char *sp = cmd;
+        while (*sp == ' ' || *sp == '\t') sp++;
+        if (strncmp(sp, "h16", 3) == 0) sp += 3;
+        while (*sp == ' ' || *sp == '\t') sp++;
+        return fuxi_apple_h16_dbg_cmd(sp, out, cap);
+    }
+
     snprintf(out, cap, "usage: r|w|cfg|cfg2|jpeg|iq|perf|mem|af|tele|dcal|ae|lsc|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
     return 0;
 }
