@@ -1032,8 +1032,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         }
 
         /* Emit hardware 3A/AFD stats on primary IFE core in Bayer-quad units (in_w/2, in_h/2).
-         * NOTE: BLTM121 (0x5258 inline Bayer module) and CAF10 (0xC658 ROI DMI) stay cleanly
-         * bypassed via safe_bypass until their full 23/43-reg + DMI LUT tables are uploaded. */
+         * BLTM121 (0x5258 inline Bayer module) stays bypassed via safe_bypass. */
         if (!no_stats && !is_sec && hw->bufs.stats_iova != 0ULL && hw->bufs.stats_bytes >= QCOM_CAM_STATS_SLAB_BYTES) {
             const uint32_t st_w   = sgeom ? sgeom->stats_h_width  : in_w;
             const uint32_t st_x   = sgeom ? sgeom->stats_h_offset : 0U;
@@ -1108,6 +1107,22 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             if (rs_cfg.rgn_width >= 4U && rs_cfg.v_num >= 32U) {
                 (void)qcom_cam_ife780_emit_rs16_stats(&cbuf, &rs_cfg);
                 grp_masks[IFE780_COMP_GRP_STATS_3A] |= (1U << IFE780_WM_STATS_RS);
+            }
+
+            /* CAF10 sharpness grid over the AF region (WM16, comp_grp 7). The grid tables go to the DMI bank
+             * of this frame, so the frame being processed keeps its own tables. Single-IFE modes only: the
+             * dual-IFE split of the grid needs WM16 on both cores. */
+            const uint32_t caf_bank = hw->cdm_seq & 1U;
+            const uint32_t caf_lut  = caf_bank ? QCOM_CAM_LUT_OFF_CAF_GRID1 : QCOM_CAM_LUT_OFF_CAF_GRID0;
+            QcomCamIfe780Caf10Cfg caf_cfg;
+            if (hw->caf_active && qcom_cam_ife780_caf10_layout(in_w, in_h, &s->af.roi, &caf_cfg) == 0) {
+                qcom_cam_ife780_pack_caf10_grid(&caf_cfg, hw->bufs.lut_va + (caf_lut / 4U));
+                caf_cfg.lut_bank      = caf_bank;
+                caf_cfg.grid_dmi_iova = hw->bufs.lut_iova + caf_lut;
+                caf_cfg.dma_iova      = hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_CAF10;
+                caf_cfg.dma_bytes     = QCOM_CAM_STATS_CAF10_SLOT;
+                rc = qcom_cam_ife780_emit_caf10_stats(&cbuf, &caf_cfg);
+                if (rc != 0) return rc;
             }
 
             /* Post-Gamma/CST IHIST (WM19, comp_grp 10): exact camera.qcom.so 4x1024B zero DMI init on start */
@@ -2248,35 +2263,7 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx)
         }
     }
 
-    /* 3. Hardware CAF10 (WM[16]) + live PDAF RDI1 -> Hybrid PDAF / CDAF AF FSM + AK7314 VCM + OIS AF-DAC drift */
-    if (qcom_cam_sensor_has_vcm(s->sensor_id) && s->af.auto_enabled) {
-        const QcomCamIfe780CafRoiCell *caf_cells =
-            (const QcomCamIfe780CafRoiCell *)(const void *)(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_CAF10);
-        const uint64_t caf_score = qcom_cam_ife780_parse_caf10(caf_cells, 16U, 12U, &s->af.roi);
-        QcomCamPdafResult pd_res;
-        const QcomCamPdafResult *pd_ptr = NULL;
-        const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
-        if (s->pd_active && s->pd_frames > 0U && pdaf_cal_usable(pcal, &s->pd_mode)) {
-            const uint8_t *pd_va = NULL;
-            uint32_t pd_bytes = 0U;
-            if (qcom_cam_pipeline_acquire_pd_slot(p, idx, &pd_va, &pd_bytes) == 0 && pd_va) {
-                if (qcom_cam_pdaf_compute_defocus(s->sensor_id, pd_va, pd_bytes, &s->pd_mode, pcal,
-                                                  &s->af.roi, s->af.dcc_sign, &pd_res) == 0) {
-                    pd_ptr = &pd_res;
-                }
-            }
-        }
-        const uint16_t prev_dac  = s->af.cur_dac;
-        uint16_t next_dac = prev_dac;
-        if (qcom_cam_af_step_from_hw_caf(&s->af, caf_score, pd_ptr, s->last_metrics.avg_luma10, &next_dac)) {
-            if (qcom_cam_vcm_step_to_ex(&p->ops, s->sensor_id, prev_dac, next_dac, s->af.vcm_data_bits) == 0U) {
-                (void)qcom_cam_ois_apply_af_drift(&p->ops, s->sensor_id, &p->ois[s->sensor_id],
-                                                  &p->eeprom[s->sensor_id], next_dac);
-            }
-        }
-    }
-
-    /* 4. Hardware RS16 (WM[18]) -> 50/60 Hz Anti-Flicker (AFD) -> FLL-invariant band step
+    /* 3. Hardware RS16 (WM[18]) -> 50/60 Hz Anti-Flicker (AFD) -> FLL-invariant band step
      *    RS16 operates in Bayer quads (2x2), so each RS bin spans (rgn_h * 2) sensor lines. */
     const uint32_t quad_h = m->raw_height / 2U;
     uint32_t rgn_h = (quad_h + 255U) / 256U;
@@ -2302,7 +2289,7 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx)
         }
     }
 
-    /* 5. Hardware LTM_STATS (WM[26]) -> LTM20 DC mean + 16x12 feed */
+    /* 4. Hardware LTM_STATS (WM[26]) -> LTM20 DC mean + 16x12 feed */
     const QcomCamIfe780LtmDcStats *ltm =
         (const QcomCamIfe780LtmDcStats *)(const void *)(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_LTM_DC);
     hw->ltm_dc_mean = qcom_cam_ife780_parse_ltm_dc_mean(ltm);
@@ -2314,6 +2301,62 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx)
             s->last_stats.ltm_luma_16x12[r * QCOM_CAM_LTM_GRID_W + c] = (uint16_t)((v > 1023U) ? 1023U : v);
         }
     }
+}
+
+/* One AF step per frame: CAF10 score (WM16) + PDAF defocus (RDI1) -> FSM -> AK7314 + OIS drift.
+ * Returns 1 when the lens was commanded to a new position. */
+static int pipeline_run_hw_af(QcomCamPipeline *p, uint32_t idx)
+{
+    QcomCamStreamState   *s  = &p->streams[idx];
+    QcomCamStreamHwState *hw = &s->hw;
+    if (!qcom_cam_sensor_has_vcm(s->sensor_id) || !s->af.auto_enabled) return 0;
+
+    /* A frame counts only if all of its lines were exposed with the lens at rest and with the current
+     * CAF10 grid. The position command follows frame N, whose successor is already being exposed. */
+    if (s->af.settle_frames > 0U) {
+        s->af.settle_frames--;
+        return 0;
+    }
+
+    uint64_t caf_score = 0ULL;
+    if (hw->caf_active) {
+        caf_score = qcom_cam_ife780_parse_caf10(
+            (const QcomCamIfe780CafRoiCell *)(const void *)(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_CAF10),
+            IFE780_CAF10_ROI_GRID, IFE780_CAF10_ROI_GRID, NULL);
+    }
+    QcomCamPdafResult pd_res;
+    const QcomCamPdafResult *pd_ptr = NULL;
+    const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
+    if (s->pd_active && s->pd_frames > 0U && pdaf_cal_usable(pcal, &s->pd_mode)) {
+        const uint8_t *pd_va = NULL;
+        uint32_t pd_bytes = 0U;
+        if (qcom_cam_pipeline_acquire_pd_slot(p, idx, &pd_va, &pd_bytes) == 0 && pd_va &&
+            qcom_cam_pdaf_compute_defocus(s->sensor_id, pd_va, pd_bytes, &s->pd_mode, pcal,
+                                          &s->af.roi, s->af.dcc_sign, &pd_res) == 0) {
+            pd_ptr = &pd_res;
+        }
+    }
+
+    if (s->af.rebaseline) {
+        s->af.rebaseline = 0U;
+        if (s->af.phase == QCOM_CAM_AF_LOCKED) {
+            s->af.locked_score  = caf_score;
+            s->af.locked_luma10 = s->last_metrics.avg_luma10;
+            s->af.stable_frames = 0U;
+        }
+    }
+
+    const uint16_t prev_dac = s->af.cur_dac;
+    uint16_t next_dac = prev_dac;
+    const int moved = qcom_cam_af_step_from_hw_caf(&s->af, caf_score, pd_ptr, s->last_metrics.avg_luma10, &next_dac);
+    qcom_cam_af_finish_now(&s->af);
+    if (!moved || next_dac == prev_dac) return 0;
+    s->af.settle_frames = 1U;
+    if (qcom_cam_vcm_step_to_ex(&p->ops, s->sensor_id, prev_dac, next_dac, s->af.vcm_data_bits) == 0U) {
+        (void)qcom_cam_ois_apply_af_drift(&p->ops, s->sensor_id, &p->ois[s->sensor_id],
+                                          &p->eeprom[s->sensor_id], next_dac);
+    }
+    return 1;
 }
 
 static void pipeline_update_smart_qos(QcomCamPipeline *p)
@@ -2965,10 +3008,18 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
     s->pd_cpu_slot   = (s->pd_ring_count >= 3U) ? 2U : 0U;
     s->pd_rdi_irq_last = 0U;
     const int has_pd = qcom_cam_sensor_mode_pd_info(s->sensor_id, m, &s->pd_mode);
+    const uint32_t start_dbg2 = __atomic_load_n(&p->dbg_flags2, __ATOMIC_ACQUIRE);
     const int pd_active = (has_pd && s->pd_ring_count >= 2U &&
                            s->pd_pa[0] != 0ULL && s->pd_pa[1] != 0ULL &&
                            s->pd_bytes >= s->pd_mode.pd_bytes) ? 1 : 0;
-    s->pd_active = (uint8_t)pd_active;
+    s->pd_active     = (uint8_t)pd_active;
+    hw->caf_active   = (qcom_cam_sensor_has_vcm(s->sensor_id) && !hw->route.is_lite && !hw->route.is_dual_ife &&
+                        hw->bufs.lut_va != NULL && hw->bufs.lut_iova != 0U &&
+                        hw->bufs.stats_va != NULL && hw->bufs.stats_iova != 0ULL &&
+                        hw->bufs.stats_bytes >= QCOM_CAM_STATS_SLAB_BYTES &&
+                        (start_dbg2 & QCOM_CAM_DBG2_NO_CAF) == 0U &&
+                        (__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_NO_STATS) == 0U) ? 1U : 0U;
+    hw->caf_since_pd = 0U;
     __atomic_store_n(&s->rst_done, 0, __ATOMIC_RELEASE);
 
     /* Reset 3A/AFD/EIS while preserving user lock/bias/antibanding preferences */
@@ -3225,7 +3276,7 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
 
     if (qcom_cam_sensor_has_vcm(s->sensor_id)) {
         if (qcom_cam_vcm_init(&p->ops, s->sensor_id) == 0U) {
-            if (s->af.auto_enabled) {
+            if (s->af.auto_enabled || s->af.continuous) {
                 const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
                 const int use_pdaf = (s->pd_active && pdaf_cal_usable(pcal, &s->pd_mode)) ? 1 : 0;
                 qcom_cam_af_trigger_hybrid(&s->af, use_pdaf);
@@ -3656,6 +3707,14 @@ static uint32_t pipeline_dispatch_ife_comp_done(QcomCamPipeline *p, QcomCamStrea
     if ((comp_mask & stats_mask) != 0U) {
         ev_bits |= QCOM_CAM_HWEVT_IFE_STATS;
     }
+    /* AF clock without PD data: CAF10 done, or AWB_BG done on routes that run without CAF10 */
+    const uint32_t af_bit = !is_titan780_csid_bd
+                                ? (1U << IFE780_COMP_GRP_STATS_3A)
+                                : (hw->caf_active ? (1U << IFE780_COMP_GRP_STATS_CAF)
+                                                  : (1U << IFE780_COMP_GRP_STATS_BG));
+    if ((comp_mask & af_bit) != 0U) {
+        ev_bits |= QCOM_CAM_HWEVT_IFE_CAF;
+    }
     const uint32_t pdaf_bit = is_titan780_csid_bd ? (1U << IFE780_COMP_GRP_PDAF) : (1U << 4U);
     if ((comp_mask & pdaf_bit) != 0U) {
         ev_bits |= QCOM_CAM_HWEVT_IFE_PDAF;
@@ -3942,10 +4001,28 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
         }
     }
 
-    /* 3. Run hardware 3A / AFD / CAF10 / LTM closed loop from WM11/14/16/18/26 stats */
+    /* 3. Run hardware AE / AWB / AFD / LTM closed loop from WM11/14/18/26 stats */
     if ((ev & QCOM_CAM_HWEVT_IFE_STATS) != 0U) {
         pipeline_run_hw_3a_stats(p, idx);
         work_done = 1;
+    }
+
+    /* 3b. One AF step per frame. The PD buffer completes at the end of the frame, after the CAF10 grid of the
+     *     same frame, so with PD data both inputs come from one frame. Three CAF10 frames without a PD
+     *     buffer select contrast AF. */
+    if (hw->bufs.stats_va && hw->bufs.stats_bytes >= QCOM_CAM_STATS_SLAB_BYTES) {
+        int af_due = 0;
+        if (s->pd_active && (ev & QCOM_CAM_HWEVT_IFE_PDAF) != 0U) {
+            hw->caf_since_pd = 0U;
+            af_due = 1;
+        } else if ((ev & QCOM_CAM_HWEVT_IFE_CAF) != 0U) {
+            if (hw->caf_since_pd < 3U) hw->caf_since_pd++;
+            af_due = (!s->pd_active || hw->caf_since_pd >= 3U) ? 1 : 0;
+        }
+        if (af_due) {
+            (void)pipeline_run_hw_af(p, idx);
+            work_done = 1;
+        }
     }
 
     /* 4. Path A (IFE VIDEO_FULL UBWC TP10 BUF_DONE -> ICA411 + IPE 680 -> pinned IOSurface(s)) */
@@ -4653,7 +4730,7 @@ int qcom_cam_pipeline_start_mode(QcomCamPipeline *p, uint32_t idx, QcomCamModeId
         if (qcom_cam_vcm_init(&p->ops, s->sensor_id) == 0U) {
             const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
             const int use_pdaf = (pd_active && pdaf_cal_usable(pcal, &s->pd_mode)) ? 1 : 0;
-            if (s->af.auto_enabled) {
+            if (s->af.auto_enabled || s->af.continuous) {
                 qcom_cam_af_trigger_hybrid(&s->af, use_pdaf);
             }
             if (qcom_cam_vcm_set_dac_ex(&p->ops, s->sensor_id, s->af.cur_dac,
@@ -4919,12 +4996,16 @@ int qcom_cam_pipeline_set_focus_auto(QcomCamPipeline *p, uint32_t idx, int auto_
     if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
     QcomCamStreamState *s = &p->streams[idx];
     if (!qcom_cam_sensor_has_vcm(s->sensor_id)) return -2;
+    /* Enabling continuous AF while it already runs keeps the current search or lock */
+    const int starts = (auto_enable && (!s->af.auto_enabled || s->af.phase == QCOM_CAM_AF_MANUAL ||
+                                        s->af.phase == QCOM_CAM_AF_IDLE)) ? 1 : 0;
     qcom_cam_af_set_auto(&s->af, auto_enable);
-    if (auto_enable && __atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) {
+    if (starts && __atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) {
         const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
         if (s->pd_active && pdaf_cal_usable(pcal, &s->pd_mode)) {
             qcom_cam_af_trigger_hybrid(&s->af, 1);
         }
+        s->af.settle_frames = 1U;
         if (qcom_cam_vcm_set_dac_ex(&p->ops, s->sensor_id, s->af.cur_dac, s->af.vcm_data_bits) == 0U) {
             (void)qcom_cam_ois_apply_af_drift(&p->ops, s->sensor_id, &p->ois[s->sensor_id],
                                               &p->eeprom[s->sensor_id], s->af.cur_dac);
@@ -4961,8 +5042,13 @@ int qcom_cam_pipeline_set_af_roi(QcomCamPipeline *p, uint32_t idx, const QcomCam
         const int use_pdaf = (s->pd_active && pdaf_cal_usable(pcal, &s->pd_mode)) ? 1 : 0;
         if (!use_pdaf) {
             qcom_cam_af_trigger(&s->af);
+            if (__atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) {
+                (void)qcom_cam_vcm_set_dac_ex(&p->ops, s->sensor_id, s->af.cur_dac, s->af.vcm_data_bits);
+            }
         }
     }
+    /* The CDM list for the next frame already carries the previous CAF10 grid */
+    if (rc == 0) s->af.settle_frames = 2U;
     return rc;
 }
 
@@ -4982,8 +5068,9 @@ int qcom_cam_pipeline_trigger_af(QcomCamPipeline *p, uint32_t idx)
     if (!qcom_cam_sensor_has_vcm(s->sensor_id)) return -2;
     const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
     const int use_pdaf = (s->pd_active && pdaf_cal_usable(pcal, &s->pd_mode)) ? 1 : 0;
-    qcom_cam_af_trigger_hybrid(&s->af, use_pdaf);
+    qcom_cam_af_start_now(&s->af, use_pdaf);
     if (__atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) {
+        if (s->af.settle_frames == 0U) s->af.settle_frames = 1U;
         if (qcom_cam_vcm_set_dac_ex(&p->ops, s->sensor_id, s->af.cur_dac, s->af.vcm_data_bits) == 0U) {
             (void)qcom_cam_ois_apply_af_drift(&p->ops, s->sensor_id, &p->ois[s->sensor_id],
                                               &p->eeprom[s->sensor_id], s->af.cur_dac);
@@ -4998,37 +5085,8 @@ int qcom_cam_pipeline_step_af(QcomCamPipeline *p, uint32_t idx)
     QcomCamStreamState *s = &p->streams[idx];
     if (!qcom_cam_sensor_has_vcm(s->sensor_id) || !s->af.auto_enabled) return 0;
 
-    /* Prefer hardware IFE 780 CAF10 stats + live PDAF RDI1 (zero CPU pixel touches!) */
     if (s->hw.hw_active && s->hw.bufs.stats_va && s->hw.bufs.stats_bytes >= QCOM_CAM_STATS_SLAB_BYTES) {
-        const QcomCamIfe780CafRoiCell *caf_cells =
-            (const QcomCamIfe780CafRoiCell *)(const void *)(s->hw.bufs.stats_va + QCOM_CAM_STATS_OFF_CAF10);
-        const uint64_t score = qcom_cam_ife780_parse_caf10(caf_cells, 16U, 12U, &s->af.roi);
-        QcomCamPdafResult pd_res;
-        const QcomCamPdafResult *pd_ptr = NULL;
-        const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
-        if (s->pd_active && s->pd_frames > 0U && pdaf_cal_usable(pcal, &s->pd_mode)) {
-            const uint8_t *pd_va = NULL;
-            uint32_t pd_bytes = 0U;
-            if (qcom_cam_pipeline_acquire_pd_slot(p, idx, &pd_va, &pd_bytes) == 0 && pd_va) {
-                if (qcom_cam_pdaf_compute_defocus(s->sensor_id, pd_va, pd_bytes, &s->pd_mode, pcal,
-                                                  &s->af.roi, s->af.dcc_sign, &pd_res) == 0) {
-                    pd_ptr = &pd_res;
-                }
-            }
-        }
-        const uint16_t prev_dac = s->af.cur_dac;
-        uint16_t next_dac = prev_dac;
-        if (qcom_cam_af_step_from_hw_caf(&s->af, score, pd_ptr, s->last_metrics.avg_luma10, &next_dac)) {
-            if (__atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) {
-                if (qcom_cam_vcm_step_to_ex(&p->ops, s->sensor_id, prev_dac, next_dac,
-                                            s->af.vcm_data_bits) == 0U) {
-                    (void)qcom_cam_ois_apply_af_drift(&p->ops, s->sensor_id, &p->ois[s->sensor_id],
-                                                      &p->eeprom[s->sensor_id], next_dac);
-                }
-            }
-            return 1;
-        }
-        return 0;
+        return pipeline_run_hw_af(p, idx);
     }
 
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(s->sensor_id);

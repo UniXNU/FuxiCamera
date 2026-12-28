@@ -2434,10 +2434,12 @@ void qcom_cam_af_default_roi(QcomCamAfRoi *out_roi)
 {
     if (!out_roi) return;
     out_roi->source  = QCOM_CAM_AF_ROI_CENTER;
-    out_roi->x_q16   = 24576U; /* 0.375 */
-    out_roi->y_q16   = 24576U; /* 0.375 */
-    out_roi->w_q16   = 16384U; /* 0.250 */
-    out_roi->h_q16   = 16384U; /* 0.250 */
+    /* Official steady-state CAF region (golden_fuxi_isp_dump 0xC6E8..0xC6F4): IMX800 1352,1014 1391x1059 in
+     * 4096x3072 and S5K3K1 1204,902 1239x945 in 3648x2736 */
+    out_roi->x_q16   = 21627U; /* 0.3300 */
+    out_roi->y_q16   = 21627U; /* 0.3300 */
+    out_roi->w_q16   = 22256U; /* 0.3396 */
+    out_roi->h_q16   = 22592U; /* 0.3447 */
     out_roi->weight  = 1000U;
     out_roi->face_id = 0U;
 }
@@ -3081,7 +3083,22 @@ void qcom_cam_af_init(QcomCamAfState *af, QcomCamSensorId id, const QcomCamEepro
     qcom_cam_af_default_roi(&af->roi);
     af->best_dac     = af->cur_dac;
     af->auto_enabled = af->has_vcm;
+    af->continuous   = af->has_vcm;
     af->phase        = af->has_vcm ? QCOM_CAM_AF_IDLE : QCOM_CAM_AF_MANUAL;
+}
+
+void qcom_cam_af_start_now(QcomCamAfState *af, int use_pdaf)
+{
+    if (!af || !af->has_vcm) return;
+    af->now_active = 1U;
+    qcom_cam_af_trigger_hybrid(af, use_pdaf);
+}
+
+void qcom_cam_af_finish_now(QcomCamAfState *af)
+{
+    if (!af || !af->now_active || af->phase != QCOM_CAM_AF_LOCKED) return;
+    af->now_active = 0U;
+    if (!af->continuous) af->auto_enabled = 0U;
 }
 
 void qcom_cam_af_trigger(QcomCamAfState *af)
@@ -3125,12 +3142,14 @@ void qcom_cam_af_trigger_hybrid(QcomCamAfState *af, int use_pdaf)
 void qcom_cam_af_set_auto(QcomCamAfState *af, int auto_enable)
 {
     if (!af || !af->has_vcm) return;
+    af->continuous = auto_enable ? 1U : 0U;
     if (auto_enable) {
+        const int was_held = !af->auto_enabled;
         af->auto_enabled = 1U;
-        if (af->phase == QCOM_CAM_AF_MANUAL || af->phase == QCOM_CAM_AF_IDLE) {
+        if (was_held || af->phase == QCOM_CAM_AF_MANUAL || af->phase == QCOM_CAM_AF_IDLE) {
             qcom_cam_af_trigger(af);
         }
-    } else {
+    } else if (!af->now_active) {
         af->auto_enabled = 0U;
         af->phase        = QCOM_CAM_AF_MANUAL;
     }
@@ -3218,6 +3237,22 @@ int qcom_cam_af_set_roi(QcomCamAfState *af, const QcomCamAfRoi *roi)
         }
         return 0;
     }
+    if (roi->source == QCOM_CAM_AF_ROI_WINDOW) {
+        QcomCamAfRoi win;
+        af_sanitize_roi(roi, &win);
+        const int same = (af->roi.source == QCOM_CAM_AF_ROI_WINDOW &&
+                          af->roi.x_q16 == win.x_q16 && af->roi.y_q16 == win.y_q16 &&
+                          af->roi.w_q16 == win.w_q16 && af->roi.h_q16 == win.h_q16);
+        af->roi = win;
+        if (same || !af->has_vcm || !af->auto_enabled) return 0;
+        if (af->phase == QCOM_CAM_AF_LOCKED) {
+            /* Scores of the two windows are not comparable. PD defocus or a later score drop restarts AF. */
+            af->rebaseline = 1U;
+        } else {
+            qcom_cam_af_trigger_hybrid(af, 1);
+        }
+        return 0;
+    }
     /* QCOM_CAM_AF_ROI_TOUCH: highest priority override */
     af_sanitize_roi(roi, &af->roi);
     af->roi.source         = QCOM_CAM_AF_ROI_TOUCH;
@@ -3234,6 +3269,8 @@ uint16_t qcom_cam_af_set_manual(QcomCamAfState *af, uint16_t dac)
     const uint16_t max_d = af->dac_max ? af->dac_max : FUXI_VCM_DAC_MAX;
     if (dac > max_d) dac = max_d;
     af->auto_enabled = 0U;
+    af->continuous   = 0U;
+    af->now_active   = 0U;
     af->phase        = QCOM_CAM_AF_MANUAL;
     af->cur_dac      = dac;
     af->best_dac     = dac;
@@ -3271,7 +3308,8 @@ int qcom_cam_af_step(QcomCamAfState *af, uint64_t score, uint16_t *out_next_dac)
 
     if (af->phase == QCOM_CAM_AF_IDLE ||
         af->phase == QCOM_CAM_AF_PDAF_JUMP_1 ||
-        af->phase == QCOM_CAM_AF_PDAF_JUMP_2) {
+        af->phase == QCOM_CAM_AF_PDAF_JUMP_2 ||
+        af->phase == QCOM_CAM_AF_CDAF_FINE_VERIFY) {
         /* Fallback cleanly to CDAF coarse sweep when PD data is unavailable or inactive */
         qcom_cam_af_trigger(af);
         if (out_next_dac) *out_next_dac = af->cur_dac;

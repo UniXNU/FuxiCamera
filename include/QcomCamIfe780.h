@@ -344,6 +344,9 @@ typedef enum QcomCamIfe780WmId {
 #define IFE780_BG_MAX_H_NUM                64U
 #define IFE780_BG_MAX_V_NUM                48U
 #define IFE780_CAF10_MAX_GRID              48U
+#define IFE780_CAF10_GRID_LUT_BYTES        192U  /* One DMI table: 48 words, table 3 = column widths - 1, table 4 = row heights - 1 */
+#define IFE780_CAF10_ROI_GRID              5U    /* Xiaomi 13 splits the focus region into 5x5 cells */
+#define IFE780_CAF10_ROI_CELLS             (IFE780_CAF10_ROI_GRID * IFE780_CAF10_ROI_GRID)
 #define IFE780_BHIST_BYTES                 4096U
 #define IFE780_IHIST_BYTES                 2048U
 #define IFE780_LTM_DC_W                    15U
@@ -669,15 +672,19 @@ typedef struct QcomCamIfe780Rs16Cfg {
 } QcomCamIfe780Rs16Cfg;
 
 typedef struct QcomCamIfe780Caf10Cfg {
-    uint16_t h_offset;
-    uint16_t v_offset;
-    uint16_t h_num;       /* 1..48 */
-    uint16_t v_num;       /* 1..48 */
-    uint16_t rgn_width;
-    uint16_t rgn_height;
-    uint32_t lut_bank;    /* Ping-pong bank 0/1 */
-    uint32_t roi_dmi_iova;/* Optional DMI table 2 ROI LUT IOVA (0 = skip DMI) */
-    uint32_t roi_dmi_bytes;
+    uint16_t h_offset;     /* Grid left edge, raw pixels */
+    uint16_t v_offset;     /* Grid top edge, raw lines */
+    uint16_t h_num;        /* 1..48 */
+    uint16_t v_num;        /* 1..48 */
+    uint16_t rgn_width;    /* Cell width, 8..1024 */
+    uint16_t rgn_height;   /* Cell height, 8..1024, even */
+    uint16_t act_x_min;    /* Active window the filters run on; inclusive bounds */
+    uint16_t act_y_min;
+    uint16_t act_x_max;
+    uint16_t act_y_max;
+    uint32_t lut_bank;     /* Ping-pong bank 0/1 */
+    uint32_t grid_dmi_iova;/* 2 x IFE780_CAF10_GRID_LUT_BYTES from qcom_cam_ife780_pack_caf10_grid() */
+    uint32_t dma_bytes;    /* Output slot size; at least h_num * v_num * 32 */
     uint64_t dma_iova;
 } QcomCamIfe780Caf10Cfg;
 
@@ -859,6 +866,9 @@ int      qcom_cam_ife780_handle_bus_irq(const QcomCamOps *ops, uint32_t vfe_regi
 /* Hardware 3A / AFD / CAF / Hist / LTM Stats CDM Emitters */
 int      qcom_cam_ife780_emit_bg_stats(QcomCamCdmBuf *buf, const QcomCamIfe780BgCfg *cfg);
 int      qcom_cam_ife780_emit_rs16_stats(QcomCamCdmBuf *buf, const QcomCamIfe780Rs16Cfg *cfg);
+int      qcom_cam_ife780_caf10_layout(uint32_t raw_w, uint32_t raw_h, const QcomCamAfRoi *roi,
+                                      QcomCamIfe780Caf10Cfg *out);
+void     qcom_cam_ife780_pack_caf10_grid(const QcomCamIfe780Caf10Cfg *cfg, uint32_t *lut);
 int      qcom_cam_ife780_emit_caf10_stats(QcomCamCdmBuf *buf, const QcomCamIfe780Caf10Cfg *cfg);
 int      qcom_cam_ife780_emit_bhist_stats(QcomCamCdmBuf *buf, int is_bhist0, uint32_t in_w, uint32_t in_h,
                                           uint32_t lut_bank, uint64_t dma_iova);
