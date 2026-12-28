@@ -296,6 +296,7 @@ void     qcom_cam_sensor_ae_limits(QcomCamSensorId id, const QcomCamSensorModeDe
                                    QcomCamSensorAeLimits *out);
 /* Program exposure and gain so that both take effect on the same frame. */
 uint32_t qcom_cam_sensor_set_exposure_gain(const QcomCamOps *ops, QcomCamSensorId id,
+                                           const QcomCamSensorModeDesc *m,
                                            uint32_t lines, uint32_t gain_q8);
 /* Junction temperature in degrees C; 0 on success. IMX800 only. */
 uint32_t qcom_cam_sensor_read_temperature(const QcomCamOps *ops, QcomCamSensorId id, int32_t *out_c);
@@ -304,8 +305,9 @@ uint32_t qcom_cam_sensor_set_gain(const QcomCamOps *ops, QcomCamSensorId id, uin
 
 /* Official Xiaomi 13 com.qti.sensor.fuxi_*.so RealToRegisterGain / inverse conversions (Q8: 256 = 1.0x) */
 uint32_t qcom_cam_sensor_max_gain_q8(QcomCamSensorId id);
-uint16_t qcom_cam_sensor_gain_q8_to_reg(QcomCamSensorId id, uint32_t gain_q8);
-uint32_t qcom_cam_sensor_gain_reg_to_q8(QcomCamSensorId id, uint16_t gain_reg);
+/* IMX800 codes depend on the mode; the other sensors ignore m. */
+uint16_t qcom_cam_sensor_gain_q8_to_reg(QcomCamSensorId id, const QcomCamSensorModeDesc *m, uint32_t gain_q8);
+uint32_t qcom_cam_sensor_gain_reg_to_q8(QcomCamSensorId id, const QcomCamSensorModeDesc *m, uint16_t gain_reg);
 
 const QcomCamSensorReg *qcom_cam_imx800_init_regs(uint32_t *out_count);
 const QcomCamSensorReg *qcom_cam_imx800_mode_regs(uint32_t *out_count);

@@ -2165,7 +2165,7 @@ extern "C" int qcom_camera_set_gain(uint32_t idx, uint16_t gain_reg)
     IOLockLock(gCam.streamLock[idx]);
     QcomCamStreamState &s = gCam.pipe.streams[idx];
     const uint32_t err = qcom_cam_sensor_set_gain(&gCam.pipe.ops, s.sensor_id, gain_reg);
-    if (err == 0u) s.ae.cur_gain_q8 = qcom_cam_sensor_gain_reg_to_q8(s.sensor_id, gain_reg);
+    if (err == 0u) s.ae.cur_gain_q8 = qcom_cam_sensor_gain_reg_to_q8(s.sensor_id, qcom_cam_sensor_mode_desc(s.sensor_id, s.mode_id), gain_reg);
     IOLockUnlock(gCam.streamLock[idx]);
     return err == 0u ? 0 : -2;
 }
@@ -2175,9 +2175,9 @@ extern "C" int qcom_camera_set_gain_q8(uint32_t idx, uint32_t gain_q8)
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
     IOLockLock(gCam.streamLock[idx]);
     QcomCamStreamState &s = gCam.pipe.streams[idx];
-    const uint16_t reg = qcom_cam_sensor_gain_q8_to_reg(s.sensor_id, gain_q8);
+    const uint16_t reg = qcom_cam_sensor_gain_q8_to_reg(s.sensor_id, qcom_cam_sensor_mode_desc(s.sensor_id, s.mode_id), gain_q8);
     const uint32_t err = qcom_cam_sensor_set_gain(&gCam.pipe.ops, s.sensor_id, reg);
-    if (err == 0u) s.ae.cur_gain_q8 = qcom_cam_sensor_gain_reg_to_q8(s.sensor_id, reg);
+    if (err == 0u) s.ae.cur_gain_q8 = qcom_cam_sensor_gain_reg_to_q8(s.sensor_id, qcom_cam_sensor_mode_desc(s.sensor_id, s.mode_id), reg);
     IOLockUnlock(gCam.streamLock[idx]);
     return err == 0u ? 0 : -2;
 }

@@ -1782,6 +1782,11 @@ void qcom_cam_ae_compute_band_steps(uint64_t pixel_clk_hz, uint32_t line_length_
     if (out_60hz) *out_60hz = b60;
 }
 
+static const QcomCamSensorModeDesc *ae_mode_desc(const QcomCamAeState *ae)
+{
+    return qcom_cam_sensor_mode_desc(ae->sensor_id, ae->mode_id);
+}
+
 /* Round exposure down to the sensor's line granularity, staying at or above the mode minimum. */
 static uint32_t ae_align_lines(const QcomCamAeState *ae, uint32_t lines)
 {
@@ -1947,7 +1952,7 @@ void qcom_cam_ae_set_max_gain(QcomCamAeState *ae, uint32_t max_gain_q8)
 {
     if (!ae) return;
     QcomCamSensorAeLimits lim;
-    qcom_cam_sensor_ae_limits(ae->sensor_id, qcom_cam_sensor_mode_desc(ae->sensor_id, ae->mode_id), &lim);
+    qcom_cam_sensor_ae_limits(ae->sensor_id, ae_mode_desc(ae), &lim);
     if (max_gain_q8 < lim.min_gain_q8) max_gain_q8 = lim.min_gain_q8;
     if (max_gain_q8 > lim.max_gain_q8) max_gain_q8 = lim.max_gain_q8;
     ae->max_gain_q8 = max_gain_q8;
@@ -1966,8 +1971,8 @@ void qcom_cam_ae_set_manual(QcomCamAeState *ae, uint64_t shutter_ns, uint32_t ag
     uint32_t g = again_q8;
     if (g < ae->min_gain_q8) g = ae->min_gain_q8;
     if (ae->max_gain_q8 > 0U && g > ae->max_gain_q8) g = ae->max_gain_q8;
-    const uint16_t reg = qcom_cam_sensor_gain_q8_to_reg(ae->sensor_id, g);
-    uint32_t hw_g = qcom_cam_sensor_gain_reg_to_q8(ae->sensor_id, reg);
+    const uint16_t reg = qcom_cam_sensor_gain_q8_to_reg(ae->sensor_id, ae_mode_desc(ae), g);
+    uint32_t hw_g = qcom_cam_sensor_gain_reg_to_q8(ae->sensor_id, ae_mode_desc(ae), reg);
     if (hw_g < 256U) hw_g = 256U;
 
     ae->manual_mode         = 1U;
@@ -2283,9 +2288,9 @@ int qcom_cam_ae_step_unified(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256
     if (new_gain > ae->max_gain_q8) new_gain = ae->max_gain_q8;
 
     /* Quantize analog gain to exact sensor register and absorb fractional error into residual ISP dgain */
-    const uint16_t old_reg = qcom_cam_sensor_gain_q8_to_reg(ae->sensor_id, ae->cur_gain_q8);
-    const uint16_t new_reg = qcom_cam_sensor_gain_q8_to_reg(ae->sensor_id, new_gain);
-    uint32_t hw_gain_q8    = qcom_cam_sensor_gain_reg_to_q8(ae->sensor_id, new_reg);
+    const uint16_t old_reg = qcom_cam_sensor_gain_q8_to_reg(ae->sensor_id, ae_mode_desc(ae), ae->cur_gain_q8);
+    const uint16_t new_reg = qcom_cam_sensor_gain_q8_to_reg(ae->sensor_id, ae_mode_desc(ae), new_gain);
+    uint32_t hw_gain_q8    = qcom_cam_sensor_gain_reg_to_q8(ae->sensor_id, ae_mode_desc(ae), new_reg);
     if (hw_gain_q8 < 256U) hw_gain_q8 = 256U;
 
     const uint64_t hw_prod = (uint64_t)new_lines * (uint64_t)hw_gain_q8;
@@ -2398,8 +2403,8 @@ int qcom_cam_ae_step(QcomCamAeState *ae, uint32_t avg_luma10,
     if (new_gain < ae->min_gain_q8) new_gain = ae->min_gain_q8;
     if (new_gain > ae->max_gain_q8) new_gain = ae->max_gain_q8;
 
-    const uint16_t old_reg = qcom_cam_sensor_gain_q8_to_reg(ae->sensor_id, ae->cur_gain_q8);
-    const uint16_t new_reg = qcom_cam_sensor_gain_q8_to_reg(ae->sensor_id, new_gain);
+    const uint16_t old_reg = qcom_cam_sensor_gain_q8_to_reg(ae->sensor_id, ae_mode_desc(ae), ae->cur_gain_q8);
+    const uint16_t new_reg = qcom_cam_sensor_gain_q8_to_reg(ae->sensor_id, ae_mode_desc(ae), new_gain);
     if (new_lines == ae->cur_lines && new_reg == old_reg) {
         return 0;
     }

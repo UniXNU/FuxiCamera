@@ -1063,25 +1063,25 @@ static void test_all_27_official_modes_and_fixes(void)
 
 static void test_gain_formulas_ae_and_lsc(void)
 {
-    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_MAIN, 256U)   == 0x0000U);
-    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_MAIN, 512U)   == 0x2000U);
-    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_MAIN, 1024U)  == 0x3000U);
-    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_MAIN, 16384U) == 0x3F00U);
-    assert(qcom_cam_sensor_gain_reg_to_q8(QCOM_CAM_REAR_MAIN, 0x3000U) == 1024U);
+    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_MAIN, NULL, 256U)   == 0x0000U);
+    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_MAIN, NULL, 512U)   == 0x2000U);
+    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_MAIN, NULL, 1024U)  == 0x3000U);
+    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_MAIN, NULL, 16384U) == 0x3F00U);
+    assert(qcom_cam_sensor_gain_reg_to_q8(QCOM_CAM_REAR_MAIN, NULL, 0x3000U) == 1024U);
 
-    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_FRONT, 256U)  == 0x0100U);
-    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_FRONT, 1024U) == 0x0400U);
-    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_FRONT, 5000U) == 0x0FF0U);
+    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_FRONT, NULL, 256U)  == 0x0100U);
+    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_FRONT, NULL, 1024U) == 0x0400U);
+    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_FRONT, NULL, 5000U) == 0x0FF0U);
 
-    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_ULTRA, 256U)  == 0x0100U);
-    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_ULTRA, 520U)  == 0x0200U);
-    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_ULTRA, 1024U) == 0x0400U);
-    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_ULTRA, 5000U) == 0x0F80U);
+    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_ULTRA, NULL, 256U)  == 0x0100U);
+    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_ULTRA, NULL, 520U)  == 0x0200U);
+    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_ULTRA, NULL, 1024U) == 0x0400U);
+    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_ULTRA, NULL, 5000U) == 0x0F80U);
 
-    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_TELE, 256U)  == 0x0020U);
-    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_TELE, 1024U) == 0x0080U);
-    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_TELE, 4096U) == 0x0200U);
-    assert(qcom_cam_sensor_gain_reg_to_q8(QCOM_CAM_REAR_TELE, 0x0080U) == 1024U);
+    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_TELE, NULL, 256U)  == 0x0020U);
+    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_TELE, NULL, 1024U) == 0x0080U);
+    assert(qcom_cam_sensor_gain_q8_to_reg(QCOM_CAM_REAR_TELE, NULL, 4096U) == 0x0200U);
+    assert(qcom_cam_sensor_gain_reg_to_q8(QCOM_CAM_REAR_TELE, NULL, 0x0080U) == 1024U);
 
     /* Closed-loop AE + 50Hz/60Hz anti-banding across ALL supported modes */
     for (uint32_t s = 0U; s < QCOM_CAM_SENSOR_COUNT; s++) {
