@@ -1028,10 +1028,9 @@ bool allocAndAttachHwWorkspace(uint32_t idx, const QcomCamSensorModeDesc *m)
     const uint32_t sw = (m->raw_width > 1920u) ? 1920u : (m->raw_width & ~1u);
     const uint32_t sh = (m->raw_height > 1080u) ? 1080u : (m->raw_height & ~1u);
     const uint32_t s_str = align64(sw);
-    const uint32_t sh_y  = align64(sh);
     const uint32_t sh_uv = align64(sh / 2u);
-    const size_t y_bytes = static_cast<size_t>(s_str) * static_cast<size_t>(sh_y);
-    const size_t uv_off  = y_bytes;
+    const size_t y_bytes = static_cast<size_t>(s_str) * static_cast<size_t>(sh);
+    const size_t uv_off  = align4k(y_bytes);
     const size_t scr_sz  = (uv_off + static_cast<size_t>(s_str) * static_cast<size_t>(sh_uv) + 0xFFFFu) & ~static_cast<size_t>(0xFFFFu);
     if (!allocMappedDmaBuf(w.scratch, scr_sz,
                            QCOM_CAM_SMMU_CB_MASK_IFE | QCOM_CAM_SMMU_CB_MASK_ICP,
