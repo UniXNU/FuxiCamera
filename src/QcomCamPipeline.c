@@ -2317,6 +2317,11 @@ static int pipeline_run_hw_af(QcomCamPipeline *p, uint32_t idx)
         s->af.settle_frames--;
         return 0;
     }
+    /* Scene monitoring with a locked lens runs on every third frame to limit the CPU cost of the IMX800
+     * phase correlation. */
+    if (s->af.phase == QCOM_CAM_AF_LOCKED && !s->af.rebaseline && s->pd_active && (hw->ife_frames % 3U) != 0U) {
+        return 0;
+    }
 
     uint64_t caf_score = 0ULL;
     if (hw->caf_active) {
@@ -2327,7 +2332,7 @@ static int pipeline_run_hw_af(QcomCamPipeline *p, uint32_t idx)
     QcomCamPdafResult pd_res;
     const QcomCamPdafResult *pd_ptr = NULL;
     const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
-    if (s->pd_active && s->pd_frames > 0U && pdaf_cal_usable(pcal, &s->pd_mode)) {
+    if (s->pd_active && s->pd_frames > 0U && hw->caf_since_pd < 3U && pdaf_cal_usable(pcal, &s->pd_mode)) {
         const uint8_t *pd_va = NULL;
         uint32_t pd_bytes = 0U;
         if (qcom_cam_pipeline_acquire_pd_slot(p, idx, &pd_va, &pd_bytes) == 0 && pd_va &&
@@ -4011,24 +4016,6 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
         work_done = 1;
     }
 
-    /* 3b. One AF step per frame. The PD buffer completes at the end of the frame, after the CAF10 grid of the
-     *     same frame, so with PD data both inputs come from one frame. Three CAF10 frames without a PD
-     *     buffer select contrast AF. */
-    if (hw->bufs.stats_va && hw->bufs.stats_bytes >= QCOM_CAM_STATS_SLAB_BYTES) {
-        int af_due = 0;
-        if (s->pd_active && (ev & QCOM_CAM_HWEVT_IFE_PDAF) != 0U) {
-            hw->caf_since_pd = 0U;
-            af_due = 1;
-        } else if ((ev & QCOM_CAM_HWEVT_IFE_CAF) != 0U) {
-            if (hw->caf_since_pd < 3U) hw->caf_since_pd++;
-            af_due = (!s->pd_active || hw->caf_since_pd >= 3U) ? 1 : 0;
-        }
-        if (af_due) {
-            (void)pipeline_run_hw_af(p, idx);
-            work_done = 1;
-        }
-    }
-
     /* 4. Path A (IFE VIDEO_FULL UBWC TP10 BUF_DONE -> ICA411 + IPE 680 -> pinned IOSurface(s)) */
     if ((ev & QCOM_CAM_HWEVT_IFE_VIDEO) != 0U && hw->exec_path == QCOM_CAM_HW_PATH_A_IFE_IPE) {
         QcomCamZeroCopyTarget tgt;
@@ -4129,6 +4116,25 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
             (void)pipeline_done_push(p, idx, &still_tgt, -5);
         }
         work_done = 1;
+    }
+
+    /* 7. One AF step per frame, after all frame submissions: the phase correlation takes milliseconds and
+     *    the lens ramp sleeps. The PD buffer completes at the end of the frame, after the CAF10 grid of
+     *    the same frame, so with PD data both inputs come from one frame. Three CAF10 frames without a PD
+     *    buffer select contrast AF. */
+    if (hw->bufs.stats_va && hw->bufs.stats_bytes >= QCOM_CAM_STATS_SLAB_BYTES) {
+        int af_due = 0;
+        if (s->pd_active && (ev & QCOM_CAM_HWEVT_IFE_PDAF) != 0U) {
+            hw->caf_since_pd = 0U;
+            af_due = 1;
+        } else if ((ev & QCOM_CAM_HWEVT_IFE_CAF) != 0U) {
+            if (hw->caf_since_pd < 3U) hw->caf_since_pd++;
+            af_due = (!s->pd_active || hw->caf_since_pd >= 3U) ? 1 : 0;
+        }
+        if (af_due) {
+            (void)pipeline_run_hw_af(p, idx);
+            work_done = 1;
+        }
     }
 
     return work_done;
