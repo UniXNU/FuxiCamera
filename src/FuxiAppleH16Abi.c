@@ -1349,16 +1349,22 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u8(s1,  FUXI_H16_META_OUT_OFF_HIST_EN, 0U);
         wr_u8(s1,  FUXI_H16_META_OUT_OFF_HIST_RGBY, 0U);
         wr_u16(s1, FUXI_H16_META_OUT_OFF_HIST_BIN, 0U);
-        wr_u16(s1, FUXI_H16_META_OUT_OFF_SCALER_RECT + 4U, out_w);
-        wr_u16(s1, FUXI_H16_META_OUT_OFF_SCALER_RECT + 6U, out_h);
-        wr_u16(s1, FUXI_H16_META_OUT_OFF_PREV_PRI + 4U, out_w);
-        wr_u16(s1, FUXI_H16_META_OUT_OFF_PREV_PRI + 6U, out_h);
-        wr_u16(s1, FUXI_H16_META_OUT_OFF_PREV_SEC + 4U, out_w);
-        wr_u16(s1, FUXI_H16_META_OUT_OFF_PREV_SEC + 6U, out_h);
-        wr_u16(s1, FUXI_H16_META_OUT_OFF_STILL_RECT + 4U, out_w);
-        wr_u16(s1, FUXI_H16_META_OUT_OFF_STILL_RECT + 6U, out_h);
-        wr_u8(s1,  FUXI_H16_META_OUT_OFF_STILL_FLAG, snap->is_still ? 1U : 0U);
         wr_u32(s1, FUXI_H16_META_OUT_OFF_LUX_U32, snap->t3a.lux);
+        /* V57AP Slot 1 output/crop CGRects ({i32 x, i32 y, u32 w, u32 h}):
+         * +0x103c (tag 0xEE) is emitted unconditionally; zero w/h breaks VTRotationCeleste (-12914)! */
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_EE + 8U,  (uint32_t)out_w);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_EE + 12U, (uint32_t)out_h);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_F9 + 8U,  (uint32_t)out_w);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_F9 + 12U, (uint32_t)out_h);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_FA + 8U,  (uint32_t)out_w);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_FA + 12U, (uint32_t)out_h);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_FB + 8U,  (uint32_t)out_w);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_FB + 12U, (uint32_t)out_h);
+        wr_u8(s1,  FUXI_H16_META_OUT_OFF_RECT_16CD_EN, 0U);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_16C + 8U,  (uint32_t)out_w);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_16C + 12U, (uint32_t)out_h);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_16D + 8U,  (uint32_t)out_w);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_16D + 12U, (uint32_t)out_h);
 
         cursor += align16_sz(FUXI_H16_META_SZ_OUTPUT);
     }
