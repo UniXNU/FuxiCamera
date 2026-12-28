@@ -1351,9 +1351,14 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u16(s1, FUXI_H16_META_OUT_OFF_HIST_BIN, 0U);
         wr_u32(s1, FUXI_H16_META_OUT_OFF_LUX_U32, snap->t3a.lux);
         /* V57AP Slot 1 output/crop CGRects ({i32 x, i32 y, u32 w, u32 h}):
-         * +0x103c (tag 0xEE) is emitted unconditionally; zero w/h breaks VTRotationCeleste (-12914)! */
-        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_EE + 8U,  (uint32_t)out_w);
-        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_EE + 12U, (uint32_t)out_h);
+         * tag 0x55 (+0x104c primary / +0x102c unconditional fallback) emits ValidBufferRect;
+         * tag 0xEE (+0x103c) emits SecondaryScalerValidBufferRect. Zero w/h breaks VTRotationCeleste (-12914)! */
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_55_FB + 8U,  (uint32_t)out_w);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_55_FB + 12U, (uint32_t)out_h);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_EE + 8U,     (uint32_t)out_w);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_EE + 12U,    (uint32_t)out_h);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_55_PRI + 8U,  (uint32_t)out_w);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_55_PRI + 12U, (uint32_t)out_h);
         wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_F9 + 8U,  (uint32_t)out_w);
         wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_F9 + 12U, (uint32_t)out_h);
         wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_FA + 8U,  (uint32_t)out_w);

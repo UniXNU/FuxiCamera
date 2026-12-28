@@ -753,8 +753,12 @@ static void test_79_slot_meta_and_diag_ring(void)
     assert(rd16(s1, FUXI_H16_META_OUT_OFF_HEIGHT) == 3072U);
     assert(s1[FUXI_H16_META_OUT_OFF_HIST_EN] == 0U);
     assert(rd32(s1, FUXI_H16_META_OUT_OFF_LUX_U32) == 500U);
+    assert(rd32(s1, FUXI_H16_META_OUT_OFF_RECT_55_FB + 8U) == 4096U);
+    assert(rd32(s1, FUXI_H16_META_OUT_OFF_RECT_55_FB + 12U) == 3072U);
     assert(rd32(s1, FUXI_H16_META_OUT_OFF_RECT_EE + 8U) == 4096U);
     assert(rd32(s1, FUXI_H16_META_OUT_OFF_RECT_EE + 12U) == 3072U);
+    assert(rd32(s1, FUXI_H16_META_OUT_OFF_RECT_55_PRI + 8U) == 4096U);
+    assert(rd32(s1, FUXI_H16_META_OUT_OFF_RECT_55_PRI + 12U) == 3072U);
     assert(rd32(s1, FUXI_H16_META_OUT_OFF_RECT_F9 + 8U) == 4096U);
     assert(rd32(s1, FUXI_H16_META_OUT_OFF_RECT_F9 + 12U) == 3072U);
     assert(rd32(s1, FUXI_H16_META_OUT_OFF_RECT_FA + 8U) == 4096U);
