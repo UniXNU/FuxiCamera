@@ -5034,11 +5034,23 @@ int qcom_cam_pipeline_set_focus_dac(QcomCamPipeline *p, uint32_t idx, uint16_t d
     return 0;
 }
 
+/* The CDM list for the next frame already carries the previous CAF10 grid. Skip those frames when the region
+ * jumps; a tracked region that drifts within the face deadband keeps the AF loop running. */
+static void pipeline_af_region_changed(QcomCamAfState *af, const QcomCamAfRoi *prev)
+{
+    const uint32_t dx = (af->roi.x_q16 > prev->x_q16) ? (af->roi.x_q16 - prev->x_q16) : (prev->x_q16 - af->roi.x_q16);
+    const uint32_t dy = (af->roi.y_q16 > prev->y_q16) ? (af->roi.y_q16 - prev->y_q16) : (prev->y_q16 - af->roi.y_q16);
+    if (dx >= FUXI_AF_FACE_DEADBAND_POS_Q16 || dy >= FUXI_AF_FACE_DEADBAND_POS_Q16) {
+        af->settle_frames = 2U;
+    }
+}
+
 int qcom_cam_pipeline_set_af_roi(QcomCamPipeline *p, uint32_t idx, const QcomCamAfRoi *roi)
 {
     if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
     QcomCamStreamState *s = &p->streams[idx];
     if (!qcom_cam_sensor_has_vcm(s->sensor_id)) return -2;
+    const QcomCamAfRoi prev = s->af.roi;
     const int rc = qcom_cam_af_set_roi(&s->af, roi);
     if (rc == 0 && s->af.has_vcm && s->af.auto_enabled &&
         (s->af.phase == QCOM_CAM_AF_PDAF_JUMP_1 || s->af.phase == QCOM_CAM_AF_PDAF_JUMP_2)) {
@@ -5051,8 +5063,7 @@ int qcom_cam_pipeline_set_af_roi(QcomCamPipeline *p, uint32_t idx, const QcomCam
             }
         }
     }
-    /* The CDM list for the next frame already carries the previous CAF10 grid */
-    if (rc == 0) s->af.settle_frames = 2U;
+    if (rc == 0) pipeline_af_region_changed(&s->af, &prev);
     return rc;
 }
 
@@ -5062,7 +5073,13 @@ int qcom_cam_pipeline_update_face_roi(QcomCamPipeline *p, uint32_t idx,
     if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
     QcomCamStreamState *s = &p->streams[idx];
     if (!qcom_cam_sensor_has_vcm(s->sensor_id)) return -2;
-    return qcom_cam_af_update_face_roi(&s->af, face_roi, face_present);
+    const QcomCamAfRoi prev = s->af.roi;
+    const int changed = qcom_cam_af_update_face_roi(&s->af, face_roi, face_present);
+    if (changed > 0) {
+        s->af.rebaseline = 1U;
+        pipeline_af_region_changed(&s->af, &prev);
+    }
+    return changed;
 }
 
 int qcom_cam_pipeline_trigger_af(QcomCamPipeline *p, uint32_t idx)
