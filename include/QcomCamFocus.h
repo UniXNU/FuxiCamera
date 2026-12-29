@@ -220,6 +220,12 @@ typedef struct QcomCamOisRawGyro {
     int16_t status;
 } QcomCamOisRawGyro;
 
+#define FUXI_EEPROM_AF_POINTS 6U /* (0x42 - 0x2B + 1) / 4 */
+
+/* Lens CMCapture is advised to take from 3x: by the subject distance, never or always the telephoto */
+enum { QCOM_CAM_TELE_AUTO = 0, QCOM_CAM_TELE_NEVER = 1, QCOM_CAM_TELE_ALWAYS = 2 };
+extern uint32_t qcom_cam_tele_choice;
+
 /* Parsed factory calibration from Xiaomi 13 sensor EEPROM */
 typedef struct QcomCamEepromCal {
     uint8_t       present;
@@ -235,6 +241,10 @@ typedef struct QcomCamEepromCal {
     uint16_t      vcm_dac_max;       /* 1023 (10-bit) or 4095 (12-bit) */
     uint16_t      af_inf_dac;        /* Calibrated infinity DAC (0..vcm_dac_max) */
     uint16_t      af_macro_dac;      /* Calibrated macro DAC (0..vcm_dac_max) */
+    uint8_t       af_point_cnt;      /* Distance points of the module, 0 when the block does not hold them */
+    uint8_t       af_pad;
+    uint16_t      af_point_dist[FUXI_EEPROM_AF_POINTS]; /* BE16 @ 0x2B + 4n, in the unit of the module maker */
+    uint16_t      af_point_dac[FUXI_EEPROM_AF_POINTS];  /* BE16 @ 0x2D + 4n */
     uint16_t      awb_rg_q10;        /* Module D50 R/G * 1024 (BE16 @ 0x4B) */
     uint16_t      awb_bg_q10;        /* Module D50 B/G * 1024 (BE16 @ 0x4D) */
     uint16_t      awb_gbgr_q10;      /* Module D50 Gb/Gr * 1024 (BE16 @ 0x4F) */
@@ -557,6 +567,9 @@ void     qcom_cam_eeprom_defaults(QcomCamEepromCal *out_cal);
 uint8_t  qcom_cam_eeprom_checksum(const uint8_t *buf, uint32_t start, uint32_t end_inclusive);
 int      qcom_cam_eeprom_parse(QcomCamSensorId id, const uint8_t *hdr, uint32_t len, QcomCamEepromCal *out_cal);
 uint32_t qcom_cam_eeprom_read(const QcomCamOps *ops, QcomCamSensorId id, QcomCamEepromCal *out_cal);
+/* Reads [from, to) and looks for the start of a dual camera calibration block. *out_off is 0xFFFFFFFF without a match. */
+uint32_t qcom_cam_eeprom_find_dual_cal(const QcomCamOps *ops, QcomCamSensorId id, uint32_t from, uint32_t to,
+                                       uint32_t *out_off);
 int      qcom_cam_eeprom_parse_ois_cal(QcomCamSensorId id, uint8_t module_id,
                                        const uint8_t *ois_blk, uint32_t ois_len,
                                        const uint8_t *drift_blk, uint32_t drift_len,

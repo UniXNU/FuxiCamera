@@ -989,11 +989,13 @@ uint32_t qcom_cam_ois_read_raw_gyro(const QcomCamOps *ops, QcomCamSensorId id,
  * Verified from com.qti.eeprom.fuxi_*.so disassembly & sensormodule bins:
  *   - Block 0 (Module): [0x00]==1, csum([0x01..0x23]) == [0x24]
  *   - Block 1 (AF)    : [0x27]==1, csum([0x28..0x42]) == [0x43]
- *                       DAC endpoints at BE16 0x2D & 0x31
+ *                       BE16 count at 0x29, then up to six BE16 pairs of distance and DAC from 0x2B
  *   - Block 2 (AWB)   : [0x47]==1, csum([0x48..0x50]) == [0x51]
  *                       R/G @ BE16 0x4B, B/G @ BE16 0x4D, Gb/Gr @ BE16 0x4F (Q10 = *1024)
  *   - Checksum rule   : (sum % 255) + 1
  * ========================================================================= */
+
+uint32_t qcom_cam_tele_choice = QCOM_CAM_TELE_AUTO;
 
 void qcom_cam_eeprom_defaults(QcomCamEepromCal *out_cal)
 {
@@ -1058,6 +1060,13 @@ int qcom_cam_eeprom_parse(QcomCamSensorId id, const uint8_t *hdr, uint32_t len, 
             out_cal->af_valid          = 1U;
             out_cal->af_inf_dac        = lo;
             out_cal->af_macro_dac      = hi;
+            /* setAfCalibationinfo of com.qti.chi.override.so (0x432220): BE16 count, then BE16 distance and DAC. */
+            const uint32_t cnt = rd_be16(hdr + 0x29U);
+            for (uint32_t i = 0U; cnt >= 2U && cnt <= FUXI_EEPROM_AF_POINTS && i < cnt; i++) {
+                out_cal->af_point_dist[i] = rd_be16(hdr + 0x2BU + 4U * i);
+                out_cal->af_point_dac[i]  = rd_be16(hdr + 0x2DU + 4U * i);
+                out_cal->af_point_cnt     = (uint8_t)(i + 1U);
+            }
         }
     }
 
@@ -1075,6 +1084,38 @@ int qcom_cam_eeprom_parse(QcomCamSensorId id, const uint8_t *hdr, uint32_t len, 
     }
 
     return (out_cal->module_valid || out_cal->af_valid || out_cal->awb_valid) ? 0 : -2;
+}
+
+uint32_t qcom_cam_eeprom_find_dual_cal(const QcomCamOps *ops, QcomCamSensorId id, uint32_t from, uint32_t to,
+                                       uint32_t *out_off)
+{
+    /* "Xiaomi" and two zero bytes as stored in com.xiaomi.dcal.*: the first 8 bytes of every block, design data too */
+    static const uint8_t kStart[8] QCOM_CAM_RO_DATA = { 0xB4U, 0xF6U, 0xECU, 0x71U, 0x72U, 0xFDU, 0x6CU, 0x1CU };
+    const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
+    const uint8_t addr7 = qcom_cam_eeprom_addr7(id);
+    if (!ops || !out_off || !d || addr7 == 0U || to > 0x10000U || from >= to) return CCI2_ERR_BAD_ARG;
+    *out_off = 0xFFFFFFFFU;
+    uint8_t last[8] = { 0U };
+    uint32_t seen = 0U;
+    for (uint32_t off = from; off < to; ) {
+        uint8_t in[3];
+        const uint32_t chunk = (to - off >= 3U) ? 3U : (to - off);
+        const uint32_t err = qcom_cam_cci_read_reg(ops, d->cci_region, d->cci_master, addr7, (uint16_t)off, 2U, in, chunk);
+        if (err != 0U) return err;
+        for (uint32_t i = 0U; i < chunk; i++) {
+            uint32_t same = 0U;
+            for (uint32_t k = 0U; k < 7U; k++) last[k] = last[k + 1U];
+            last[7] = in[i];
+            seen++;
+            for (uint32_t k = 0U; k < 8U; k++) same += (last[k] == kStart[k]) ? 1U : 0U;
+            if (seen >= 8U && same == 8U) {
+                *out_off = off + i - 7U;
+                return 0U;
+            }
+        }
+        off += chunk;
+    }
+    return 0U;
 }
 
 uint32_t qcom_cam_eeprom_read(const QcomCamOps *ops, QcomCamSensorId id, QcomCamEepromCal *out_cal)
