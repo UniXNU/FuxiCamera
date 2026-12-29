@@ -720,16 +720,6 @@ int      qcom_cam_pdaf_compute_defocus(QcomCamSensorId id, const uint8_t *pd_buf
 uint32_t qcom_cam_pdaf_conf_min(QcomCamSensorId id, uint32_t gain_q8);
 /* The same over the focus region of af: one window, or the nearest one of a grid when the region holds several
  * distances. out_res carries the result of the previous frame in. */
-/* Focus windows of the last 0x841b or 0x841c as the client sent them, for camdbg af 0 win */
-typedef struct FuxiH16AfWindows {
-    uint16_t channel;
-    uint16_t count;
-    uint16_t face;             /* Window that follows the largest face, 0xffff for none */
-    uint16_t mask;
-    uint16_t rect[16][4];      /* x, y, width, height in thousandths */
-    uint8_t  weight[16];
-} FuxiH16AfWindows;
-extern FuxiH16AfWindows g_fuxi_h16_af_windows;
 extern uint32_t qcom_cam_af_single_window; /* camdbg af 0 near: 1 measures the whole region only */
 int      qcom_cam_pdaf_measure(const QcomCamAfState *af, const uint8_t *pd_buf, uint32_t pd_bytes,
                                const QcomCamPdModeInfo *pd_mode, const QcomCamPdafCal *cal,

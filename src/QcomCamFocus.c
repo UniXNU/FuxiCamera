@@ -3336,7 +3336,6 @@ static int32_t af_threshold_dac(const QcomCamAfState *af, uint32_t base)
 #define AF_BEYOND_FAR      100    /* BoundaryErrorDefocusCheckControl: steps behind the far end, 0x7bb80 */
 
 uint32_t qcom_cam_af_single_window;
-FuxiH16AfWindows g_fuxi_h16_af_windows;
 
 static uint32_t af_grid_side(const QcomCamAfRoi *roi, uint32_t size_q16)
 {
