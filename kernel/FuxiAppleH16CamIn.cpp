@@ -2866,6 +2866,7 @@ public:
             }
         }
 
+        struct RejectedBuf { uint32_t pool, fmt, w, h, y_str, uv_str; } rejected{};
         uint64_t batch_tag = 0ULL;
         if (result == kIOReturnSuccess) {
             IOLockLock(fLock);
@@ -2883,6 +2884,7 @@ public:
                                  ? kIOReturnUnsupported
                                  : kIOReturnBadArgument;
                     __atomic_store_n(&fLastZcRc, -4, __ATOMIC_RELAXED);
+                    rejected = { it.pool_id, pm->pixel_format, pm->p0_w, pm->p0_h, pm->p0_str, pm->p1_str };
                     break;
                 }
             }
@@ -2924,6 +2926,10 @@ public:
         }
 
         if (result != kIOReturnSuccess) {
+            if (rejected.fmt != 0U) {
+                IOLog("[fuxi-h16] sendBuffers: pool %#x of %u items has fmt %#x %ux%u stride %u/%u, not an NV12 target\n",
+                      rejected.pool, count, rejected.fmt, rejected.w, rejected.h, rejected.y_str, rejected.uv_str);
+            }
             IOFree(items, max_bytes);
             return result;
         }
