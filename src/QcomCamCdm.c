@@ -55,18 +55,24 @@ static int cdm_program_core_locked(QcomCamCdmEngine *eng)
     return 0;
 }
 
-static int cdm_reset_raw(const QcomCamOps *ops, uint32_t region, uint32_t rst_bits)
+/* camera.ko cam_hw_cdm_reset_hw (0x6af1c..0x6b04c): the interrupt handler completes the reset, 300 ms at most. The handler
+ * takes RST_DONE out of the status register, so the status alone does not tell; it does when no handler is installed yet. */
+#define CDM_RESET_POLL_US 50U
+#define CDM_RESET_POLLS   (300000U / CDM_RESET_POLL_US)
+static int cdm_reset_raw(const QcomCamOps *ops, uint32_t region, uint32_t rst_bits, uint32_t *rst_done)
 {
+    if (rst_done) __atomic_store_n(rst_done, 0U, __ATOMIC_RELEASE);
     cdm_wr32(ops, region, QCOM_CAM_CDM_IRQ_MASK(0U), QCOM_CAM_CDM_IRQ_MASK_RESET);
     cdm_wr32(ops, region, QCOM_CAM_CDM_RST_CMD, rst_bits);
 
-    for (uint32_t i = 0U; i < 2000U; i++) {
+    for (uint32_t i = 0U; i < CDM_RESET_POLLS; i++) {
+        if (rst_done && __atomic_load_n(rst_done, __ATOMIC_ACQUIRE) != 0U) return 0;
         const uint32_t st = cdm_rd32(ops, region, QCOM_CAM_CDM_IRQ_STATUS(0U));
         if ((st & QCOM_CAM_CDM_IRQ_RST_DONE) != 0U) {
             cdm_clear_irq(ops, region, 0U, st);
             return 0;
         }
-        cdm_udelay(ops, 50U);
+        cdm_udelay(ops, CDM_RESET_POLL_US);
     }
     return -2;
 }
@@ -100,7 +106,7 @@ int qcom_cam_cdm_init(QcomCamCdmEngine *eng, const QcomCamOps *ops, uint32_t reg
     eng->hw_version = cdm_rd32(ops, region, QCOM_CAM_CDM_HW_VERSION);
     if (eng->hw_version != QCOM_CAM_CDM_HW_VERSION_2_1) return -3;
 
-    if (cdm_reset_raw(ops, region, QCOM_CAM_CDM_RST_SW) != 0) return -2;
+    if (cdm_reset_raw(ops, region, QCOM_CAM_CDM_RST_SW, &eng->rst_done) != 0) return -2;
     (void)cdm_program_core_locked(eng);
     eng->initialized = 1U;
     return 0;
@@ -110,8 +116,11 @@ int qcom_cam_cdm_reset(QcomCamCdmEngine *eng, int full_fifo_reset)
 {
     if (!eng || !eng->ops) return -1;
     const uint32_t bits = full_fifo_reset ? QCOM_CAM_CDM_RST_ALL : QCOM_CAM_CDM_RST_SW;
-    if (cdm_reset_raw(eng->ops, eng->region, bits) != 0) return -2;
-    return cdm_program_core_locked(eng);
+    const int rc = cdm_reset_raw(eng->ops, eng->region, bits, &eng->rst_done);
+    /* A core whose reset timed out goes on running too (cam_hw_cdm_pause_core(0) at 0x6b044). */
+    (void)cdm_program_core_locked(eng);
+    if (rc != 0) eng->rst_timeouts++;
+    return rc;
 }
 
 int qcom_cam_cdm_reset_embedded(const QcomCamOps *ops, uint32_t region)
@@ -248,6 +257,7 @@ int qcom_cam_cdm_handle_irq(QcomCamCdmEngine *eng, QcomCamCdmIrqEvent *ev)
 
         if ((st & QCOM_CAM_CDM_IRQ_RST_DONE) != 0U) {
             ev->rst_done_mask |= (uint8_t)(1U << k);
+            __atomic_store_n(&eng->rst_done, 1U, __ATOMIC_RELEASE);
         }
         if ((st & QCOM_CAM_CDM_IRQ_INLINE_IRQ) != 0U) {
             if (!usr_loaded) {
@@ -267,6 +277,8 @@ int qcom_cam_cdm_handle_irq(QcomCamCdmEngine *eng, QcomCamCdmIrqEvent *ev)
         }
         if ((st & QCOM_CAM_CDM_IRQ_ERR_MASK) != 0U) {
             ev->err_mask |= (uint8_t)(1U << k);
+            eng->err_status = st;
+            eng->err_cnt++;
         }
     }
     return ev->handled;
