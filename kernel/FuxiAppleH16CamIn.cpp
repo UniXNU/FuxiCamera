@@ -538,6 +538,7 @@ int opsReadMotion(void *, uint32_t st, QcomCamMotionBatch *o)       { return qco
 int opsSetEisEnable(void *, uint32_t st, int en)                     { return qcom_camera_set_eis_enable(st, en); }
 int opsSetFrameSkip(void *, uint32_t st, uint32_t ratio)              { return qcom_camera_set_frame_skip(st, ratio); }
 int opsSetRateRatio(void *, uint32_t st, uint32_t ratio)              { return qcom_camera_set_rate_ratio(st, ratio); }
+int opsSetFpsLimit(void *, uint32_t st, uint32_t fps_q8)              { return qcom_camera_set_fps_limit(st, fps_q8); }
 int opsSetIspQuality(void *, uint32_t st, QcomCamIspQuality q)       { return qcom_camera_set_isp_quality(st, q); }
 int opsFlashAvail(void *)                                            { return qcom_camera_flash_available(); }
 int opsSetFlashMode(void *, uint32_t st, uint32_t m)                 { return qcom_camera_set_flash_mode(st, static_cast<QcomCamFlashMode>(m)); }
@@ -1651,6 +1652,7 @@ public:
         unsigned aux_rate = 1U;
         PE_parse_boot_argn("cam-aux-rate", &aux_rate, sizeof(aux_rate));
         ops.set_rate_ratio     = (aux_rate != 0U) ? opsSetRateRatio : nullptr;
+        ops.set_fps_limit      = opsSetFpsLimit;
         ops.flash_available    = opsFlashAvail;
         ops.set_flash_mode     = opsSetFlashMode;
         ops.set_torch_cct      = opsSetTorchCct;

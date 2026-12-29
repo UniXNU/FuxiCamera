@@ -2492,6 +2492,11 @@ extern "C" int qcom_camera_set_rate_ratio(uint32_t idx, uint32_t ratio)
     return rc;
 }
 
+extern "C" int qcom_camera_set_fps_limit(uint32_t idx, uint32_t fps_q8)
+{
+    return gCam.initialized ? qcom_cam_pipeline_set_fps_limit(&gCam.pipe, idx, fps_q8) : -1;
+}
+
 extern "C" int qcom_camera_set_isp_quality(uint32_t idx, QcomCamIspQuality quality)
 {
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
