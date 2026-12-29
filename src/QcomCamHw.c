@@ -200,7 +200,7 @@ static const QcomCamRailSpec kFuxiRails[QCOM_CAM_RAIL_COUNT] QCOM_CAM_RO_DATA = 
 static const struct { const char *name; uint32_t vote_x; uint32_t vote_y; } kFuxiBcms[3] QCOM_CAM_RO_DATA = {
     { "CN0", 0x0001U,                       0x0001U },
     { "MM0", SM8550_CAM_BCM_MM0_MULTI_VOTE, SM8550_CAM_BCM_MM0_MULTI_VOTE }, /* 0x0C00 (3,072 MB/s >= 3.0 GB/s floor) */
-    { "MM1", 0x0000U,                       SM8550_CAM_BCM_MM1_MULTI_VOTE }, /* 0x0002 */
+    { "MM1", 0x0000U,                       SM8550_CAM_BCM_MM1_ENABLE },
 };
 
 typedef struct CamRegionEntry {
@@ -325,9 +325,7 @@ int qcom_cam_hw_vote_bandwidth_for_corner(const QcomCamOps *ops, QcomCamPowerSta
 {
     if (!ops || !ps) return -1;
     const uint32_t mm0_v = cam_mm0_target_vote(corner, active_streams);
-    const uint32_t mm1_v = (active_streams >= 2U || corner >= QCOM_CAM_CLK_SVS)
-                               ? SM8550_CAM_BCM_MM1_MULTI_VOTE
-                               : SM8550_CAM_BCM_MM1_MULTI_VOTE;
+    const uint32_t mm1_v = SM8550_CAM_BCM_MM1_ENABLE;
     int rc = 0;
     if (ps->mm0_bcm_addr != 0U) {
         const uint32_t data = (1U << 30) | (1U << 29) |

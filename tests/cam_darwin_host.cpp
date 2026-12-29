@@ -431,13 +431,10 @@ int main()
     assert(native_camera_hw_stats[7] == static_cast<int32_t>(hw.zero_copy_done));
     assert(native_camera_hw_stats[9] == 50);
 
-    /* 4. Queue Starvation -> scratch_sink (ZERO completion of returned IOSurface!) */
+    /* 4. A frame with no queued target is dropped; returned IOSurfaces stay untouched. */
     uint32_t prevDone = gDone.count;
     const uint32_t prevDrops = hw.scratch_drops;
     mockIfeFrame();
-    (void)qcom_camera_hw_process_pending();
-    assert(waitForMockIcpPending(1U));
-    assert(mockIcpCompleteNextFrame(0U));
     (void)qcom_camera_hw_process_pending();
     qcom_camera_get_hw_telemetry(&hw);
     assert(hw.scratch_drops == prevDrops + 1U);

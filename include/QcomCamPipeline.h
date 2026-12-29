@@ -609,6 +609,14 @@ typedef struct QcomCamStreamHwState {
     uint32_t                 scratch_drops;
     uint32_t                 ipe_busy_drops;    /* Finished frames not processed because all slots were in use */
     uint32_t                 tp10_submit_mask;  /* Slot being submitted to the IPE */
+    uint32_t                 sof_steps;         /* Worker steps that handled a SOF */
+    uint32_t                 arm_cnt;           /* Slots armed for the next frame */
+    uint32_t                 arm_none;          /* SOFs with no free slot */
+    uint32_t                 arm_pending;       /* SOFs with the previous arm not consumed yet */
+    int32_t                  arm_rc;            /* Last register update submit */
+    uint32_t                 done_unarmed;      /* Finished frames with no slot armed */
+    uint32_t                 done_same;         /* Finished frames whose slot was the armed one */
+    uint32_t                 done_slot;         /* Slot of the last finished frame */
     uint32_t                 eis_samples;
     uint32_t                 ltm_dc_mean;
     volatile uint32_t        pending_events;    /* Atomic QCOM_CAM_HWEVT_* mask */

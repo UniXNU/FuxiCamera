@@ -135,8 +135,7 @@ extern "C" {
 #define SM8550_CAM_BCM_MM0_4K60_VOTE   0x1200U /* 4,608 MB/s 4K@60 / 1080p@240 HFR */
 #define SM8550_CAM_BCM_MM0_SAT_VOTE    0x1400U /* 5,120 MB/s 2-3 cam SAT + dual PDAF */
 #define SM8550_CAM_BCM_MM0_MAX_VOTE    0x1800U /* 6,144 MB/s 8K / 4-cam / 50MP ZSL burst */
-#define SM8550_CAM_BCM_MM1_SINGLE_VOTE 0x0001U
-#define SM8550_CAM_BCM_MM1_MULTI_VOTE  0x0002U
+#define SM8550_CAM_BCM_MM1_ENABLE      0x0001U /* kalama.c bcm_mm1 enable_mask */
 
 /* ---- CAMNOC bus width & SmartQoS constants (kalama-camera.dtsi + camera.ko) ---- */
 #define SM8550_CAMNOC_BUS_WIDTH_BYTES      32ULL

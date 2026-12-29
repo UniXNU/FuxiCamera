@@ -3026,6 +3026,14 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
     hw->cdm_seq               = 0U;
     hw->armed_ife_is_scratch  = 1U;
     hw->tp10_submit_mask      = 0U;
+    hw->sof_steps             = 0U;
+    hw->arm_cnt               = 0U;
+    hw->arm_none              = 0U;
+    hw->arm_pending           = 0U;
+    hw->arm_rc                = 0;
+    hw->done_unarmed          = 0U;
+    hw->done_same             = 0U;
+    hw->done_slot             = 0U;
     hw->pending_events        = 0U;
     hw->pending_still_active  = 0U;
     hw->active_ife_is_scratch = 1U;
@@ -3734,6 +3742,9 @@ static uint32_t pipeline_dispatch_ife_comp_done(QcomCamPipeline *p, QcomCamStrea
              * to this one, and the frame is not handed out. */
             const uint32_t slot  = pipeline_consumed_tp10_slot(p, hw);
             const uint32_t armed = __atomic_exchange_n(&hw->tp10_next_armed, 0U, __ATOMIC_ACQ_REL);
+            hw->done_slot = slot;
+            if (armed == 0U) hw->done_unarmed++;
+            else if (hw->tp10_armed_slot == slot) hw->done_same++;
             if (armed != 0U && hw->tp10_armed_slot != slot) {
                 hw->tp10_sof[slot % QCOM_CAM_TP10_SOF_SLOTS] = hw->done_sof_qtimer;
                 __atomic_store_n(&hw->tp10_ready_slot, slot, __ATOMIC_RELEASE);
@@ -4044,10 +4055,15 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
         hw->bufs.tp10_slots > 1U) {
         const uint32_t ready_busy = ((ev & QCOM_CAM_HWEVT_IFE_VIDEO) != 0U) ? (1U << hw->tp10_ready_slot) : 0U;
         const uint32_t next_slot  = pipeline_pick_free_tp10_slot(hw, ready_busy);
-        if (__atomic_load_n(&hw->tp10_next_armed, __ATOMIC_ACQUIRE) == 0U && next_slot != QCOM_CAM_TP10_NONE) {
+        const uint32_t armed      = __atomic_load_n(&hw->tp10_next_armed, __ATOMIC_ACQUIRE);
+        hw->sof_steps++;
+        if (armed != 0U) hw->arm_pending++;
+        else if (next_slot == QCOM_CAM_TP10_NONE) hw->arm_none++;
+        if (armed == 0U && next_slot != QCOM_CAM_TP10_NONE) {
             hw->tp10_armed_slot = next_slot;
             __atomic_store_n(&hw->tp10_next_armed, 1U, __ATOMIC_RELEASE);
-            (void)pipeline_emit_and_submit_ife_cdm(p, idx, 0, NULL, next_slot);
+            hw->arm_cnt++;
+            hw->arm_rc = pipeline_emit_and_submit_ife_cdm(p, idx, 0, NULL, next_slot);
             if ((__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_CPU_CSID_RUP) != 0U) {
                 qcom_cam_csid_rup_aup_ex(&p->ops, hw->route.primary.csid_region, 1, 0, 0U);
             }
@@ -4083,16 +4099,12 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
             hw->ipe_busy_drops++;
         } else {
             QcomCamZeroCopyTarget tgt;
-            int is_scratch = 0;
             if (!pipeline_pop_zc_target(hw, &tgt)) {
-                pipeline_make_scratch_target(hw, m, &tgt);
-                is_scratch = 1;
                 hw->scratch_drops++;
-            }
-            const int ipe_rc = pipeline_submit_ipe_frame(p, idx, slot, &tgt, is_scratch, QCOM_CAM_IPE_OP_RT, 0);
-            __atomic_store_n(&p->dbg_ipe_sub_rc, (int32_t)ipe_rc, __ATOMIC_RELAXED);
-            if (ipe_rc != 0 && !is_scratch) {
-                (void)pipeline_done_push(p, idx, &tgt, -5);
+            } else {
+                const int ipe_rc = pipeline_submit_ipe_frame(p, idx, slot, &tgt, 0, QCOM_CAM_IPE_OP_RT, 0);
+                __atomic_store_n(&p->dbg_ipe_sub_rc, (int32_t)ipe_rc, __ATOMIC_RELAXED);
+                if (ipe_rc != 0) (void)pipeline_done_push(p, idx, &tgt, -5);
             }
         }
         __atomic_store_n(&hw->tp10_submit_mask, 0U, __ATOMIC_RELEASE);

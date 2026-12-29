@@ -1085,7 +1085,7 @@ static void test_camnoc_qos_clocks_and_mm0(void)
     }
     ps.mm1_bcm_addr = 0x50100U;
     ps.mm0_bcm_vote = SM8550_CAM_BCM_MM0_MAX_VOTE;
-    ps.mm1_bcm_vote = SM8550_CAM_BCM_MM1_MULTI_VOTE;
+    ps.mm1_bcm_vote = SM8550_CAM_BCM_MM1_ENABLE;
 
     /* Explicit disable attempts on all 6 NEVER_OFF rails MUST fail & increment never_off_blocked! */
     assert(qcom_cam_hw_rail_set_enable(&ops, &ps, "ldob14", 0) == -1);
@@ -1113,7 +1113,7 @@ static void test_camnoc_qos_clocks_and_mm0(void)
     assert(ps.mm0_bcm_vote == SM8550_CAM_BCM_MM0_DISPLAY_FLOOR);
     assert(hw->rpmh_mm0_last_data == 0x61000400U);
     assert(hw->rpmh_mm0_last_data != 0x60000000U);
-    assert(ps.mm1_bcm_vote == SM8550_CAM_BCM_MM1_MULTI_VOTE);
+    assert(ps.mm1_bcm_vote == SM8550_CAM_BCM_MM1_ENABLE);
     assert(hw->tlmm_io[FUXI_CAM_GPIO_AVDD1_WIDE] == 0U);
     assert(hw->tlmm_io[FUXI_CAM_GPIO_AVDD2_WIDE] == 0U);
     assert(hw->tlmm_io[FUXI_CAM_GPIO_VANA_ULTRA] == 0U);
