@@ -239,6 +239,8 @@ typedef struct FuxiH16V57CfgSpec {
     uint8_t  pad;
 } FuxiH16V57CfgSpec;
 
+/* 4224x2640 is the full width of the 4:3 readout, so its phys_mode is the 4:3 one (30 fps on every rear sensor). Above
+ * 30 fps command 0x0208 changes to the 60 fps mode. */
 /* ch0 — BackWide (0x0904, ncfg = 16, Apple table 0x24ed7fc10 48 entries) */
 static const FuxiH16V57CfgSpec kV57WideCfgs[16] QCOM_CAM_RO_DATA = {
     /*  0 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
@@ -251,8 +253,8 @@ static const FuxiH16V57CfgSpec kV57WideCfgs[16] QCOM_CAM_RO_DATA = {
     /*  7 */ { 2112U, 1192U, 4224U, 2384U, 120U, 1U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_1080P_120,  0U },
     /*  8 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /*  9 */ { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
-    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
-    /* 11 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
+    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /* 11 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /* 12 */ { 4224U, 2376U, 4224U, 2376U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4K_30,      0U },
     /* 13 */ { 4224U, 2376U, 4224U, 2376U, 120U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_1080P_120,  0U },
     /* 14 */ { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4_3_BIN_30, 0U },
@@ -287,13 +289,13 @@ static const FuxiH16V57CfgSpec kV57UltraCfgs[18] QCOM_CAM_RO_DATA = {
     /*  6 */ { 4224U, 2376U, 4224U, 2376U, 120U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
     /*  7 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /*  8 */ { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
-    /*  9 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
-    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
+    /*  9 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /* 11 */ { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4_3_BIN_30, 0U },
     /* 12 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
-    /* 13 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4K_30,      0U },
-    /* 14 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
-    /* 15 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
+    /* 13 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /* 14 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /* 15 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /* 16 */ { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /* 17 */ { 2112U, 1188U, 4224U, 2376U,  60U, 1U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
 };
@@ -309,9 +311,9 @@ static const FuxiH16V57CfgSpec kV57TeleCfgs[16] QCOM_CAM_RO_DATA = {
     /*  6 */ { 4224U, 2376U, 4224U, 2376U, 120U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
     /*  7 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
     /*  8 */ { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
-    /*  9 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30, 0U },
-    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
-    /* 11 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
+    /*  9 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
+    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
+    /* 11 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
     /* 12 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
     /* 13 */ { 4224U, 2376U, 4224U, 2376U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
     /* 14 */ { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
