@@ -60,7 +60,8 @@ extern "C" {
 #define QCOM_CAM_LUT_OFF_CAF_GRID1    0x2E00U /* 384 B CAF10 grid tables for DMI bank 1 */
 #define QCOM_CAM_LUT_OFF_UVGAMMA      0x2C00U /* 512 B (128 words) UVGamma101 DMI LUT (0x6308) */
 #define QCOM_CAM_LUT_OFF_ZERO_4K      0x3000U /* 4 KiB zeroed DMI slab (LSC banks 4..7 & aux DMI) */
-#define QCOM_CAM_LUT_SLAB_BYTES       0x4000U /* 16 KiB */
+#define QCOM_CAM_LUT_OFF_IFE_IQ       0x4000U /* 1.5 KiB BPCABF411, PDPC311, GIC311 and LCAC111 DMI LUTs */
+#define QCOM_CAM_LUT_SLAB_BYTES       0x5000U /* 20 KiB */
 
 /* Hardware 3A / AFD / CAF10 / LTM / FD Stats slab (CB_IFE WB-IS) — non-overlapping 4 KiB-aligned regions */
 #define QCOM_CAM_STATS_OFF_AEC_BE     0x00000U /* 16x16 x 24B = 6,144 B (32 KiB slot) */
@@ -233,7 +234,7 @@ extern "C" {
 #define QCOM_CAM_DBG2_NO_PD           (1U << 27) /* next stream start: leave the PDAF path (RDI1, WM24) off */
 #define QCOM_CAM_DBG2_NO_MOTION_META  (1U << 28) /* publish no motion samples in the metadata */
 
-/* Image quality switches (camdbg iq <hex>) */
+/* Image quality switches (camdbg iq <hex>). The IFE bits take effect at the next stream start. */
 #define QCOM_CAM_IQ_LEGACY            (1U << 0)  /* ANR, ASF and radial geometry of the 1920x1440 capture */
 #define QCOM_CAM_IQ_ALL_SENSORS       (1U << 6)  /* tuned ANR and ASF registers on OV32C and S5K3K1 too */
 #define QCOM_CAM_IQ_ANR_LUT           (1U << 1)  /* upload the ANR141 LUTs */
@@ -241,6 +242,11 @@ extern "C" {
 #define QCOM_CAM_IQ_LTM_LUT           (1U << 3)  /* upload the LTM201 LUTs */
 #define QCOM_CAM_IQ_2DLUT             (1U << 4)  /* upload the 2DLUT111 LUTs */
 #define QCOM_CAM_IQ_GAMMA10           (1U << 5)  /* 10-bit GAMMA151 curve by illumination */
+#define QCOM_CAM_IQ_IFE_BPCABF        (1U << 8)  /* BPCABF411: defect pixels, Bayer noise */
+#define QCOM_CAM_IQ_IFE_PDPC          (1U << 9)  /* PDPC311: phase pixels */
+#define QCOM_CAM_IQ_IFE_GIC           (1U << 10) /* GIC311: green imbalance */
+#define QCOM_CAM_IQ_IFE_LCAC          (1U << 11) /* LCAC111: lateral colour */
+#define QCOM_CAM_IQ_IFE_MASK          0x00000F00U
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,
@@ -595,6 +601,7 @@ typedef struct QcomCamStreamHwState {
     uint8_t                  bps_io_configured;
     uint8_t                  pending_still_active;
     uint8_t                  tnr_active;
+    uint32_t                 ife_iq_mask;  /* QCOM_CAM_IQ_IFE_* of the running stream */
     uint32_t                 ipe_cfg_w;
     uint32_t                 ipe_cfg_h;
     uint32_t                 ipe_cfg_y_stride;

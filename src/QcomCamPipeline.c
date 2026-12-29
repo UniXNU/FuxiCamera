@@ -435,6 +435,7 @@ static void pipeline_pack_stream_luts(const QcomCamPipeline *p, uint32_t idx)
     qcom_cam_ife780_pack_dsx_luts(dsx_y, dsx_c);
     uint32_t *uvg = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_UVGAMMA / 4U);
     qcom_cam_ife780_pack_uvgamma101_lut(uvg);
+    qcom_cam_ife780_pack_iq_luts(s->sensor_id, (uint8_t *)(void *)(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_IFE_IQ / 4U)));
 }
 
 static int pipeline_peek_zc_target(const QcomCamStreamHwState *hw, QcomCamZeroCopyTarget *out)
@@ -873,6 +874,11 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         pcfg.fd_stripe_geom   = fd_sgeom;
 
         const uint32_t cdm_idx = pipeline_cdm_idx_for_region(core->cdm_region);
+        if (is_initial) {
+            const uint32_t iq_on = (minimal_ife || hw->bufs.lut_iova == 0U || hw->bufs.lut_bytes < QCOM_CAM_LUT_SLAB_BYTES)
+                                       ? 0U : __atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE);
+            hw->ife_iq_mask = iq_on & QCOM_CAM_IQ_IFE_MASK;
+        }
         const int staged_init = (is_initial && !is_sec && p->trace_step != NULL &&
                                  (dbgf & QCOM_CAM_DBG_SINGLE_BL) == 0U) ? 1 : 0;
 
@@ -926,6 +932,15 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         } else {
             /* Keep CHANGE_BASE on IFEk until all BUS_WR WMs & stats are emitted! */
             rc = qcom_cam_ife780_emit_pipeline_cdm(&cbuf, &hw->route, &pcfg, is_sec, 0, 0, 0U);
+            if (rc != 0) return rc;
+        }
+
+        if (hw->ife_iq_mask != 0U && !hw->route.is_dual_ife) {
+            rc = qcom_cam_ife780_emit_iq_modules(&cbuf, s->sensor_id, in_w, in_h, hw->ife_iq_mask >> 8,
+                                                 qcom_cam_iq_gain_node((uint32_t)(((uint64_t)pcfg.analog_gain_q8 *
+                                                     (s->ae.cur_isp_dgain_q8 ? s->ae.cur_isp_dgain_q8 : 256U)) >> 8)),
+                                                 pcfg.wb_r_q10, pcfg.wb_g_q10, pcfg.wb_b_q10,
+                                                 is_initial ? hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_IFE_IQ : 0U);
             if (rc != 0) return rc;
         }
 
