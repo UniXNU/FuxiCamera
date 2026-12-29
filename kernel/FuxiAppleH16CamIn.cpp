@@ -167,6 +167,12 @@ inline bool isRaw10Format(uint32_t fmt)
            fmt == 0x62676734U /* 'bgg4' */;
 }
 
+/* Two-plane 4:2:0 formats the IPE writes without a copy */
+inline bool isDirectFormat(uint32_t fmt)
+{
+    return qcom_cam_px_is_nv12(fmt) || qcom_cam_px_is_p010(fmt);
+}
+
 inline bool isPixelSurface(uint32_t fmt, uint32_t planes, uint32_t w, uint32_t h)
 {
     if (fmt == kFmt420f || fmt == kFmt420v || fmt == kFmtBgra || isRaw10Format(fmt)) {
@@ -894,12 +900,13 @@ class AppleH16CamIn : public IOService {
             staged.p1_str         = uv_str;
             staged.p1_h           = uv_h;
             staged.p1_sz          = static_cast<uint32_t>(p1_sz ? p1_sz : static_cast<uint64_t>(uv_str) * uv_h);
+            const uint32_t px_bytes = qcom_cam_px_is_p010(fmt) ? 2U : 1U;
             staged.hw_direct_ok   =
-                (fmt == kFmt420f || fmt == kFmt420v) &&
+                isDirectFormat(fmt) &&
                 dst_w >= 64U && dst_h >= 64U && dst_w <= kMaxSurfaceW && dst_h <= kMaxSurfaceH &&
                 ((dst_w & 1U) == 0U) && ((dst_h & 1U) == 0U) &&
-                (y_str >= dst_w) && ((y_str & 15U) == 0U) &&
-                (uv_str >= dst_w) && ((uv_str & 15U) == 0U) &&
+                (y_str >= dst_w * px_bytes) && ((y_str & 15U) == 0U) &&
+                (uv_str >= dst_w * px_bytes) && ((uv_str & 15U) == 0U) &&
                 ((y_off & 63U) == 0U) && ((uv_off & 63U) == 0U) &&
                 (static_cast<uint64_t>(uv_off) >= static_cast<uint64_t>(y_off) +
                                                   static_cast<uint64_t>(dst_h) * static_cast<uint64_t>(y_str)) &&
@@ -2880,7 +2887,7 @@ public:
                     break;
                 }
                 if (!pm->hw_direct_ok) {
-                    result = (pm->pixel_format != kFmt420f && pm->pixel_format != kFmt420v)
+                    result = !isDirectFormat(pm->pixel_format)
                                  ? kIOReturnUnsupported
                                  : kIOReturnBadArgument;
                     __atomic_store_n(&fLastZcRc, -4, __ATOMIC_RELAXED);
@@ -2927,7 +2934,7 @@ public:
 
         if (result != kIOReturnSuccess) {
             if (rejected.fmt != 0U) {
-                IOLog("[fuxi-h16] sendBuffers: pool %#x of %u items has fmt %#x %ux%u stride %u/%u, not an NV12 target\n",
+                IOLog("[fuxi-h16] sendBuffers: pool %#x of %u items has fmt %#x %ux%u stride %u/%u, not a direct target\n",
                       rejected.pool, count, rejected.fmt, rejected.w, rejected.h, rejected.y_str, rejected.uv_str);
             }
             IOFree(items, max_bytes);
@@ -3044,7 +3051,7 @@ public:
             PreMappedSurface *pm = findPreMappedLocked(it.surface_id, task, &pm_idx);
             if (pm && !pm->is_meta_surface && pm->iova_base != 0ULL && !pm->pending_unmap) {
                 if (!pm->hw_direct_ok) {
-                    reject_rc = (pm->pixel_format != kFmt420f && pm->pixel_format != kFmt420v)
+                    reject_rc = !isDirectFormat(pm->pixel_format)
                                     ? kIOReturnUnsupported
                                     : kIOReturnBadArgument;
                     __atomic_store_n(&fLastZcRc, -4, __ATOMIC_RELAXED);
@@ -3133,7 +3140,7 @@ public:
                 if (!pm->hw_direct_ok) {
                     /* Reject non-NV12 (e.g. RAW10/BGRA) or misaligned/invalid surfaces rather than
                      * feeding bogus y_iova/uv_iova to IFE/IPE DMA. */
-                    reject_rc = (pm->pixel_format != kFmt420f && pm->pixel_format != kFmt420v)
+                    reject_rc = !isDirectFormat(pm->pixel_format)
                                     ? kIOReturnUnsupported
                                     : kIOReturnBadArgument;
                     __atomic_store_n(&fLastZcRc, -4, __ATOMIC_RELAXED);
@@ -3254,7 +3261,7 @@ public:
                       px_fmt, wants_still, tgt.video_y_iova != 0ULL ? 1U : 0U);
             }
 
-            (void)qcom_camera_set_color_space(stream_idx, 1, (px_fmt == kFmt420f) ? 1 : 0);
+            (void)qcom_camera_set_color_space(stream_idx, 1, qcom_cam_px_full_range(px_fmt, 0));
 
             int sub_rc = 0;
             if (wants_still) {

@@ -1279,6 +1279,25 @@ int qcom_cam_ipe_build_config_io(const QcomCamIpeMultiOutCfg *cfg, QcomCamIpeCon
     return 0;
 }
 
+/* Luma min, max, chroma min, max, in units of the output format */
+static void ipe_output_clamp(uint32_t *w, const QcomCamIpeOutPortCfg *out)
+{
+    if (!out->enabled) return;
+    const int ten = (out->format == QCOM_CAM_ICP_FMT_LINEAR_P010 || out->format == QCOM_CAM_ICP_FMT_LINEAR_TP_10);
+    if (!out->full_range) {
+        const uint32_t s = ten ? 2U : 0U;
+        w[0] = 16U << s;
+        w[1] = 235U << s;
+        w[2] = 16U << s;
+        w[3] = 240U << s;
+    } else if (ten) {
+        w[0] = 0U;
+        w[1] = 1023U;
+        w[2] = 0U;
+        w[3] = 1023U;
+    }
+}
+
 int qcom_cam_ipe_build_iq_blob(const QcomCamIpeIqParams *params, const QcomCamIpeMultiOutCfg *mo,
                                QcomCamIpeIqSettingsBlob *out_blob)
 {
@@ -1330,18 +1349,8 @@ int qcom_cam_ipe_build_iq_blob(const QcomCamIpeIqParams *params, const QcomCamIp
 
     /* Video/Display/App clamps: preserve verbatim R22 IQ defaults when disabled or full-range
      * (R22 leaves +0x0e18..+0x0e28=0, +0x0e2c/+0x0e34=0xff, +0x14fc..+0x1508=0). */
-    if (mo->video_out.enabled && !mo->video_out.full_range) {
-        w[0x0E18U / 4U] = 16U;
-        w[0x0E1CU / 4U] = 235U;
-        w[0x0E20U / 4U] = 16U;
-        w[0x0E24U / 4U] = 240U;
-    }
-    if (mo->disp_out.enabled && !mo->disp_out.full_range) {
-        w[0x0E28U / 4U] = 16U;
-        w[0x0E2CU / 4U] = 235U;
-        w[0x0E30U / 4U] = 16U;
-        w[0x0E34U / 4U] = 240U;
-    }
+    ipe_output_clamp(&w[0x0E18U / 4U], &mo->video_out);
+    ipe_output_clamp(&w[0x0E28U / 4U], &mo->disp_out);
     if (mo->app_out.enabled && !mo->app_out.full_range) {
         w[0x14FCU / 4U] = 16U;
         w[0x1500U / 4U] = 235U;
@@ -2000,8 +2009,9 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
     QcomCamIpeStripingOutMultiFrame *mf = (QcomCamIpeStripingOutMultiFrame *)out_buf;
     mf->recalculate    = 1U;
     /* Live Xiaomi 13 M14 MFFMT (0x000..0x035): formats = [20, 20, 0..0, 10, 10, 0..0]. */
-    mf->formats[0U]  = 20;
-    mf->formats[1U]  = 20;
+    const uint32_t out_fmt = cfg->out_format ? cfg->out_format : QCOM_CAM_ICP_FMT_LINEAR_NV12;
+    mf->formats[0U]  = (int16_t)out_fmt;
+    mf->formats[1U]  = (int16_t)out_fmt;
     mf->formats[19U] = 10;
     mf->formats[20U] = 10;
     mf->numStripesUsed = (uint16_t)total_stripes;

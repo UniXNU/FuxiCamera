@@ -544,6 +544,21 @@ typedef struct QcomCamHwDoneItem {
 
 #define QCOM_CAM_TP10_SOF_SLOTS 16U
 #define QCOM_CAM_TP10_NONE      0xFFFFFFFFU
+
+/* CoreVideo formats the IPE writes directly: NV12, and P010 with the 10 bits in the high end */
+#define QCOM_CAM_PX_420F 0x34323066U
+#define QCOM_CAM_PX_420V 0x34323076U
+#define QCOM_CAM_PX_XF20 0x78663230U /* full range */
+#define QCOM_CAM_PX_X420 0x78343230U /* video range */
+static inline int qcom_cam_px_is_p010(uint32_t f) { return f == QCOM_CAM_PX_XF20 || f == QCOM_CAM_PX_X420; }
+static inline int qcom_cam_px_is_nv12(uint32_t f) { return f == QCOM_CAM_PX_420F || f == QCOM_CAM_PX_420V; }
+/* 1 full range, 0 video range, or dflt for other formats */
+static inline int qcom_cam_px_full_range(uint32_t f, int dflt)
+{
+    if (f == QCOM_CAM_PX_420F || f == QCOM_CAM_PX_XF20) return 1;
+    if (f == QCOM_CAM_PX_420V || f == QCOM_CAM_PX_X420) return 0;
+    return dflt;
+}
 #define QCOM_CAM_HALL_HIST      64U
 
 /* Per-stream Titan 780 zero-copy hardware runtime state */
@@ -571,6 +586,8 @@ typedef struct QcomCamStreamHwState {
     uint32_t                 ipe_cfg_y_stride;
     uint32_t                 ipe_cfg_uv_stride;
     uint32_t                 ipe_cfg_full_range;
+    uint32_t                 ipe_cfg_fmt;
+    uint32_t                 ipe_cfg_vid_fmt;
     uint32_t                 ipe_cfg_eis_mx;
     uint32_t                 ipe_cfg_eis_my;
     uint8_t                  ipe_cfg_vid_en;

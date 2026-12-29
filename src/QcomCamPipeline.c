@@ -386,9 +386,7 @@ static const uint8_t *stream_peek_raw_va(const QcomCamStreamState *s)
 
 static QcomCamIfe780ColorSpace pipeline_ife_color_space(const QcomCamIspConfig *cfg, uint32_t pixel_fmt)
 {
-    const int full = (pixel_fmt == 0x34323066U /* '420f' */)
-                         ? 1
-                         : ((pixel_fmt == 0x34323076U /* '420v' */) ? 0 : (int)cfg->full_range);
+    const int full = qcom_cam_px_full_range(pixel_fmt, (int)cfg->full_range);
     if (cfg->use_bt709) {
         return full ? IFE780_CS_BT709_FULL : IFE780_CS_BT709_VIDEO;
     }
@@ -397,9 +395,7 @@ static QcomCamIfe780ColorSpace pipeline_ife_color_space(const QcomCamIspConfig *
 
 static QcomCamColorStd pipeline_ipe_color_std(const QcomCamIspConfig *cfg, uint32_t pixel_fmt)
 {
-    const int full = (pixel_fmt == 0x34323066U /* '420f' */)
-                         ? 1
-                         : ((pixel_fmt == 0x34323076U /* '420v' */) ? 0 : (int)cfg->full_range);
+    const int full = qcom_cam_px_full_range(pixel_fmt, (int)cfg->full_range);
     if (cfg->use_bt709) {
         return full ? QCOM_CAM_CST_BT709_FULL : QCOM_CAM_CST_BT709_VIDEO;
     }
@@ -1308,8 +1304,9 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
             }
         }
         mo->disp_out.enabled     = 1U;
-        mo->disp_out.full_range  = (target->pixel_format == 0x34323066U) ? 1U : s->isp_cfg.full_range;
-        mo->disp_out.format      = QCOM_CAM_ICP_FMT_LINEAR_NV12;
+        mo->disp_out.full_range  = (uint8_t)qcom_cam_px_full_range(target->pixel_format, s->isp_cfg.full_range);
+        mo->disp_out.format      = qcom_cam_px_is_p010(target->pixel_format) ? QCOM_CAM_ICP_FMT_LINEAR_P010
+                                                                             : QCOM_CAM_ICP_FMT_LINEAR_NV12;
         mo->disp_out.width       = target->width;
         mo->disp_out.height      = target->height;
         mo->disp_out.y_stride    = target->y_stride;
@@ -1322,8 +1319,9 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
 
     if (target && target->video_y_iova != 0ULL && target->video_uv_iova != 0ULL) {
         mo->video_out.enabled     = 1U;
-        mo->video_out.full_range  = (target->video_pixel_format == 0x34323066U) ? 1U : 0U;
-        mo->video_out.format      = QCOM_CAM_ICP_FMT_LINEAR_NV12;
+        mo->video_out.full_range  = (uint8_t)qcom_cam_px_full_range(target->video_pixel_format, 0);
+        mo->video_out.format      = qcom_cam_px_is_p010(target->video_pixel_format) ? QCOM_CAM_ICP_FMT_LINEAR_P010
+                                                                                   : QCOM_CAM_ICP_FMT_LINEAR_NV12;
         mo->video_out.width       = target->video_width;
         mo->video_out.height      = target->video_height;
         mo->video_out.y_stride    = target->video_y_stride;
@@ -1343,15 +1341,17 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
         const uint32_t aux_cs = (lay->width > 2560U) ? 256U : 128U;
         mo->video_out.enabled     = 1U;
         mo->video_out.full_range  = 1U;
-        mo->video_out.format      = QCOM_CAM_ICP_FMT_LINEAR_NV12;
+        /* Same format as the display output, so that both entries of the striping format list agree */
+        const uint32_t aux_str = aux_w * ((mo->disp_out.format == QCOM_CAM_ICP_FMT_LINEAR_P010) ? 2U : 1U);
+        mo->video_out.format      = mo->disp_out.enabled ? mo->disp_out.format : QCOM_CAM_ICP_FMT_LINEAR_NV12;
         mo->video_out.width       = aux_w;
         mo->video_out.height      = aux_h;
-        mo->video_out.y_stride    = aux_w;
+        mo->video_out.y_stride    = aux_str;
         mo->video_out.y_scanline  = aux_ys;
-        mo->video_out.uv_stride   = aux_w;
+        mo->video_out.uv_stride   = aux_str;
         mo->video_out.uv_scanline = aux_cs;
         mo->video_out.y_iova      = aux_y;
-        mo->video_out.uv_iova     = aux_y + (aux_w * aux_ys);
+        mo->video_out.uv_iova     = aux_y + (aux_str * aux_ys);
     }
 
     if (target && target->app_y_iova != 0ULL && target->app_uv_iova != 0ULL) {
@@ -1395,6 +1395,8 @@ static int pipeline_ipe_cfg_matches(const QcomCamStreamHwState *hw, const QcomCa
            hw->ipe_cfg_y_stride == mo->disp_out.y_stride &&
            hw->ipe_cfg_uv_stride == mo->disp_out.uv_stride &&
            hw->ipe_cfg_full_range == mo->disp_out.full_range &&
+           hw->ipe_cfg_fmt == mo->disp_out.format &&
+           hw->ipe_cfg_vid_fmt == mo->video_out.format &&
            hw->ipe_cfg_eis_mx == mo->eis_margin_x &&
            hw->ipe_cfg_eis_my == mo->eis_margin_y &&
            hw->ipe_cfg_vid_en == mo->video_out.enabled &&
@@ -1418,6 +1420,8 @@ static void pipeline_ipe_cfg_record(QcomCamStreamHwState *hw, const QcomCamIpeMu
     hw->ipe_cfg_y_stride       = mo->disp_out.y_stride;
     hw->ipe_cfg_uv_stride      = mo->disp_out.uv_stride;
     hw->ipe_cfg_full_range     = mo->disp_out.full_range;
+    hw->ipe_cfg_fmt            = mo->disp_out.format;
+    hw->ipe_cfg_vid_fmt        = mo->video_out.format;
     hw->ipe_cfg_eis_mx         = mo->eis_margin_x;
     hw->ipe_cfg_eis_my         = mo->eis_margin_y;
     hw->ipe_cfg_vid_en         = mo->video_out.enabled;
@@ -1969,6 +1973,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     scfg.disp_height     = mo.disp_out.height;
     scfg.video_width     = mo.video_out.width;
     scfg.video_height    = mo.video_out.height;
+    scfg.out_format      = mo.disp_out.enabled ? mo.disp_out.format : QCOM_CAM_ICP_FMT_LINEAR_NV12;
     scfg.app_width       = mo.app_out.width;
     scfg.app_height      = mo.app_out.height;
     /* Official Xiaomi 13 Titan 780 topology: 3-pass (DS16 -> DS4 -> FULL) across all 4 cameras (R23/R26/R27). */
