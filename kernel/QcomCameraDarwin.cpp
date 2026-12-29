@@ -3046,6 +3046,49 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
+    /* bcm <name> [x y]: cmd-db unit/width of a BCM; with x and y, send that active vote. */
+    if (strcmp(tok[0], "bcm") == 0 && nt >= 2) {
+        const uint8_t *db = const_cast<const uint8_t *>(reinterpret_cast<volatile uint8_t *>(gCam.cmdDb.va));
+        QcomCamRpmhRes res{};
+        uint32_t w[2] = {0u, 0u};
+        if (!db) { snprintf(out, cap, "err: cmd-db not mapped\n"); return 0; }
+        uint8_t *copy = static_cast<uint8_t *>(IOMallocData(SM8550_CAM_SZ_CMD_DB));
+        if (!copy) return 0;
+        for (uint32_t off = 0u; off < SM8550_CAM_SZ_CMD_DB; off += 4u) {
+            const uint32_t v = *reinterpret_cast<const volatile uint32_t *>(db + off);
+            memcpy(copy + off, &v, 4u);
+        }
+        char nm[9] = {0};
+        for (uint32_t i = 0u; i < 8u && tok[1][i]; i++) nm[i] = (tok[1][i] >= 'a' && tok[1][i] <= 'z') ? static_cast<char>(tok[1][i] - 32) : tok[1][i];
+        const int found = qcom_cam_cmd_db_find(copy, SM8550_CAM_SZ_CMD_DB, nm, &res);
+        for (uint32_t s = 0u; s < 8u && found; s++) {
+            const uint8_t *slv = copy + 8u + 16u * s;
+            uint16_t id, ho, dof, cnt; memcpy(&id, slv, 2); memcpy(&ho, slv + 2, 2); memcpy(&dof, slv + 4, 2); memcpy(&cnt, slv + 6, 2);
+            if (!id) break;
+            for (uint32_t e = 0u; e < cnt; e++) {
+                const uint8_t *ent = copy + 144u + ho + 24u * e;
+                if (ent + 24u > copy + SM8550_CAM_SZ_CMD_DB) break;
+                uint32_t ad; uint16_t ln, at; memcpy(&ad, ent + 16, 4); memcpy(&ln, ent + 20, 2); memcpy(&at, ent + 22, 2);
+                if (ad != res.addr || ln < 8u || 144u + dof + at + 8u > SM8550_CAM_SZ_CMD_DB) continue;
+                memcpy(w, copy + 144u + dof + at, 8u);
+            }
+        }
+        IOFreeData(copy, SM8550_CAM_SZ_CMD_DB);
+        int acked = -1; uint32_t data = 0u;
+        if (found && nt >= 4) {
+            bool ox = false, oy = false;
+            const uint32_t x = dbgParseU32(tok[2], &ox), y = dbgParseU32(tok[3], &oy);
+            if (ox && oy) {
+                data = (1u << 30) | (1u << 29) | ((x & 0x3FFFu) << 14) | (y & 0x3FFFu);
+                acked = qcom_cam_rpmh_send_tcs(&gCam.pipe.ops, gCam.pipe.power.tcs_idx, res.addr, data);
+            }
+        }
+        snprintf(out, cap, "%s found=%d addr=%#x unit=%u width=%u vcd=%u sent=%#x ack=%d mm0=%#x mm1=%#x\n", nm, found,
+                 res.addr, w[0], w[1] & 0xFFFFu, (w[1] >> 16) & 0xFFu, data, acked,
+                 gCam.pipe.power.mm0_bcm_vote, gCam.pipe.power.mm1_bcm_vote);
+        return 0;
+    }
+
     if (strcmp(tok[0], "perf") == 0) {
         if (nt >= 2) {
             bool ok0 = false;
