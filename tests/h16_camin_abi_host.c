@@ -332,7 +332,7 @@ static void assert_v57_channel_table(uint32_t ch, QcomCamSensorId sid,
         assert(rd32(sc, 0x14U) == FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_PRIMARY));
         assert(rd32(sc, 0x18U) == 0U);
         assert(rd32(sc, 0x3CU) == FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_RAW));
-        assert(rd32(sc, 0x40U) == ((1U << count) - 1U)); /* NondisruptiveSwitchingConfigMask */
+        assert(rd32(sc, 0x40U) == 0U); /* NondisruptiveSwitchingConfigMask */
         assert(rd32(sc, 0x48U) == FUXI_H16_RAW_BIT_DEPTH_10); /* enum 1 = 10-bit */
         assert(rd32(sc, 0x54U) == FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_INTERMEDIATE));
         assert(rd32(sc, 0x58U) == FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_STILL));
@@ -438,7 +438,7 @@ static void test_sensor_configs_288b_and_pools(void)
         assert(fuxi_h16_fill_sensor_config_cmd(FUXI_H16_CH_REAR_TELE, cfg, 1U, cmd0106, sizeof(cmd0106)) == FUXI_H16_CISP_STATUS_OK);
         const uint8_t *sc = cmd0106 + 0x10U;
         assert(rd32(sc, 0x10U) == (1U << 8));
-        assert(rd32(sc, 0x40U) == ((1U << 16) - 1U)); /* NondisruptiveSwitchingConfigMask */
+        assert(rd32(sc, 0x40U) == 0U); /* NondisruptiveSwitchingConfigMask */
         assert(rd32(sc, 0x48U) == FUXI_H16_RAW_BIT_DEPTH_10);
         assert(rd32(sc, 0x6CU) == FUXI_H16_ISO_BASE);
         for (size_t k = 0xE4U; k < sizeof(cmd0106); ++k) assert(cmd0106[k] == 0U);

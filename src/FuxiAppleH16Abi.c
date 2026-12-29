@@ -879,8 +879,9 @@ int fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConf
     wr_u32(b, 0x10U, min_fps << 8);                /* VideoMinFrameRate (Q24.8) */
     wr_u32(b, 0x14U, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_PRIMARY));
     wr_u32(b, 0x3CU, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_RAW));
-    const uint32_t nds_mask = (cnt >= 32U) ? 0xFFFFFFFFU : ((1U << cnt) - 1U);
-    wr_u32(b, 0x40U, nds_mask);                    /* NondisruptiveSwitchingConfigMask (H16ISP 0x24eb95c4c->0x24eb9f958) */
+    /* NondisruptiveSwitchingConfigMask (H16ISP 0x24eb9f958): configurations a running stream can change to with command
+     * 0x8106. A change of configuration restarts the stream here, so there are none. */
+    wr_u32(b, 0x40U, 0U);
     wr_u32(b, 0x48U, bit_depth);                   /* VideoRawBitDepth enum (1 = 10-bit) */
     wr_u32(b, 0x54U, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_INTERMEDIATE));
     wr_u32(b, 0x58U, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_STILL));
@@ -898,6 +899,15 @@ int fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConf
     wr_u16(b, 0x92U, (uint16_t)spec->sifr_bin);    /* SIFRBinningFactor */
     wr_u32(b, 0xA0U, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_SIFR_AUX));
     wr_u8(b,  0xA4U, spec->quadra_bin);            /* QuadraBinningFactor (2 on 48MP cfg[2], else 0) */
+    /* SensorCropRect {i32 x, y, u32 w, h} (H16ISP 0x24ec73848): the area the configuration reads, on the grid of
+     * SensorDimensions (0x010d +0x132). CMCapture 0x1b0a0bd08 divides the widths of these rectangles by each other. */
+    const uint32_t dim_w = kV57SensorDimW[sid], dim_h = kV57SensorDimH[sid];
+    const uint32_t div    = (spec->full_width > dim_w) ? 2U : 1U;
+    const uint32_t area_w = spec->full_width / div, area_h = spec->full_height / div;
+    wr_u32(b, 0xA8U, (dim_w - area_w) / 2U);
+    wr_u32(b, 0xACU, (dim_h - area_h) / 2U);
+    wr_u32(b, 0xB0U, area_w);
+    wr_u32(b, 0xB4U, area_h);
     /* +0xd0 (w52) intentionally 0: linear uncompressed 420f/420v/BGRA (no Apple tile compression). */
     return 1;
 }
