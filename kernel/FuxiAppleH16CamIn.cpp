@@ -68,6 +68,15 @@ extern uint64_t native_legacy_surface_stride(OSObject *surface);
 extern uint32_t native_legacy_surface_format(OSObject *surface);
 extern uint32_t native_legacy_surface_planes(OSObject *surface);
 
+/* IOSurface's call after a device has written a surface: it advances the seed that the surface's users compare
+ * (IOSurfaceGetSeed) unless options has bit 0. AppleH16CameraInterface makes it for its buffers in 24A446
+ * (0xfffffe000a336048). The board's binding overrides this. */
+__attribute__((weak, noinline)) IOReturn native_legacy_surface_device_unlock(OSObject *surface, uint32_t options)
+{
+    (void)surface; (void)options;
+    return kIOReturnUnsupported;
+}
+
 /* Optional V57AP planar IOSurface getters (overridden by strong board fixture symbols). */
 #ifndef QCOM_CAM_HOST_PLANE_GETTERS_DEFINED
 __attribute__((weak, noinline)) uint64_t fuxi_surface_plane_offset(OSObject *surface, uint32_t plane)
@@ -1115,6 +1124,14 @@ class AppleH16CamIn : public IOService {
         return false;
     }
 
+    OSObject *retainWrittenLocked(uint32_t pm_idx, uint32_t surface_id, task_t task) {
+        if (pm_idx >= kPreMapCap) return nullptr;
+        PreMappedSurface &pm = fPreMapped[pm_idx];
+        if (!pm.in_use || pm.surface_id != surface_id || pm.owner_task != task || !pm.surface) return nullptr;
+        pm.surface->retain();
+        return pm.surface;
+    }
+
     bool releasePreMapDmaLocked(uint32_t pm_idx, uint32_t surface_id, task_t task, DetachedSurface *out_det) {
         if (pm_idx >= kPreMapCap) return false;
         PreMappedSurface &pm = fPreMapped[pm_idx];
@@ -1356,6 +1373,7 @@ class AppleH16CamIn : public IOService {
         bool found = false;
         DetachedSurface deferred_det[2]{};
         uint32_t deferred_cnt = 0U;
+        OSObject *written[2]{};
 
         IOLockLock(fLock);
         for (uint32_t i = 0U; i < kPendingBufCap; ++i) {
@@ -1410,6 +1428,10 @@ class AppleH16CamIn : public IOService {
                     memcpy(job.meta_async_ref, mi.async_ref, sizeof(job.meta_async_ref));
                 }
             }
+            if (status == 0) {
+                written[0] = retainWrittenLocked(job.px_premap_idx, job.px_surface_id, job.owner_task);
+                if (job.has_sec) written[1] = retainWrittenLocked(job.sec_premap_idx, job.sec_surface_id, job.owner_task);
+            }
             if (releasePreMapDmaLocked(job.px_premap_idx, job.px_surface_id,
                                        job.owner_task, &deferred_det[deferred_cnt])) {
                 deferred_cnt++;
@@ -1423,6 +1445,13 @@ class AppleH16CamIn : public IOService {
         IOLockUnlock(fLock);
 
         if (!found) return;
+
+        /* The client hears of the frame below: by then the surfaces say that their content is new. */
+        for (OSObject *surface : written) {
+            if (!surface) continue;
+            (void)native_legacy_surface_device_unlock(surface, 0U);
+            surface->release();
+        }
 
         const IOReturn io_st = (status == 0) ? kIOReturnSuccess : kIOReturnAborted;
         /* Per-channel monotonic sequence counter (H16ISP FrameDoneMetaHelper 0x24ebfe4ec:
