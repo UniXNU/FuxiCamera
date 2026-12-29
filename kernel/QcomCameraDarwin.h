@@ -8,6 +8,7 @@
 #include "QcomCamPipeline.h"
 
 #ifdef __cplusplus
+class IOMemoryDescriptor;
 extern "C" {
 #endif
 
@@ -238,6 +239,17 @@ void     qcom_camera_get_hw_telemetry(QcomCamHwTelemetry *out);
 void     qcom_camera_get_hw_debug(QcomCamHwDebug *out, uint32_t out_isr[4]);
 void     qcom_camera_get_hw_fault(QcomCamHwFaultDiag *out);
 uint32_t qcom_camera_hw_process_pending(void);
+
+/* ---- JPEG encoder core (cam-jpeg=1, or `camdbg jpeg 1`), for the VideoToolbox host in drivers/QcomIris ---- */
+/* 1 when encode requests are served. The core has power only while a stream runs. */
+int      qcom_camera_jpeg_available(void);
+#ifdef __cplusplus
+/* One NV12 image (Cb first, both planes of the same stride) from src into dst as a complete baseline JPEG file, 4:2:0. quant is
+ * the luma and then the chroma table, 64 entries each, by rows. Returns an IOReturn; kIOReturnOverrun: dst is too small. */
+int      qcom_camera_jpeg_encode(IOMemoryDescriptor *src, uint32_t width, uint32_t height, uint32_t stride,
+                                 uint64_t luma_offset, uint64_t chroma_offset, const uint16_t quant[128],
+                                 IOMemoryDescriptor *dst, uint32_t *out_bytes);
+#endif
 
 #ifdef __cplusplus
 }
