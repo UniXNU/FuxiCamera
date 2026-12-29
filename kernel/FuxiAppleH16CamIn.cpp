@@ -44,6 +44,9 @@
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
 #include <string.h>
+#include <sys/fcntl.h>
+#include <sys/uio.h>
+#include <sys/vnode.h>
 
 extern "C" {
 #include "FuxiAppleH16Abi.h"
@@ -2475,7 +2478,28 @@ public:
         return n;
     }
 
+    /* Lens positions and focal lengths of this phone. The data volume is mounted when the first client opens the camera. */
+    void loadCalibration() {
+        static const char kPath[] = "/private/var/ngpu/camera-calibration.bin";
+        if (fCtrl->has_calibration != 0U) return;
+        uint8_t data[FUXI_H16_CALIBRATION_BYTES];
+        vfs_context_t ctx = vfs_context_kernel();
+        vnode_t vp = nullptr;
+        int err = vnode_open(kPath, FREAD | O_NOFOLLOW | O_NONBLOCK, 0, 0, &vp, ctx);
+        if (err != 0) return;
+        int resid = 0;
+        err = vn_rdwr(UIO_READ, vp, reinterpret_cast<caddr_t>(data), static_cast<int>(sizeof(data)), 0, UIO_SYSSPACE,
+                      IO_NODELOCKED, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
+        vnode_close(vp, FREAD, ctx);
+        if (err == 0) {
+            CtrlLockGuard cg(this);
+            err = fuxi_h16_ctrl_set_calibration(fCtrl, data, sizeof(data) - static_cast<size_t>(resid));
+        }
+        IOLog("[fuxi-h16] lens calibration %s\n", (err == 0) ? "loaded" : "file is not valid");
+    }
+
     IOReturn handlePowerOn(uint32_t *out_epoch) {
+        loadCalibration();
         IOLockLock(fCtrlLock);
         uint32_t epoch = 0U;
         const int32_t rc = fuxi_h16_ctrl_power_on(fCtrl, &epoch);

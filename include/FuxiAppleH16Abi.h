@@ -984,6 +984,20 @@ typedef struct FuxiH16ChState {
     FuxiH16PropEntry props[FUXI_H16_MAX_PROPS_PER_CH];
 } FuxiH16ChState;
 
+/* Position of a rear camera in the wide camera and its focal length, from the factory calibration of this phone. The file is
+ * written by scripts/stage-cmcapture-v57.py --driver-calibration of UniXNU-fuxi: four words (magic, version 1, length and
+ * sum of the words that follow) and one record each for the wide, the ultra wide and the telephoto camera. */
+#define FUXI_H16_CALIBRATION_MAGIC   0x434C5846U /* "FXLC" */
+#define FUXI_H16_CALIBRATION_LENSES  3U
+#define FUXI_H16_CALIBRATION_HEADER  16U
+typedef struct FuxiH16LensCalibration {
+    int32_t  focal_q16;     /* mm Q16.16 */
+    uint32_t pad;
+    uint64_t pose[12];      /* 3x4 [R | t] row by row, IEEE-754 float64, mm */
+} FuxiH16LensCalibration;
+#define FUXI_H16_CALIBRATION_BYTES \
+    (FUXI_H16_CALIBRATION_HEADER + FUXI_H16_CALIBRATION_LENSES * (uint32_t)sizeof(FuxiH16LensCalibration))
+
 typedef struct FuxiH16Controller {
     FuxiH16Ops       ops;
     uint32_t         platform_id;
@@ -993,6 +1007,8 @@ typedef struct FuxiH16Controller {
     uint8_t          tele_enabled;       /* Default 0 on plat=0x63, 1 on 0x61/0x62/0x45/0x42 */
     uint8_t          tele_too_close;     /* The subject is nearer than the telephoto can focus */
     uint8_t          tele_too_dark;      /* The scene is too dark for the telephoto */
+    uint8_t          has_calibration;    /* calibration[] is valid */
+    FuxiH16LensCalibration calibration[FUXI_H16_CALIBRATION_LENSES];
     uint8_t          front_af_dt;        /* SEL 83 DT /product/camera/front-auto-focus */
     uint8_t          preloaded_dt;       /* SEL 15 +0x14 DT /arm-io/isp/pre-loaded */
     uint8_t          powered_on;
@@ -1156,6 +1172,8 @@ uint32_t fuxi_h16_format_sel_errs(const FuxiH16Controller *ctrl, char *out, size
 uint16_t fuxi_h16_fill_shared_raw_pool_info(const FuxiH16Controller *ctrl, uint8_t *buf, uint32_t size);
 
 /* ---- Pure-C V57AP Protocol Controller (tested end-to-end on host + used in kernel) ---- */
+/* Takes the content of a calibration file. Returns 0, or -1 for a file that is not one. */
+int      fuxi_h16_ctrl_set_calibration(FuxiH16Controller *ctrl, const uint8_t *data, size_t len);
 void     fuxi_h16_ctrl_init(FuxiH16Controller *ctrl, uint32_t plat_id, int tele_override,
                             const FuxiH16Ops *ops);
 int32_t  fuxi_h16_ctrl_power_on(FuxiH16Controller *ctrl, uint32_t *out_epoch);

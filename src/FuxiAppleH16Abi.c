@@ -2002,6 +2002,40 @@ static void ctrl_apply_wide_zoom(FuxiH16Controller *ctrl, uint16_t zoom_q8)
     }
 }
 
+static const FuxiH16LensCalibration *ctrl_calibration(const FuxiH16Controller *ctrl, QcomCamSensorId phys)
+{
+    if (ctrl->has_calibration == 0U) return NULL;
+    switch (phys) {
+    case QCOM_CAM_REAR_MAIN:  return &ctrl->calibration[0];
+    case QCOM_CAM_REAR_ULTRA: return &ctrl->calibration[1];
+    case QCOM_CAM_REAR_TELE:  return &ctrl->calibration[2];
+    default:                  return NULL;
+    }
+}
+
+int fuxi_h16_ctrl_set_calibration(FuxiH16Controller *ctrl, const uint8_t *data, size_t len)
+{
+    const size_t body = FUXI_H16_CALIBRATION_BYTES - FUXI_H16_CALIBRATION_HEADER;
+    if (ctrl == NULL || data == NULL || len != FUXI_H16_CALIBRATION_BYTES) return -1;
+    if (rd_u32(data, 0U) != FUXI_H16_CALIBRATION_MAGIC || rd_u32(data, 4U) != 1U || rd_u32(data, 8U) != body) return -1;
+    uint32_t sum = 0U;
+    for (size_t i = 0U; i < body; i += 4U) sum += rd_u32(data, FUXI_H16_CALIBRATION_HEADER + i);
+    if (sum != rd_u32(data, 12U)) return -1;
+    memcpy(ctrl->calibration, data + FUXI_H16_CALIBRATION_HEADER, body);
+    ctrl->has_calibration = 1U;
+    return 0;
+}
+
+/* 3x4 matrix of float64 at off: the position of the camera in the wide camera, or the identity without a calibration. */
+static void ctrl_write_pose(const FuxiH16Controller *ctrl, uint32_t ch, uint8_t *buf, size_t off)
+{
+    QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
+    const FuxiH16LensCalibration *cal = fuxi_h16_channel_to_sensor(ch, &sid, NULL) ? ctrl_calibration(ctrl, sid) : NULL;
+    for (uint32_t i = 0U; i < 12U; ++i) {
+        wr_u64(buf, off + i * 8U, (cal != NULL) ? cal->pose[i] : ((i % 5U == 0U) ? FUXI_H16_F64_ONE : 0ULL));
+    }
+}
+
 void fuxi_h16_ctrl_init(FuxiH16Controller *ctrl, uint32_t plat_id, int tele_override,
                         const FuxiH16Ops *ops)
 {
@@ -2285,10 +2319,12 @@ static void ctrl_frame_part_q16(const FuxiH16ChState *cs, uint32_t ch, uint16_t 
 /* Focal length in mm Q16.16 that gives the focal length of this readout in pixels when divided by the reported PixelSize.
  * The 16:9 readouts of the wide camera cover more or less of the sensor than the 4:3 one in the same frame width. The
  * enlargement of the 2x readout is reported as zoom, so it does not count here. */
-static int32_t ctrl_pinhole_q16(const FuxiH16ChState *cs, uint32_t ch, QcomCamSensorId phys, const QcomCamSensorModeDesc *md,
-                                uint32_t part_q16)
+static int32_t ctrl_pinhole_q16(const FuxiH16Controller *ctrl, uint32_t ch, QcomCamSensorId phys,
+                                const QcomCamSensorModeDesc *md, uint32_t part_q16)
 {
-    const int32_t f = kV57FocalMmQ16[phys];
+    const FuxiH16ChState *cs = &ctrl->ch[ch];
+    const FuxiH16LensCalibration *cal = ctrl_calibration(ctrl, phys);
+    const int32_t f = (cal != NULL) ? cal->focal_q16 : kV57FocalMmQ16[phys];
     QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
     uint32_t cnt = 0U;
     const FuxiH16V57CfgSpec *tbl = fuxi_h16_channel_to_sensor(ch, &sid, NULL) ? v57_cfg_table(sid, &cnt) : NULL;
@@ -4003,20 +4039,16 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             wr_u64(buf, 0x1CU, valid_rad);
             wr_u32(buf, 0x890U, cx_f32);
             wr_u32(buf, 0x894U, cy_f32);
-            wr_u64(buf, 0x8B8U, FUXI_H16_F64_ONE); /* r00 = 1.0 */
-            wr_u64(buf, 0x8E0U, FUXI_H16_F64_ONE); /* r11 = 1.0 */
-            wr_u64(buf, 0x908U, FUXI_H16_F64_ONE); /* r22 = 1.0 */
+            ctrl_write_pose(ctrl, gdc_ch, buf, 0x8B8U);
         } else {
             cisp_status = FUXI_H16_CISP_STATUS_ERROR;
             cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
         }
         break;
-    case FUXI_CISP_CMD_CAMERA_VIEW_MATRIX_GET: /* 0x7005 (0x70 = 112 B, row-major 3x4 f64 identity) */
+    case FUXI_CISP_CMD_CAMERA_VIEW_MATRIX_GET: /* 0x7005 (0x70 = 112 B, row-major 3x4 f64) */
         if (size >= 0x70U) {
             memset(buf + 0x10U, 0, (size_t)(size - 0x10U));
-            wr_u64(buf, 0x10U, FUXI_H16_F64_ONE); /* r00 = 1.0 */
-            wr_u64(buf, 0x38U, FUXI_H16_F64_ONE); /* r11 = 1.0 */
-            wr_u64(buf, 0x60U, FUXI_H16_F64_ONE); /* r22 = 1.0 */
+            ctrl_write_pose(ctrl, ch, buf, 0x10U);
         } else {
             cisp_status = FUXI_H16_CISP_STATUS_ERROR;
             cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
@@ -4509,7 +4541,7 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
     snap.frame_height      = frame[1];
     snap.frame_w_q16       = part[0];
     snap.frame_h_q16       = part[1];
-    snap.pinhole_f_q16     = ctrl_pinhole_q16(cs, ch, phys, md, part[0]);
+    snap.pinhole_f_q16     = ctrl_pinhole_q16(ctrl, ch, phys, md, part[0]);
     if (frame[0] != 0U && frame[1] != 0U) {
         ctrl_output_rect(frame, part, snap.out_width, snap.out_height, snap.crop);
         ctrl_output_rect(frame, part, sec_w, sec_h, snap.sec_crop);
