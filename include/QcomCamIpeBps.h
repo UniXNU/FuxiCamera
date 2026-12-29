@@ -876,6 +876,9 @@ void     qcom_cam_ipe_tnr_ring_bind(const QcomCamIpeTnrRing *ring, QcomCamIpeFra
 void     qcom_cam_ipe_tnr_ring_advance(QcomCamIpeTnrRing *ring);
 
 int      qcom_cam_ipe_build_config_io(const QcomCamIpeMultiOutCfg *cfg, QcomCamIpeConfigIo *out_cfg);
+/* 1 when the IPE can fill an out_w x out_h surface from an in_w x in_h input. Reduction always works; a larger
+ * surface needs the stripes of the official library (QcomCamIpeStillStripes.h). */
+int      qcom_cam_ipe_output_supported(uint32_t in_w, uint32_t in_h, uint32_t out_w, uint32_t out_h, uint32_t format);
 int      qcom_cam_ipe_build_iq_blob(const QcomCamIpeIqParams *params, const QcomCamIpeMultiOutCfg *mo,
                                     QcomCamIpeIqSettingsBlob *out_blob);
 int      qcom_cam_ipe_build_frame_process(const QcomCamIpeMultiOutCfg *mo,

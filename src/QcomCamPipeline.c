@@ -1723,6 +1723,12 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
          target->app_y_iova | target->app_uv_iova) >= QCOM_CAM_SMMU_ICP_VA_LIMIT) {
         return -7;
     }
+    if (!qcom_cam_ipe_output_supported(hw->tp10_layout.width, hw->tp10_layout.height, target->width, target->height,
+                                       qcom_cam_px_is_tp10(target->pixel_format) ? QCOM_CAM_ICP_FMT_LINEAR_TP_10
+                                       : qcom_cam_px_is_p010(target->pixel_format) ? QCOM_CAM_ICP_FMT_LINEAR_P010
+                                                                                   : QCOM_CAM_ICP_FMT_LINEAR_NV12)) {
+        return -10;
+    }
     const int cfg_rc = pipeline_ensure_ipe_configured(p, idx, target, use_bps_tp10);
     __atomic_store_n(&p->dbg_ipe_cfg_rc, (int32_t)cfg_rc, __ATOMIC_RELAXED);
     __atomic_add_fetch(&p->dbg_ipe_cfg_cnt, 1U, __ATOMIC_RELAXED);
@@ -1759,11 +1765,9 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     const uint32_t in_full_h = hw->tp10_layout.height ? hw->tp10_layout.height : m->raw_height;
     uint32_t pass_w = in_full_w ? in_full_w : target->width;
     uint32_t pass_h = in_full_h ? in_full_h : target->height;
-    /* The output scalers only reduce. For a larger surface (4224x3024 stills) the ICA enlarges to its size. */
-    if (target->width > pass_w || target->height > pass_h) {
-        pass_w = target->width;
-        pass_h = target->height;
-    }
+    /* A surface larger than the input (4224x3024 stills): the ICA window crops to its shape and the upscaler behind
+     * the LTM enlarges, so the passes keep the size of the input. */
+    const int enlarge = (target->width > pass_w || target->height > pass_h) ? 1 : 0;
     pass_w = (pass_w + 1U) & ~1U;
     pass_h = (pass_h + 1U) & ~1U;
 
@@ -1797,8 +1801,8 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         const uint64_t src_h   = turned ? wcfg.in_w : wcfg.in_h;
         const uint64_t out_x_h = (uint64_t)target->width * src_h;
         const uint64_t src_x_h = src_w * (uint64_t)target->height;
-        wcfg.crop_x_q16 = (out_x_h < src_x_h) ? (uint32_t)((out_x_h << 16) / src_x_h) : 65536U;
-        wcfg.crop_y_q16 = (out_x_h > src_x_h) ? (uint32_t)((src_x_h << 16) / out_x_h) : 65536U;
+        wcfg.crop_x_q16 = (!enlarge && out_x_h < src_x_h) ? (uint32_t)((out_x_h << 16) / src_x_h) : 65536U;
+        wcfg.crop_y_q16 = (!enlarge && out_x_h > src_x_h) ? (uint32_t)((src_x_h << 16) / out_x_h) : 65536U;
     }
 
     /* SOF of the frame in this TP10 slot. By now the CSID may have latched the next one. */
@@ -1877,7 +1881,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         arr_ica->numPrograms            = 1U;
         arr_ica->programs[0].base       = hw->bufs.icp_work_iova + off_cdm_ica;
         arr_ica->programs[0].lenAndReserved = QCOM_CAM_ICP_CDM_PACK_LEN(qcom_cam_cdm_buf_bytes(&ica_cbuf));
-        arr_ica->programs[0].programType = (dbgf_ipe & QCOM_CAM_DBG_IPE_ICA_SKIP)
+        arr_ica->programs[0].programType = ((dbgf_ipe & QCOM_CAM_DBG_IPE_ICA_SKIP) || enlarge) /* R26: SKIP without a grid */
                                                ? QCOM_CAM_ICP_PROG_SKIP
                                                : QCOM_CAM_ICP_PROG_IPE_ICA1_LUT;
         arr_ica->programs[0].uID        = 0U;
@@ -2233,6 +2237,13 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
                                          QCOM_CAM_ICPW_CAP_IPE_STRIPE,
                                          &stripe_bytes, &full_stripes) != 0) {
         return -4;
+    }
+    if (enlarge) {
+        /* ica1Parameters.zoomWindow: the part of the input the surface shows, ispConfig.zoom.outCrop[0][display] */
+        const QcomCamIpeStripingOutMultiFrame *mf =
+            (const QcomCamIpeStripingOutMultiFrame *)(const void *)(hw->bufs.icp_work_va + off_stripe);
+        const uint32_t *crop = (const uint32_t *)(const void *)(mf->ispConfig + 0x12CU);
+        for (uint32_t k = 0U; k < 6U; k++) iq_blob->words[k] = crop[k];
     }
     if ((dbgf_ipe & QCOM_CAM_DBG_IPE_OLD_MNDS) != 0U) {
         QcomCamIpeStripingOutMultiFrame *mf = (QcomCamIpeStripingOutMultiFrame *)(void *)(hw->bufs.icp_work_va + off_stripe);
