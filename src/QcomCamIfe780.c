@@ -3020,7 +3020,7 @@ int qcom_cam_ife780_emit_bg_stats(QcomCamCdmBuf *buf, const QcomCamIfe780BgCfg *
     const uint32_t h_off = (cfg->mod_base == IFE780_STATS_TINTLESS_BG_CFG)
                                ? ((uint32_t)cfg->h_offset & 0x3FFEU)
                                : ((uint32_t)cfg->h_offset & 0x3FFFU);
-    const uint32_t sat18 = ((uint32_t)(cfg->sat_thresh_14b ? cfg->sat_thresh_14b : 15424U) << 4) & 0x3FFFFU;
+    const uint32_t sat18 = (cfg->sat_thresh_18b ? cfg->sat_thresh_18b : IFE780_BG_SAT_FIRST) & 0x3FFFFU;
 
     /* Exact camera.qcom.so camxifeaecbestats17titan680 / camxifeawbbgstats17titan680 order:
      *   +0x0C x5 -> +0x20 x10 -> +0x08 x1 -> +0x04 x1 -> +0x00 (MODULE_CFG) x1 LAST!
@@ -3508,7 +3508,7 @@ static void ife780_unpack_bg_cell(const void *buf, uint32_t idx, int extended,
 }
 
 int qcom_cam_ife780_parse_aec_be(const void *buf, uint32_t h_num, uint32_t v_num,
-                                 int extended, QcomCamIfe780AecBeParsed *out)
+                                 int extended, uint32_t shift, QcomCamIfe780AecBeParsed *out)
 {
     if (!buf || !out || h_num == 0U || v_num == 0U ||
         h_num > IFE780_BG_MAX_H_NUM || v_num > IFE780_BG_MAX_V_NUM) {
@@ -3539,24 +3539,22 @@ int qcom_cam_ife780_parse_aec_be(const void *buf, uint32_t h_num, uint32_t v_num
             const uint32_t gc = grc + gbc;
             if (rc == 0U || gc == 0U || bc == 0U) continue;
 
-            /* Live Titan 780 silicon proof (live WM[11] readback max = 61282 = 0xEF62 <= 0xF000):
-             * AEC_BE (WM[11]) accumulates 16-bit [0..61440] Bayer pixels; shift >> 6 to 10-bit [0..1023]! */
-            const uint32_t r_avg = ife780_clamp_u32((uint32_t)((rs / (uint64_t)rc) >> 6), 0U, 1023U);
-            const uint32_t g_avg = ife780_clamp_u32((uint32_t)(((grs + gbs) / (uint64_t)gc) >> 6), 0U, 1023U);
-            const uint32_t b_avg = ife780_clamp_u32((uint32_t)((bs / (uint64_t)bc) >> 6), 0U, 1023U);
+            const uint32_t r_avg = ife780_clamp_u32((uint32_t)((rs / (uint64_t)rc) >> shift), 0U, 1023U);
+            const uint32_t g_avg = ife780_clamp_u32((uint32_t)(((grs + gbs) / (uint64_t)gc) >> shift), 0U, 1023U);
+            const uint32_t b_avg = ife780_clamp_u32((uint32_t)((bs / (uint64_t)bc) >> shift), 0U, 1023U);
             const uint32_t y10   = ife780_clamp_u32((r_avg * 306U + g_avg * 601U + b_avg * 116U + 512U) >> 10, 0U, 1023U);
 
             const uint32_t ae_c = (h * QCOM_CAM_AE_GRID_W) / h_num;
             const uint32_t gidx = ae_r * QCOM_CAM_AE_GRID_W + ae_c;
             grid_sum[gidx] += (y10 >> 2);
             grid_sum16[gidx] += ((uint32_t)(rs / (uint64_t)rc) * 306U + (uint32_t)((grs + gbs) / (uint64_t)gc) * 601U +
-                                 (uint32_t)(bs / (uint64_t)bc) * 116U) >> 10;
+                                 (uint32_t)(bs / (uint64_t)bc) * 116U) >> (shift + 4U);
             grid_cnt[gidx]++;
 
             hist64[y10 >> 4]++;
             total_y10 += (uint64_t)y10;
             total_cells++;
-            if (y10 >= 964U) sat_cells++;
+            if (y10 >= (IFE780_AEC_SAT_FRONT >> IFE780_BG_SHIFT_10BIT)) sat_cells++;
         }
     }
 
@@ -3611,7 +3609,7 @@ uint32_t qcom_cam_ife780_saturated_cells(const void *buf, uint32_t h_num, uint32
 }
 
 int qcom_cam_ife780_parse_awb_bg(const void *buf, uint32_t h_num, uint32_t v_num,
-                                 int extended, const QcomCamIspConfig *cfg, QcomCamCompactStats *out_stats)
+                                 int extended, uint32_t shift, const QcomCamIspConfig *cfg, QcomCamCompactStats *out_stats)
 {
     if (!buf || !out_stats || h_num == 0U || v_num == 0U ||
         h_num > IFE780_BG_MAX_H_NUM || v_num > IFE780_BG_MAX_V_NUM) {
@@ -3642,11 +3640,9 @@ int qcom_cam_ife780_parse_awb_bg(const void *buf, uint32_t h_num, uint32_t v_num
             const uint32_t gc = grc + gbc;
             if (rc == 0U || gc == 0U || bc == 0U) continue;
 
-            /* Live Titan 780 silicon proof: AWB_BG (WM[14]) accumulates 16-bit [0..61440] Bayer pixels
-             * matching AEC_BE (WM[11]); shift >> 6 to 10-bit [0..1023] before saturation gating. */
-            const uint32_t rr = (uint32_t)((rs / (uint64_t)rc) >> 6);
-            const uint32_t gg = (uint32_t)(((grs + gbs) / (uint64_t)gc) >> 6);
-            const uint32_t bb = (uint32_t)((bs / (uint64_t)bc) >> 6);
+            const uint32_t rr = (uint32_t)((rs / (uint64_t)rc) >> shift);
+            const uint32_t gg = (uint32_t)(((grs + gbs) / (uint64_t)gc) >> shift);
+            const uint32_t bb = (uint32_t)((bs / (uint64_t)bc) >> shift);
 
             out_stats->raw_sum_r += (uint64_t)rr;
             out_stats->raw_sum_g += (uint64_t)gg;
@@ -3657,8 +3653,18 @@ int qcom_cam_ife780_parse_awb_bg(const void *buf, uint32_t h_num, uint32_t v_num
             total_g += (uint64_t)ife780_clamp_u32(gg, 0U, 1023U);
             total_cnt++;
             out_stats->hist64[y10 >> 4]++;
-            out_stats->bg_valid_zones += (uint32_t)qcom_cam_awb_frame_cell(awb, rs, grs + gbs, bs, rc, gc, bc);
-            if (rr >= 964U || gg >= 964U || bb >= 964U) {
+            /* SFStatScrV1 leaves a cell out by its share of saturated pixels: it gets the first half of the cell only */
+            uint64_t ws[4] = { rs, grs, gbs, bs };
+            uint32_t wc[4] = { rc, grc, gbc, bc };
+            for (uint32_t k = 0U; extended != 0 && k < 4U; k++) {
+                const uint64_t u = ((const QcomCamIfe780BgExtendedCell *)buf)[v * h_num + h].unsat[k];
+                ws[k] = u & 0x3FFFFFFFFULL;
+                wc[k] = (uint32_t)(u >> 48);
+            }
+            out_stats->bg_valid_zones += (uint32_t)qcom_cam_awb_frame_cell(awb, ws[0], ws[1] + ws[2], ws[3], wc[0],
+                                                                          wc[1] + wc[2], wc[3], shift);
+            const uint32_t white = IFE780_AWB_SAT_FRONT >> IFE780_BG_SHIFT_10BIT;
+            if (rr >= white || gg >= white || bb >= white) {
                 sat_cnt++;
                 continue;
             }

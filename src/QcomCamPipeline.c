@@ -535,8 +535,9 @@ static void pipeline_pack_stream_luts(QcomCamPipeline *p, uint32_t idx)
     uint32_t *gam_r = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_R / 4U);
     uint32_t *gam_g = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_G / 4U);
     uint32_t *gam_b = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_B / 4U);
-    hw->ife_gamma = ((__atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE) & QCOM_CAM_IQ_IFE_GAMMA) != 0U)
-                        ? QCOM_CAM_IFE_GAMMA_OFFICIAL : QCOM_CAM_IFE_GAMMA_DISPLAY;
+    const int level16 = ((__atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE) & QCOM_CAM_IQ_LEVEL_16BIT) != 0U) ? 1 : 0;
+    hw->ife_gamma = level16 ? QCOM_CAM_IFE_GAMMA_DISPLAY : QCOM_CAM_IFE_GAMMA_OFFICIAL;
+    hw->bg_shift  = level16 ? 6U : IFE780_BG_SHIFT_10BIT;
     qcom_cam_ife780_pack_gamma151_lut(s->sensor_id, hw->ife_gamma, gam_r);
     memcpy(gam_g, gam_r, IFE780_GAMMA151_DMI_BYTES);
     memcpy(gam_b, gam_r, IFE780_GAMMA151_DMI_BYTES);
@@ -1316,7 +1317,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
 
             /* Live Titan 780 silicon proof (H16CamHw17 0x059a/0x0b8b & imx800_preview 0xB860=0xFFFF0201):
              * AEC_BE & AWB_BG grid dimensions are in full sensor pixels and hardware ALWAYS emits 80-byte
-             * 64-bit/ch cells ([33:0]=14b sum, [63:48]=16b quad count). Clamp rgn_w/h <= 510 even. */
+             * 64-bit/ch cells ([33:0]=sum of 18-bit pixels, [63:48]=16b quad count). Clamp rgn_w/h <= 510 even. */
             uint32_t aec_rw = (st_w / QCOM_CAM_AE_GRID_W) & ~1U;
             uint32_t aec_rh = (in_h / QCOM_CAM_AE_GRID_H) & ~1U;
             if (aec_rw > 510U) aec_rw = 510U;
@@ -1333,7 +1334,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             aec_cfg.v_num          = QCOM_CAM_AE_GRID_H;
             aec_cfg.rgn_width      = (uint16_t)aec_rw;
             aec_cfg.rgn_height     = (uint16_t)aec_rh;
-            aec_cfg.sat_thresh_14b = 15424U;
+            aec_cfg.sat_thresh_18b = (s->sensor_id == QCOM_CAM_FRONT) ? IFE780_AEC_SAT_FRONT : IFE780_AEC_SAT_REAR;
             aec_cfg.dma_iova       = hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_AEC_BE;
             if (aec_cfg.rgn_width >= 2U && aec_cfg.rgn_height >= 2U) {
                 (void)qcom_cam_ife780_emit_bg_stats(&cbuf, &aec_cfg);
@@ -1355,7 +1356,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             awb_cfg.v_num          = QCOM_CAM_BG_GRID_H;
             awb_cfg.rgn_width      = (uint16_t)awb_rw;
             awb_cfg.rgn_height     = (uint16_t)awb_rh;
-            awb_cfg.sat_thresh_14b = 15424U;
+            awb_cfg.sat_thresh_18b = (s->sensor_id == QCOM_CAM_FRONT) ? IFE780_AWB_SAT_FRONT : IFE780_AWB_SAT_REAR;
             s->isp_cfg.awb_region_px = awb_rw * awb_rh;
             awb_cfg.dma_iova       = hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_AWB_BG;
             if (awb_cfg.rgn_width >= 2U && awb_cfg.rgn_height >= 2U) {
@@ -2895,11 +2896,14 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t 
     const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
     if (!m || !hw->bufs.stats_va || hw->bufs.stats_bytes < QCOM_CAM_STATS_SLAB_BYTES) return;
 
+    const uint32_t bg_shift = hw->bg_shift ? hw->bg_shift : IFE780_BG_SHIFT_10BIT;
+    s->ae.luma_shift = (uint8_t)(IFE780_BG_SHIFT_10BIT - bg_shift);
+
     /* 1. Hardware AEC_BE (WM[11]) -> unified N+2 AE controller (80-byte unsaturated + saturated cells) */
     QcomCamIfe780AecBeParsed aec;
     if ((groups & (1U << IFE780_COMP_GRP_STATS_BE0)) != 0U &&
         qcom_cam_ife780_parse_aec_be(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AEC_BE,
-                                     QCOM_CAM_AE_GRID_W, QCOM_CAM_AE_GRID_H, 1, &aec) == 0 && aec.valid) {
+                                     QCOM_CAM_AE_GRID_W, QCOM_CAM_AE_GRID_H, 1, bg_shift, &aec) == 0 && aec.valid) {
         s->last_metrics.avg_luma10    = aec.avg_luma10;
         s->last_metrics.p05_luma8     = aec.p05_luma8;
         s->last_metrics.p98_luma8     = aec.p98_luma8;
@@ -2929,7 +2933,7 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t 
     /* 2. Hardware AWB_BG (WM[14]) -> multi-zone Chromatix AWB (80-byte unsaturated + saturated cells) */
     if ((groups & (1U << IFE780_COMP_GRP_STATS_BG)) != 0U &&
         qcom_cam_ife780_parse_awb_bg(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AWB_BG,
-                                     QCOM_CAM_BG_GRID_W, QCOM_CAM_BG_GRID_H, 1, &s->isp_cfg, &s->last_stats) == 0) {
+                                     QCOM_CAM_BG_GRID_W, QCOM_CAM_BG_GRID_H, 1, bg_shift, &s->isp_cfg, &s->last_stats) == 0) {
         uint32_t sat_pct = 0U, sat_cells = 0U;
         s->af.spotlight = (qcom_cam_af_spotlight_limits(&s->af, s->ae.lux_idx, &sat_pct, &sat_cells) &&
                            qcom_cam_ife780_saturated_cells(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AWB_BG, QCOM_CAM_BG_GRID_W,

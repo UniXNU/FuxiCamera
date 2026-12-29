@@ -250,7 +250,8 @@ extern "C" {
 #define QCOM_CAM_IQ_ASF_GEOMETRY      (1U << 7)  /* ASF centre, radius scale and anchors for the IPE input size */
 #define QCOM_CAM_IQ_STILL_TONE_MAPPED (1U << 13) /* still frames tone mapped although iOS asks for a linear encoding */
 #define QCOM_CAM_IQ_STILL_ANR         (1U << 14) /* noise reduction on in linear still frames that ask for none */
-#define QCOM_CAM_IQ_IFE_GAMMA         (1U << 15) /* next stream start: gamma15_ife_v2 in the IFE */
+#define QCOM_CAM_IQ_LEVEL_16BIT       (1U << 15) /* next stream start, for comparison: statistics taken as 16 bits, which exposes
+                                                  * a quarter, and gamma15_ipe_v2 in the IFE */
 #define QCOM_CAM_IQ_HNR               (1U << 16) /* HNR111 on the ultra wide and the telephoto */
 #define QCOM_CAM_IQ_STILL_NO_CURVE    (1U << 17) /* linear still frames without the tone curve of TMC141 in the metadata */
 #define QCOM_CAM_IQ_IFE_GTM           (1U << 18) /* next stream start: GTM131 with a gain of 1.0 */
@@ -683,6 +684,7 @@ typedef struct QcomCamStreamHwState {
     uint8_t                  tnr_active;
     uint32_t                 ife_iq_mask;  /* QCOM_CAM_IQ_IFE_* of the running stream */
     uint32_t                 ife_gamma;    /* QCOM_CAM_IFE_GAMMA_* of the running stream */
+    uint32_t                 bg_shift;     /* BG statistics to 10 bits, IFE780_BG_SHIFT_10BIT */
     QcomCamIpeIoCfg          ipe_cfg;           /* Outputs of the last IPE_CONFIG_IO */
     uint32_t                 icp_ipe_sess;      /* 0xFFFFFFFF = none */
     uint32_t                 icp_bps_sess;      /* 0xFFFFFFFF = none */

@@ -1219,14 +1219,15 @@ static uint32_t awb_hit_groups(const QcomCamAwbZone *z, const int32_t (*v)[6], u
 
 /* Returns 1 when the cell passes SFStatScrV1. */
 int qcom_cam_awb_frame_cell(QcomCamAwbState *awb, uint64_t r_sum, uint64_t g_sum, uint64_t b_sum,
-                            uint32_t r_cnt, uint32_t g_cnt, uint32_t b_cnt)
+                            uint32_t r_cnt, uint32_t g_cnt, uint32_t b_cnt, uint32_t shift)
 {
     if (!awb || r_cnt == 0U || g_cnt == 0U || b_cnt == 0U) return 0;
     QcomCamAwbFrame *f = &awb->frame;
     const QcomCamAwbTuning *t = &kAwbTuning[sensor_idx(f->id)];
 
     /* SFStatScrV1 (0xf37a0): channel averages on the 8-bit scale, share of pixels the statistics left out */
-    const int32_t r = (int32_t)((r_sum << 8) / r_cnt), g = (int32_t)((g_sum << 8) / g_cnt), b = (int32_t)((b_sum << 8) / b_cnt);
+    const uint32_t up = 14U - shift; /* to 8 bits in Q16 */
+    const int32_t r = (int32_t)((r_sum << up) / r_cnt), g = (int32_t)((g_sum << up) / g_cnt), b = (int32_t)((b_sum << up) / b_cnt);
     if (r <= f->scr_min_q16[0] || g <= f->scr_min_q16[1] || b <= f->scr_min_q16[2]) return 0;
     const uint32_t used = r_cnt + g_cnt + b_cnt;
     if (f->region_px > used &&
@@ -1673,7 +1674,7 @@ int qcom_cam_isp_collect_stats_raw10(const uint8_t *raw, uint32_t raw_w, uint32_
             /* The hardware statistics leave saturated pixels out; here such a cell is skipped. */
             if (raw00 < sat_thr && raw01 < sat_thr && raw10 < sat_thr && raw11 < sat_thr) {
                 out_stats->bg_valid_zones += (uint32_t)qcom_cam_awb_frame_cell(
-                    cfg->awb_state, (uint64_t)rr << 6, (uint64_t)gg << 6, (uint64_t)bb << 6, 1U, 1U, 1U);
+                    cfg->awb_state, (uint64_t)rr << 6, (uint64_t)gg << 6, (uint64_t)bb << 6, 1U, 1U, 1U, 6U);
             }
         }
     }
