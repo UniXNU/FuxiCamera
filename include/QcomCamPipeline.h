@@ -111,6 +111,7 @@ extern "C" {
 #define QCOM_CAM_IPE_DMI_OFF_ANR        0x2100U
 #define QCOM_CAM_IPE_DMI_OFF_LTM        0x2800U
 #define QCOM_CAM_IPE_DMI_OFF_ASF        0x4000U
+#define QCOM_CAM_IPE_DMI_OFF_HNR        0x6200U
 
 /* FW-compiled IPE cdmBufferAddress: the firmware writes each frame's hardware command lists here, so every
  * in-flight frame owns a separate buffer. Xiaomi 13 passes 0x80000 per frame at every resolution and keeps a
@@ -249,6 +250,7 @@ extern "C" {
 #define QCOM_CAM_IQ_STILL_TONE_MAPPED (1U << 13) /* still frames tone mapped although iOS asks for a linear encoding */
 #define QCOM_CAM_IQ_STILL_ANR         (1U << 14) /* noise reduction on in linear still frames that ask for none */
 #define QCOM_CAM_IQ_IFE_GAMMA         (1U << 15) /* next stream start: gamma15_ife_v2 in the IFE */
+#define QCOM_CAM_IQ_HNR               (1U << 16) /* HNR111 on the ultra wide and the telephoto */
 #define QCOM_CAM_IQ_CS_MAIN_ONLY      (1U << 12) /* chroma suppression and skin enhancement on IMX800 only */
 #define QCOM_CAM_IQ_IFE_BPCABF        (1U << 8)  /* BPCABF411: defect pixels, Bayer noise */
 #define QCOM_CAM_IQ_IFE_PDPC          (1U << 9)  /* PDPC311: phase pixels */
