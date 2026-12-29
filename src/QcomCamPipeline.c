@@ -1994,7 +1994,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         qcom_cam_ipe_pack_uvgamma101_lut(uvg);
     }
 
-    /* ANR141 and ASF351 registers of this sensor at the current total gain */
+    /* ANR141 and ASF351 settings of this sensor at the current total gain */
     uint32_t lnr_scale[2] = { 0U, 0U };
     const uint32_t iqf       = __atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE);
     const uint32_t gain_node = qcom_cam_iq_gain_node((uint32_t)(((uint64_t)iqp.analog_gain_q8 *
@@ -2022,24 +2022,24 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     memcpy(bl_va + 0x2000U, kFuxiIpeLtmF,  sizeof(kFuxiIpeLtmF));
     memcpy(bl_va + 0x2200U, kFuxiIpeLtm4,  sizeof(kFuxiIpeLtm4));
     memcpy(bl_va + 0x2400U, kFuxiIpeLtm16, sizeof(kFuxiIpeLtm16));
-    /* The tables were compared with captured registers on IMX800 and OV13B10 */
-    const int iq_tuned = ((iqf & QCOM_CAM_IQ_LEGACY) == 0U &&
-                          (s->sensor_id == QCOM_CAM_REAR_MAIN || s->sensor_id == QCOM_CAM_REAR_ULTRA ||
-                           (iqf & QCOM_CAM_IQ_ALL_SENSORS) != 0U)) ? 1 : 0;
-    if (iq_tuned) {
+    if ((iqf & QCOM_CAM_IQ_ANR) != 0U) {
         /* Unpacked in the ASF LUT area, which is written further below */
         uint32_t *anr = (uint32_t *)(void *)(dmi_va + QCOM_CAM_IPE_DMI_OFF_ASF);
         if (qcom_cam_ipe_iq_copy(s->sensor_id, QCOM_CAM_IPE_IQ_ANR_REGS, gain_node, anr,
-                                 3U * QCOM_CAM_IPE_ANR_REGS_WORDS) == 3U * QCOM_CAM_IPE_ANR_REGS_WORDS) {
+                                 3U * QCOM_CAM_IPE_ANR_REGS_WORDS) != 0U) {
             for (uint32_t k = 0U; k < 3U; k++) {
                 memcpy(bl_va + 0x0E00U + k * 0x0600U, &anr[k * QCOM_CAM_IPE_ANR_REGS_WORDS], sizeof(kFuxiIpeAnrF));
             }
         }
-        uint32_t *asf = (uint32_t *)(void *)(bl_va + 0x0400U + sizeof(kFuxiIpePst0)) - QCOM_CAM_IPE_ASF_REGS_WORDS;
-        if (qcom_cam_ipe_iq_copy(s->sensor_id, QCOM_CAM_IPE_IQ_ASF_REGS, gain_node, asf,
-                                 QCOM_CAM_IPE_ASF_REGS_WORDS) == QCOM_CAM_IPE_ASF_REGS_WORDS) {
-            qcom_cam_ipe_asf_geometry(s->sensor_id, pass_w, pass_h, asf);
-        }
+    }
+    uint32_t *asf = (uint32_t *)(void *)(bl_va + 0x0400U + sizeof(kFuxiIpePst0)) - QCOM_CAM_IPE_ASF_REGS_WORDS;
+    if ((iqf & QCOM_CAM_IQ_ASF) != 0U) {
+        (void)qcom_cam_ipe_iq_copy(s->sensor_id, QCOM_CAM_IPE_IQ_ASF_REGS, gain_node, asf, QCOM_CAM_IPE_ASF_REGS_WORDS);
+    }
+    if ((iqf & QCOM_CAM_IQ_ASF_GEOMETRY) != 0U) {
+        qcom_cam_ipe_asf_geometry(s->sensor_id, pass_w, pass_h, asf);
+    }
+    if ((iqf & QCOM_CAM_IQ_LNR_GEOMETRY) != 0U) {
         (void)qcom_cam_ipe_iq_copy(s->sensor_id, QCOM_CAM_IPE_IQ_LNR, gain_node, lnr_scale, 2U);
     }
     /* Append mandatory IPEUVGamma101 (0x01010e08, 512 B) OP_DMI to Pst2 (type=0x12). */
@@ -2096,7 +2096,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         }
         n_ltm = 2U;
     }
-    if ((iqf & QCOM_CAM_IQ_ANR_LUT) != 0U &&
+    if ((iqf & QCOM_CAM_IQ_ANR) != 0U &&
         qcom_cam_ipe_iq_copy(s->sensor_id, QCOM_CAM_IPE_IQ_ANR_LUT, gain_node,
                              (uint32_t *)(void *)(dmi_va + QCOM_CAM_IPE_DMI_OFF_ANR),
                              3U * QCOM_CAM_IPE_ANR_LUT_BYTES / 4U) != 0U) {
@@ -2117,7 +2117,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
                              QCOM_CAM_IPE_2DLUT_BYTES / 4U) != 0U) {
         t_2dlut = 0x13U;
     }
-    if ((iqf & QCOM_CAM_IQ_ASF_LUT) != 0U &&
+    if ((iqf & QCOM_CAM_IQ_ASF) != 0U &&
         qcom_cam_ipe_iq_copy(s->sensor_id, QCOM_CAM_IPE_IQ_ASF_LUT, gain_node,
                              (uint32_t *)(void *)(dmi_va + QCOM_CAM_IPE_DMI_OFF_ASF),
                              QCOM_CAM_IPE_ASF_LUT_BYTES / 4U) != 0U) {
@@ -2195,7 +2195,12 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     QcomCamIpeIqSettingsBlob *iq_blob = (QcomCamIpeIqSettingsBlob *)(void *)(hw->bufs.icp_work_va + off_iq);
     (void)qcom_cam_ipe_build_iq_blob(&iqp, &mo, iq_blob);
     if (lnr_scale[0] != 0U) {
-        qcom_cam_ipe_iq_blob_sensor(s->sensor_id, pass_w, pass_h, lnr_scale[0], lnr_scale[1], iq_blob);
+        qcom_cam_ipe_iq_blob_lnr(pass_w, pass_h, lnr_scale[0], lnr_scale[1], iq_blob);
+    }
+    if ((iqf & QCOM_CAM_IQ_ANR) != 0U) qcom_cam_ipe_iq_blob_anr_bypass(s->sensor_id, iq_blob);
+    if ((iqf & QCOM_CAM_IQ_CS_MAIN_ONLY) != 0U && s->sensor_id != QCOM_CAM_REAR_MAIN) {
+        iq_blob->words[0x0CC4U / 4U] = 0U; /* chroma suppression (0x11868) */
+        iq_blob->words[0x0CC8U / 4U] = 0U; /* skin enhancement (0x11a68) */
     }
     if ((dbgf2 & QCOM_CAM_DBG2_NO_ICA_EN) != 0U) {
         iq_blob->words[0x0034U / 4U] = 0U;
@@ -2225,6 +2230,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     scfg.ubwc_output     = 0U;
     scfg.lnr_scale[0]    = lnr_scale[0];
     scfg.lnr_scale[1]    = lnr_scale[1];
+    scfg.radius_by_size  = ((iqf & QCOM_CAM_IQ_ASF_GEOMETRY) != 0U) ? 1U : 0U;
     uint32_t stripe_bytes = 0U, full_stripes = 0U;
     if (qcom_cam_ipe_build_striping_blob(&scfg,
                                          hw->bufs.icp_work_va + off_stripe,
@@ -3210,7 +3216,6 @@ int qcom_cam_pipeline_init_hw_zero_copy_ex(QcomCamPipeline *p,
     p->gyro_ctx = gyro_ctx;
     p->done_fn  = done_fn;
     p->done_ctx = done_ctx;
-    p->dbg_iq   = 1U; /* The per-gain ANR and ASF registers stop the IPE (frame error 0xa0007) at every gain tried */
 
     /* 1. Initialize 4-CB Stage-1 4 KiB SMMU (CB_IFE, CB_ICP, CB_CDM, CB_JPEG, all 9 SIDs) */
     if (!p->smmu_ready) {
