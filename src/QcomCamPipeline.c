@@ -1599,10 +1599,6 @@ static int pipeline_ensure_ipe_configured(QcomCamPipeline *p, uint32_t idx,
 
     QcomCamIpeMultiOutCfg mo;
     pipeline_build_ipe_multi_out(s, hw, 0U, use_bps_tp10, target, &mo);
-    if (mo.disp_out.enabled &&
-        (mo.disp_out.width > mo.input_full.width || mo.disp_out.height > mo.input_full.height)) {
-        return -8; /* Reject upscale > IN_FULL before triggering IPE0_RD violation */
-    }
     if ((__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_IPE_NO_TNR) != 0U) {
         mo.tnr_enable = 0U;
     }
