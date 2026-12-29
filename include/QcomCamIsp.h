@@ -340,6 +340,10 @@ void                qcom_cam_isp_interp_ccm(QcomCamSensorId id, uint32_t cct_k, 
 void                qcom_cam_isp_ccm_q13(QcomCamSensorId id, QcomCamGamut gamut, uint32_t lux_idx, uint32_t cct_k,
                                          int16_t out_ccm_q13[9]);
 /* IPE CV12 registers 0x11668..0x11688 */
+uint32_t            qcom_cam_isp_adrc_max_q8(QcomCamSensorId id, uint32_t lux_idx);
+void                qcom_cam_isp_tone_curve(QcomCamSensorId id, uint32_t lux_idx, uint32_t adrc_q8, uint16_t out[65]);
+void                qcom_cam_isp_ltm_gain_luts(QcomCamSensorId id, uint32_t lux_node, uint32_t adrc_q8, uint32_t lut3[64],
+                                               uint32_t lut4[128]);
 void                qcom_cam_isp_cv12_regs(QcomCamSensorId id, QcomCamYcc ycc, uint32_t lux_idx, uint32_t cct_k,
                                            uint32_t out_regs[9]);
 /* gamma15_ipe_v2 curve, 10 bits */

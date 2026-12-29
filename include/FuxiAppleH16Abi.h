@@ -606,6 +606,7 @@ typedef struct FuxiH16StillColor {
     uint8_t  gamut;             /* QcomCamGamut */
     uint16_t lux_idx;
     uint16_t cct_k;
+    uint16_t adrc_q8;           /* Gain of the tone curve, 0 = no curve */
 } FuxiH16StillColor;
 
 /* Authentic V57AP 79-slot META / STILL_META header (336 bytes = 0x150) */

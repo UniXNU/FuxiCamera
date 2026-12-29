@@ -1324,7 +1324,7 @@ class AppleH16CamIn : public IOService {
         }
         if (va && len > 0U) {
             size_t wrote = 0U;
-            const FuxiH16StillColor color = { target->tone, target->gamut, target->lux_idx, target->cct_k };
+            const FuxiH16StillColor color = { target->tone, target->gamut, target->lux_idx, target->cct_k, target->adrc_q8 };
             {
                 CtrlLockGuard cg(this);
                 wrote = fuxi_h16_ctrl_fill_meta(

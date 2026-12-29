@@ -2248,6 +2248,9 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
                              3U * QCOM_CAM_IPE_LTM_LUT_BYTES / 4U) != 0U) {
         for (uint32_t k = 0U; k < 3U; k++) {
             uint32_t off = QCOM_CAM_IPE_DMI_OFF_LTM + k * QCOM_CAM_IPE_LTM_LUT_BYTES;
+            uint8_t *lut3 = dmi_va + off + kLtmLen[0] + kLtmLen[1];
+            qcom_cam_isp_ltm_gain_luts(s->sensor_id, lux_node, s->ae.adrc_q8 ? s->ae.adrc_q8 : 256U,
+                                       (uint32_t *)(void *)lut3, (uint32_t *)(void *)(lut3 + kLtmLen[2]));
             for (uint32_t i = 0U; i < 7U; i++) {
                 PIPE_DMI(0x2100U + k * 0x0200U, i, QCOM_CAM_IPE_LTM20_DMI, i + 1U, off, kLtmLen[i]);
                 off += kLtmLen[i];
@@ -2718,6 +2721,8 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     hw->inflight_ipe[if_slot].tone        = linear ? (uint8_t)curve : 0U;
     hw->inflight_ipe[if_slot].gamut       = (uint8_t)s->isp_cfg.color.gamut;
     hw->inflight_ipe[if_slot].lux_idx     = (uint16_t)s->ae.lux_idx;
+    hw->inflight_ipe[if_slot].adrc_q8     = ((iqf & QCOM_CAM_IQ_STILL_NO_CURVE) != 0U) ? 0U
+                                            : (uint16_t)(s->ae.adrc_q8 ? s->ae.adrc_q8 : 256U);
     hw->inflight_ipe[if_slot].cct_k       = (uint16_t)(s->awb.cct_k ? s->awb.cct_k : 5000U);
     hw->inflight_ipe[if_slot].tone_reason = why;
     hw->inflight_ipe[if_slot].ipe_in_w    = (uint16_t)hw->tp10_layout.width;

@@ -1269,8 +1269,8 @@ static uint64_t af_window_sum(const FuxiH16MetaSnapshot *snap, uint32_t win)
 
 /* Slots 7, 8 and 19 of a still frame in a linear encoding. NRFV4 undoes the encoding (0x79590), fuses, and then takes
  * the tone curves from here (LocalToneMapping::LTM): local curve by position, global LTM curve as a gain, global tone
- * curve for each of R, G and B. The IPE has the matrix and one curve per channel without ADRC, so the first two are the
- * identity and the third is the official GAMMA151 curve of the sensor. */
+ * curve for each of R, G and B. The first is the curve of TMC141, which the official pipeline applies in GTM131 and
+ * LTM201, the same in every cell; the second is the identity and the third the official GAMMA151 curve of the sensor. */
 static size_t write_linear_slots(uint8_t *buf, size_t cursor, const FuxiH16MetaSnapshot *snap, uint32_t tone)
 {
     uint8_t *s7 = buf + cursor;
@@ -1293,9 +1293,15 @@ static size_t write_linear_slots(uint8_t *buf, size_t cursor, const FuxiH16MetaS
     for (uint32_t k = 0U; k < 257U; ++k) {
         wr_u16(s8, 0x0024U + k * 2U, (uint16_t)(((uint32_t)knots[k] * 65535U + 511U) / 1023U)); /* GlobalToneCurveLookUpTable */
     }
+    uint16_t curve[FUXI_H16_META_LTM_BINS];
+    if (snap->color.adrc_q8 != 0U) {
+        qcom_cam_isp_tone_curve(snap->phys_sensor, snap->color.lux_idx, snap->color.adrc_q8, curve);
+    } else {
+        for (uint32_t b = 0U; b < FUXI_H16_META_LTM_BINS; ++b) curve[b] = (uint16_t)((b * 65535U + 32U) / 64U);
+    }
     wr_u8(s8, 0x0228U, 1U);            /* LTMEnabled */
     for (uint32_t b = 0U; b < FUXI_H16_META_LTM_BINS; ++b) {
-        wr_u16(s8, 0x0282U + b * 2U, (uint16_t)((b * 65535U + 32U) / 64U)); /* AverageLTM (0x24ebe0248) */
+        wr_u16(s8, 0x0282U + b * 2U, curve[b]); /* AverageLTM (0x24ebe0248) */
     }
     cursor += align16_sz(FUXI_H16_META_SZ_TONE);
 
@@ -1312,7 +1318,7 @@ static size_t write_linear_slots(uint8_t *buf, size_t cursor, const FuxiH16MetaS
     wr_u16(s19, 0x0004U, FUXI_H16_META_LTM_ROWS);
     for (uint32_t c = 0U; c < FUXI_H16_META_LTM_COLS * FUXI_H16_META_LTM_ROWS; ++c) {
         for (uint32_t b = 0U; b < FUXI_H16_META_LTM_BINS; ++b) {
-            wr_u16(s19, 0x000AU + (c * FUXI_H16_META_LTM_BINS + b) * 2U, (uint16_t)((b * 65535U + 32U) / 64U));
+            wr_u16(s19, 0x000AU + (c * FUXI_H16_META_LTM_BINS + b) * 2U, curve[b]);
         }
     }
     wr_u16(t19, 0x000AU, FUXI_H16_META_LTM_BINS); /* bins of a line (0x24ebe34c8) */

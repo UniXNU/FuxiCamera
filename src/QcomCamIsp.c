@@ -20,6 +20,7 @@
  */
 #include "QcomCamIsp.h"
 #include "QcomCamFocus.h"
+#include "QcomCamToneTables.h"
 #include "QcomCamChromatixTables.h"
 #include "QcomCamColorTables.h"
 #include "QcomCamAwbTables.h"
@@ -896,6 +897,100 @@ void qcom_cam_isp_ccm_q13(QcomCamSensorId id, QcomCamGamut gamut, uint32_t lux_i
         out_ccm_q13[k] = (int16_t)(convert ? round_shift_i64((int64_t)p[0] * m[c] + (int64_t)p[1] * m[3U + c] +
                                                              (int64_t)p[2] * m[6U + c], 14U)
                                            : m[k]);
+    }
+}
+
+/* ---- Tone mapping of the automatic exposure (TMC141 of camera.qcom.so) ---- */
+
+/* Limit of the ADRC gain, the ratio of the safe to the short exposure (ShortAggSA). */
+uint32_t qcom_cam_isp_adrc_max_q8(QcomCamSensorId id, uint32_t lux_idx)
+{
+    const uint16_t *l = kToneAdrcLux[sensor_idx(id)];
+    if (lux_idx <= l[0]) return 1024U;
+    if (lux_idx >= l[1]) return 256U;
+    return 1024U - (768U * (lux_idx - l[0])) / ((uint32_t)l[1] - l[0]);
+}
+
+/* Slope of the piecewise cubic at a knot between two segments (TMC141Interpolation::CalculatePCHIPCoefficient 0x14d0590),
+ * Q20 like every value of the curve. */
+static int64_t tone_slope(int64_t h0, int64_t d0, int64_t h1, int64_t d1)
+{
+    if (d0 <= 0 || d1 <= 0) return 0;
+    const int64_t w0 = 2 * h1 + h0, w1 = h1 + 2 * h0;
+    return (3 * (h0 + h1) << 20) / ((w0 << 20) / d0 + (w1 << 20) / d1);
+}
+
+/* Output over input light of the whole tone mapping, 65 points in 16 bits: the ADRC gain and the lift of the shadows, which
+ * the official pipeline shares between GTM131 and LTM201. Below the first knot it is a gain; the last knots do not move. */
+void qcom_cam_isp_tone_curve(QcomCamSensorId id, uint32_t lux_idx, uint32_t adrc_q8, uint16_t out[65])
+{
+    if (!out) return;
+    const uint32_t sid = sensor_idx(id), n = kToneCount[sid];
+    const QcomCamToneKnots *t = kToneKnots[sid];
+    uint32_t i = 0U;
+    while (i + 2U < n && lux_idx >= t[i + 1U].lux) i++;
+    const int64_t span = (int64_t)t[i + 1U].lux - t[i].lux;
+    const int64_t w = (lux_idx >= t[i + 1U].lux) ? span : (int64_t)lux_idx - t[i].lux;
+    #define TONE_AT(f) ((((int64_t)t[i].f * (span - w) + (int64_t)t[i + 1U].f * w) << 8) / span) /* Q12 to Q20 */
+    int64_t x[7], y[7], h[6], d[6], m[7];
+    const int64_t gain = (adrc_q8 < 256U) ? 256 : (int64_t)adrc_q8;
+    x[0] = 0; y[0] = 0;
+    for (uint32_t k = 0U; k < 5U; k++) x[k + 1U] = y[k + 1U] = TONE_AT(y_q12[k]);
+    x[6] = y[6] = 1 << 20;
+    x[1] = (((y[1] << 20) / TONE_AT(dark_q12)) << 8) / gain;
+    x[2] = (y[2] << 8) / gain;
+    #undef TONE_AT
+    for (uint32_t k = 0U; k < 6U; k++) {
+        h[k] = (x[k + 1U] > x[k]) ? (x[k + 1U] - x[k]) : 1;
+        d[k] = ((y[k + 1U] - y[k]) << 20) / h[k];
+    }
+    for (uint32_t k = 1U; k < 6U; k++) m[k] = tone_slope(h[k - 1U], d[k - 1U], h[k], d[k]);
+    m[6] = ((2 * h[5] + h[4]) * d[5] - h[5] * d[4]) / (h[4] + h[5]);
+    if (m[6] < 0) m[6] = 0;
+    uint32_t k = 0U;
+    for (uint32_t b = 0U; b <= 64U; b++) {
+        const int64_t p = (int64_t)b << 14;
+        while (k < 5U && p > x[k + 1U]) k++;
+        int64_t v;
+        if (k == 0U) {
+            v = (p * y[1]) / ((x[1] > 0) ? x[1] : 1);
+        } else {
+            const int64_t u  = ((p - x[k]) << 20) / h[k]; /* Position in the segment */
+            const int64_t a0 = (m[k] * h[k]) >> 20, a1 = (m[k + 1U] * h[k]) >> 20, dy = y[k + 1U] - y[k];
+            const int64_t c  = 3 * dy - 2 * a0 - a1, e = a0 + a1 - 2 * dy;
+            v = y[k] + ((u * (a0 + ((u * (c + ((u * e) >> 20))) >> 20))) >> 20);
+        }
+        if (v < 0) v = 0;
+        if (v > (1 << 20)) v = 1 << 20;
+        out[b] = (uint16_t)((v * 65535 + (1 << 19)) >> 20);
+    }
+}
+
+/* LUT 3 and LUT 4 of LTM201 with the gain (LTM201Setting::CalculateHWSetting 0x1079200, 64 and 128 words). The other LUTs do
+ * not depend on it. Between two gains of the table the values are interpolated. */
+void qcom_cam_isp_ltm_gain_luts(QcomCamSensorId id, uint32_t lux_node, uint32_t adrc_q8, uint32_t lut3[64], uint32_t lut4[128])
+{
+    if (!lut3 || !lut4) return;
+    const uint16_t *row = kToneLtmIndex[sensor_idx(id)][(lux_node > 25U) ? 25U : lux_node];
+    uint32_t g = 0U;
+    while (g + 2U < QCOM_CAM_TONE_LTM_GAINS && adrc_q8 >= kToneLtmGainQ8[g + 1U]) g++;
+    const int32_t a0 = kToneLtmGainQ8[g], a1 = kToneLtmGainQ8[g + 1U];
+    const int32_t a  = clamp_i32((int32_t)adrc_q8, a0, a1);
+    int32_t v[2] = { 0, 0 }, u[2] = { 0, 0 };
+    for (uint32_t k = 0U; k <= 64U; k++) {
+        const uint16_t (*p)[65] = kToneLtm[row[g]], (*q)[65] = kToneLtm[row[g + 1U]];
+        v[1] = ((int32_t)p[0][k] * (a1 - a) + (int32_t)q[0][k] * (a - a0) + (a1 - a0) / 2) / (a1 - a0);
+        u[1] = (int32_t)(int16_t)p[1][k] * (a1 - a) + (int32_t)(int16_t)q[1][k] * (a - a0);
+        u[1] = (u[1] + ((u[1] < 0) ? -(a1 - a0) : (a1 - a0)) / 2) / (a1 - a0);
+        if (k > 0U) {
+            /* Value and step to the next one; LUT 4 has twice the step, and 3 in its second word when there is one */
+            const int32_t step = u[1] - u[0];
+            lut3[k - 1U]             = ((uint32_t)v[0] & 0xFFFU) | (((uint32_t)(v[1] - v[0]) & 0xFFFU) << 12);
+            lut4[(k - 1U) * 2U]      = ((uint32_t)u[0] & 0xFFFFU) | ((uint32_t)(2 * step) << 16);
+            lut4[(k - 1U) * 2U + 1U] = (step != 0) ? 3U : 0U;
+        }
+        v[0] = v[1];
+        u[0] = u[1];
     }
 }
 

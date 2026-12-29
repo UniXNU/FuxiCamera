@@ -2076,6 +2076,7 @@ void qcom_cam_ae_set_manual(QcomCamAeState *ae, uint64_t shutter_ns, uint32_t ag
     if (hw_g < 256U) hw_g = 256U;
 
     ae->manual_mode         = 1U;
+    ae->adrc_q8             = 256U;
     ae->auto_enabled        = 0U;
     ae->settled             = 1U;
     ae->cur_lines           = lines;
@@ -2348,6 +2349,10 @@ int qcom_cam_ae_step_unified(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256
     if (y_tgt < 6U)   y_tgt = 6U;
     if (y_tgt > 220U) y_tgt = 220U;
 
+    /* What the highlight protection takes from the exposure is the ADRC gain; the tone mapping gives it back to the
+     * shadows and the middle tones. ShortAggSA limits it, and the exposure falls no further. */
+    const uint32_t y_safe   = y_tgt;
+    const uint32_t adrc_max = qcom_cam_isp_adrc_max_q8(ae->sensor_id, ae->lux_idx);
     const uint32_t sat_upper = qcom_cam_chromatix_ae_sat_upper8(ae->sensor_id, ae->lux_idx, sat_ratio_q10);
     if (ae->ev_bias_q8 <= 0 && p98_eff > sat_upper && p98_eff > 0U) {
         uint32_t sat_tgt = (y_tgt * sat_upper) / p98_eff;
@@ -2362,11 +2367,14 @@ int qcom_cam_ae_step_unified(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256
                 if (min_sat_tgt > sat_tgt) sat_tgt = min_sat_tgt;
             }
         }
+        const uint32_t y_short = (y_safe * 256U + adrc_max - 1U) / adrc_max;
+        if (sat_tgt < y_short) sat_tgt = y_short;
         if (sat_tgt < 6U) sat_tgt = 6U;
         if (sat_tgt < y_tgt) y_tgt = sat_tgt;
         (void)dark_ceil;
     }
     ae->target_luma8  = y_tgt;
+    ae->adrc_q8       = (y_safe * 256U + y_tgt / 2U) / y_tgt;
     ae->target_luma10 = y_tgt * 4U;
 
     uint16_t rate_up_q8 = 205U, rate_down_q8 = 84U, step_min_q8 = 38U, step_max_q8 = 154U, settle_tol8 = 2U;
