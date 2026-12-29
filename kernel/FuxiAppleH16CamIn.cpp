@@ -606,7 +606,7 @@ struct H16DbgOpRec {
     uint32_t last;  /* gH16DbgCispWr at the last use */
     uint32_t w[10];
 };
-constexpr uint32_t kH16DbgOpCap = 192U;
+constexpr uint32_t kH16DbgOpCap = 640U;
 H16DbgOpRec    gH16DbgOps[kH16DbgOpCap];
 H16DbgMetaRec  gH16DbgLastMeta;
 uint8_t        gH16DbgMetaSnap[kH16DbgSnapMax];
