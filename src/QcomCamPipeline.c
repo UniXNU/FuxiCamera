@@ -2755,8 +2755,14 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t 
     }
 }
 
+static uint32_t pipeline_sensor_gain_q8(const QcomCamAeState *ae)
+{
+    const uint32_t dg = ae->applied_sensor_dgain_q8 ? ae->applied_sensor_dgain_q8 : 256U;
+    return (uint32_t)(((uint64_t)ae->applied_gain_q8 * dg) >> 8);
+}
+
 /* One AF step per frame: CAF10 score (WM16) + PDAF defocus (RDI1) -> FSM -> AK7314 + OIS drift. The step
- * has three parts, because the phase correlation takes tens of milliseconds: pipeline_af_begin under the
+ * has three parts, because the phase correlation takes milliseconds: pipeline_af_begin under the
  * stream lock, qcom_cam_pipeline_af_compute without it, pipeline_af_finish under it again. */
 static int pipeline_af_begin(QcomCamPipeline *p, uint32_t idx, QcomCamAfJob *job)
 {
@@ -2783,7 +2789,7 @@ static int pipeline_af_begin(QcomCamPipeline *p, uint32_t idx, QcomCamAfJob *job
     if (!s->af.auto_enabled) return 0;
     /* Scene monitoring with a locked lens runs on every third frame to limit the CPU cost of the IMX800
      * phase correlation. */
-    if (s->af.phase == QCOM_CAM_AF_LOCKED && !s->af.rebaseline && s->pd_active && (hw->ife_frames % 3U) != 0U) {
+    if (s->af.phase == QCOM_CAM_AF_LOCKED && !s->af.rebaseline && !s->af.check && s->pd_active && (hw->ife_frames % 3U) != 0U) {
         return 0;
     }
     /* The job of an earlier frame still owns the PD buffer. */
@@ -2797,6 +2803,7 @@ static int pipeline_af_begin(QcomCamPipeline *p, uint32_t idx, QcomCamAfJob *job
     job->cur_dac   = s->af.cur_dac;
     job->dcc_sign  = s->af.dcc_sign;
     job->luma10    = s->last_metrics.avg_luma10;
+    job->gain_q8   = pipeline_sensor_gain_q8(&s->ae);
     job->caf_score = 0ULL;
     if (hw->caf_active) {
         job->caf_score = qcom_cam_ife780_parse_caf10(
@@ -2814,11 +2821,12 @@ static int pipeline_af_begin(QcomCamPipeline *p, uint32_t idx, QcomCamAfJob *job
     return 1;
 }
 
-void qcom_cam_pipeline_af_compute(QcomCamAfJob *job)
+void qcom_cam_pipeline_af_compute(QcomCamPipeline *p, QcomCamAfJob *job)
 {
-    if (!job || !job->pd_va) return;
+    if (!p || !job || !job->pd_va) return;
     job->pd_valid = (qcom_cam_pdaf_compute_defocus(job->sensor_id, job->pd_va, job->pd_bytes, &job->pd_mode, job->cal,
-                                                   &job->roi, job->dcc_sign, &job->pd) == 0) ? 1U : 0U;
+                                                   &job->roi, job->gain_q8, job->dcc_sign, &p->pdaf_scratch,
+                                                   &job->pd) == 0) ? 1U : 0U;
 }
 
 /* Returns 1 when the lens was commanded to a new position. */
@@ -2864,7 +2872,7 @@ static int pipeline_run_hw_af(QcomCamPipeline *p, uint32_t idx)
         __atomic_store_n(&job->state, QCOM_CAM_AF_JOB_QUEUED, __ATOMIC_RELEASE);
         return 0;
     }
-    qcom_cam_pipeline_af_compute(job);
+    qcom_cam_pipeline_af_compute(p, job);
     return pipeline_af_finish(p, idx, job);
 }
 
@@ -5780,6 +5788,16 @@ int qcom_cam_pipeline_trigger_af(QcomCamPipeline *p, uint32_t idx)
     return 0;
 }
 
+int qcom_cam_pipeline_hint_af(QcomCamPipeline *p, uint32_t idx)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    QcomCamStreamState *s = &p->streams[idx];
+    if (!qcom_cam_sensor_has_vcm(s->sensor_id)) return -2;
+    const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
+    qcom_cam_af_hint(&s->af, (s->pd_active && pdaf_cal_usable(pcal, &s->pd_mode)) ? 1 : 0);
+    return 0;
+}
+
 int qcom_cam_pipeline_step_af(QcomCamPipeline *p, uint32_t idx)
 {
     if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
@@ -5811,7 +5829,8 @@ int qcom_cam_pipeline_step_af(QcomCamPipeline *p, uint32_t idx)
         uint32_t pd_bytes = 0U;
         if (qcom_cam_pipeline_acquire_pd_slot(p, idx, &pd_va, &pd_bytes) == 0 && pd_va) {
             if (qcom_cam_pdaf_compute_defocus(s->sensor_id, pd_va, pd_bytes, &s->pd_mode, pcal,
-                                              &s->af.roi, s->af.dcc_sign, &pd_res) == 0) {
+                                              &s->af.roi, pipeline_sensor_gain_q8(&s->ae), s->af.dcc_sign,
+                                              &p->pdaf_scratch, &pd_res) == 0) {
                 pd_ptr = &pd_res;
             }
         }

@@ -42,6 +42,7 @@ static int  mockSetAfDac(void *, uint32_t st, uint16_t d)                 { retu
 static int  mockSetAfRoi(void *, uint32_t st, const QcomCamAfRoi *r)      { return qcom_camera_set_af_roi(st, r); }
 static int  mockSetFaceRoi(void *, uint32_t st, const QcomCamAfRoi *r, int p) { return qcom_camera_update_face_roi(st, r, p); }
 static int  mockTrigAf(void *, uint32_t st)                               { return qcom_camera_trigger_af(st); }
+static int  mockHintAf(void *, uint32_t st)                               { return qcom_camera_hint_af(st); }
 static int  mockSetAeAuto(void *, uint32_t st, int en)                    { return qcom_camera_set_ae_auto(st, en); }
 static int  mockSetAeLock(void *, uint32_t st, int lk)                    { return qcom_camera_set_ae_lock(st, lk); }
 static int  mockSetAeBias(void *, uint32_t st, int32_t b)                 { return qcom_camera_set_ae_bias(st, b); }
@@ -130,6 +131,7 @@ int main()
     ops.set_af_roi         = mockSetAfRoi;
     ops.update_face_roi    = mockSetFaceRoi;
     ops.trigger_af         = mockTrigAf;
+    ops.hint_af            = mockHintAf;
     ops.set_ae_auto        = mockSetAeAuto;
     ops.set_ae_lock        = mockSetAeLock;
     ops.set_ae_bias        = mockSetAeBias;

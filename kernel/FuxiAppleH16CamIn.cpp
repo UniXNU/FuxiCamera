@@ -508,6 +508,7 @@ int opsSetFocusDac(void *, uint32_t st, uint16_t dac)                { return qc
 int opsSetAfRoi(void *, uint32_t st, const QcomCamAfRoi *roi)        { return qcom_camera_set_af_roi(st, roi); }
 int opsUpdateFaceRoi(void *, uint32_t st, const QcomCamAfRoi *roi, int p) { return qcom_camera_update_face_roi(st, roi, p); }
 int opsTriggerAf(void *, uint32_t st)                                { return qcom_camera_trigger_af(st); }
+int opsHintAf(void *, uint32_t st)                                   { return qcom_camera_hint_af(st); }
 int opsCaptureStills(void *, uint32_t st, const QcomCamStillFrame *f, uint32_t n)
 {
     const int rc = qcom_camera_capture_stills(st, f, n);
@@ -1598,6 +1599,7 @@ public:
         ops.set_af_roi         = opsSetAfRoi;
         ops.update_face_roi    = opsUpdateFaceRoi;
         ops.trigger_af         = opsTriggerAf;
+        ops.hint_af            = opsHintAf;
         ops.capture_stills     = opsCaptureStills;
         ops.frame_exposure     = opsFrameExposure;
         ops.set_ae_auto        = opsSetAeAuto;
