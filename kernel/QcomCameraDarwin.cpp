@@ -1995,6 +1995,8 @@ extern "C" int qcom_camera_start(uint32_t idx)
               hf.cdm_cur_bl_base, hf.cdm_cur_bl_len, hf.cdm_last_ahb_addr, hf.cdm_last_ahb_data,
               hf.cdm_bad_ahb_addr, hf.cdm_bad_ahb_data, hf.cdm_ahb_base,
               hf.cdm_core_en, hf.cdm_core_cfg, hf.cdm_fe_cfg, hf.cdm_fifo_cfg0, hf.cdm_cgc_cfg);
+        const QcomCamCdmEngine &ce = gCam.pipe.cdm[0];
+        IOLog("[fuxi-cam] cdm0 err=%u/%#x rst_timeouts=%u\n", ce.err_cnt, ce.err_status, ce.rst_timeouts);
         IOLog("[fuxi-cam] cdm0 icl=%#x/%#x d=%#x/%#x/%#x/%#x vfe=%#x/%#x cfg0=%#x tst0=%#x rst=%d cw=%#x/%#x/%#x/%#x walk=%d/%#llx/%#llx pa=%#llx\n",
               hf.cdm_icl_st, hf.cdm_icl_bl, hf.cdm_icl_d[0], hf.cdm_icl_d[1], hf.cdm_icl_d[2], hf.cdm_icl_d[3],
               hf.vfe_bus_st0, hf.vfe_bus_st1, hf.vfe_core_cfg0, hf.vfe_top_st0, hf.vfe_rst_rc,

@@ -227,6 +227,10 @@ typedef struct QcomCamCdmEngine {
     uint8_t           bl_tag[QCOM_CAM_CDM_FIFO_COUNT];
     uint8_t           initialized;
     uint8_t           pad[3];
+    uint32_t          rst_done;     /* Set by the interrupt handler, waited for by the reset */
+    uint32_t          rst_timeouts;
+    uint32_t          err_cnt;
+    uint32_t          err_status;   /* IRQ_STATUS of the last error */
 } QcomCamCdmEngine;
 
 /* ---- Hardware Engine Lifecycle, Submission, IRQ & Recovery ---- */
