@@ -1905,6 +1905,7 @@ extern "C" QcomCamModeId qcom_camera_get_mode(uint32_t idx)
 extern "C" int qcom_camera_start(uint32_t idx)
 {
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    const uint64_t t0 = qcom_camera_qtimer_ticks();
     IOLockLock(gCam.streamLock[idx]);
 
     QcomCamStreamState &s = gCam.pipe.streams[idx];
@@ -1949,13 +1950,20 @@ extern "C" int qcom_camera_start(uint32_t idx)
         IODelay(500);
         qcom_cam_pipeline_snapshot_hw_fault(&gCam.pipe, 1);
     }
-    IOLog("[fuxi-cam] start st=%u sid=%u mode=%u %ux%u dual=%u path=%u cver=%#x rst=%d sw=%u/%u rc=%d\n",
+    IOLog("[fuxi-cam] start st=%u sid=%u mode=%u %ux%u dual=%u path=%u cver=%#x rst=%d sw=%u/%u rc=%d us=%u\n",
           idx, static_cast<unsigned>(s.sensor_id), static_cast<unsigned>(s.mode_id),
           m->raw_width, m->raw_height,
           static_cast<unsigned>(s.hw.route.is_dual_ife),
           static_cast<unsigned>(s.hw.exec_path),
           s.csid_ver, static_cast<int>(__atomic_load_n(&s.rst_done, __ATOMIC_ACQUIRE)),
-          s.sensor_wr_ok, s.sensor_wr_err, rc);
+          s.sensor_wr_ok, s.sensor_wr_err, rc,
+          static_cast<uint32_t>((qcom_camera_qtimer_ticks() - t0) * 10u / 192u));
+    if (rc == 0 && gCam.pipe.icp_ready != 0u && s.hw.exec_path == QCOM_CAM_HW_PATH_A_IFE_IPE && s.hw.ipe_io_configured == 0u) {
+        IOLog("[fuxi-cam] ipe config st=%u failed: err=%#x code=%#x in=%ux%u\n", idx,
+              __atomic_load_n(&gCam.pipe.dbg_ipe_cfg_err, __ATOMIC_RELAXED),
+              __atomic_load_n(&gCam.pipe.dbg_ipe_scratch_req, __ATOMIC_RELAXED),
+              s.hw.tp10_layout.width, s.hw.tp10_layout.height);
+    }
     if (qcom_cam_sensor_has_vcm(s.sensor_id)) {
         const QcomCamPdafCal *pc = qcom_cam_pipeline_pdaf_cal(&gCam.pipe, s.sensor_id);
         IOLog("[fuxi-cam] af st=%u caf=%u pd_ring=%u pd=%u %ux%u/%u cal=%u/%u inf=%u macro=%u bits=%u\n",
@@ -2046,6 +2054,8 @@ extern "C" void qcom_camera_stop(uint32_t idx)
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return;
     endAsyncStillFlash(idx);
     IOLockLock(gCam.streamLock[idx]);
+    const bool     wasActive = __atomic_load_n(&gCam.pipe.streams[idx].streaming, __ATOMIC_ACQUIRE) != 0;
+    const uint64_t t0        = qcom_camera_qtimer_ticks();
     if (idx != 1u && gCam.flashMode[idx] == QCOM_CAM_FLASH_TORCH) {
         flashSetOff();
     }
@@ -2053,12 +2063,17 @@ extern "C" void qcom_camera_stop(uint32_t idx)
         qcom_cam_pipeline_snapshot_hw_fault(&gCam.pipe, 1);
     }
     qcom_cam_pipeline_stop_hw_zero_copy(&gCam.pipe, idx);
+    const uint64_t t1 = qcom_camera_qtimer_ticks();
     qcom_cam_pipeline_detach_hw_workspace(&gCam.pipe, idx);
     freeStreamHwWorkspace(idx);
     qcom_cam_pipeline_detach_rings(&gCam.pipe, idx);
     freeStreamPool(idx);
     const uint32_t remaining = countActiveStreams();
     IOLockUnlock(gCam.streamLock[idx]);
+    if (wasActive) {
+        IOLog("[fuxi-cam] stop st=%u hw_us=%u us=%u\n", idx, static_cast<uint32_t>((t1 - t0) * 10u / 192u),
+              static_cast<uint32_t>((qcom_camera_qtimer_ticks() - t0) * 10u / 192u));
+    }
 
     /* Drain any flushed completion items before idle power collapse */
     (void)qcom_cam_pipeline_hw_drain_done(&gCam.pipe);
