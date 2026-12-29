@@ -165,12 +165,10 @@ static void test_channel_mapping_ids_and_16_fields(void)
     assert(fuxi_h16_platform_default_tele(FUXI_H16_PLATFORM_V57_PM) == 1U);
     assert(fuxi_h16_platform_default_tele(FUXI_H16_PLATFORM_16PRO) == 1U);
 
-    assert(fuxi_h16_apple_sensor_id(FUXI_H16_PLATFORM_V57, FUXI_H16_CH_REAR_WIDE) == 0x0904U);
-    assert(fuxi_h16_apple_sensor_id(FUXI_H16_PLATFORM_V57, FUXI_H16_CH_FRONT) == 0x0914U);
-    assert(fuxi_h16_apple_sensor_id(FUXI_H16_PLATFORM_V57, FUXI_H16_CH_REAR_ULTRAWIDE) == 0x0972U);
-    assert(fuxi_h16_apple_sensor_id(FUXI_H16_PLATFORM_V57, FUXI_H16_CH_REAR_TELE) == 0x0973U);
-    assert(fuxi_h16_apple_sensor_id(FUXI_H16_PLATFORM_V57_PRO, FUXI_H16_CH_REAR_WIDE) == 0x0903U);
-    assert(fuxi_h16_apple_sensor_id(FUXI_H16_PLATFORM_V57_PM, FUXI_H16_CH_REAR_WIDE) == 0x0903U);
+    assert(fuxi_h16_apple_sensor_id(FUXI_H16_CH_REAR_WIDE) == 0x0904U);
+    assert(fuxi_h16_apple_sensor_id(FUXI_H16_CH_FRONT) == 0x0914U);
+    assert(fuxi_h16_apple_sensor_id(FUXI_H16_CH_REAR_ULTRAWIDE) == 0x0972U);
+    assert(fuxi_h16_apple_sensor_id(FUXI_H16_CH_REAR_TELE) == 0x0973U);
 
     QcomCamEepromCal cal;
     memset(&cal, 0, sizeof(cal));
@@ -284,10 +282,10 @@ static void test_channel_mapping_ids_and_16_fields(void)
            tele.field8c[2] == FUXI_H16_F32_1_0 && tele.field8c[3] == 0U);
     memset(cmd010d, 0xCC, sizeof(cmd010d));
     assert(fuxi_h16_fill_ch_info_cmd(FUXI_H16_CH_REAR_TELE, 1U, 0x30B1U, NULL, cmd010d, sizeof(cmd010d)) == FUXI_H16_CISP_STATUS_OK);
-    assert(rd32(cmd010d, 0x30U) == 0x5U && rd32(cmd010d, 0x60U) == 6U);
-    assert(rd32(cmd010d, 0x100U) == S5K3K1_4X3_RAW_WIDTH && rd32(cmd010d, 0x110U) == 2U && rd32(cmd010d, 0x114U) == 2U);
+    assert(rd32(cmd010d, 0x30U) == 0x5U && rd32(cmd010d, 0x60U) == 16U);
+    assert(rd32(cmd010d, 0x100U) == 8448U && rd32(cmd010d, 0x110U) == 2U && rd32(cmd010d, 0x114U) == 2U);
     assert(rd16(cmd010d, 0x11BU) == 0x0001U && cmd010d[0x138U] == 1U && cmd010d[0x179U] == 0U);
-    assert(rd16(cmd010d, 0x132U) == S5K3K1_4X3_RAW_WIDTH && rd16(cmd010d, 0x134U) == S5K3K1_4X3_RAW_HEIGHT);
+    assert(rd16(cmd010d, 0x132U) == 4224U && rd16(cmd010d, 0x134U) == 3024U);
 
     /* Absent channel ch3 (FIRC): SEL 14 returns 0, 0x010d keeps STATUS_OK + numConfigs=0 */
     FuxiH16ChannelInfo absent;
@@ -432,23 +430,21 @@ static void test_sensor_configs_288b_and_pools(void)
     };
     assert_v57_channel_table(FUXI_H16_CH_FRONT, QCOM_CAM_FRONT, kExpFront, 13U);
 
-    /* ch1 Rear Tele (0x0973, 6 configs, plain integer ISOBase = 100U, log2 bin = 0) */
-    assert(fuxi_h16_channel_num_configs(FUXI_H16_CH_REAR_TELE, 1U) == 6U);
-    for (uint32_t cfg = 0U; cfg < 6U; ++cfg) {
+    /* ch1 Rear Tele (0x0973, 16 configs, plain integer ISOBase = 100U) */
+    assert(fuxi_h16_channel_num_configs(FUXI_H16_CH_REAR_TELE, 1U) == 16U);
+    for (uint32_t cfg = 0U; cfg < 16U; ++cfg) {
         uint8_t cmd0106[288];
         memset(cmd0106, 0xAA, sizeof(cmd0106));
         assert(fuxi_h16_fill_sensor_config_cmd(FUXI_H16_CH_REAR_TELE, cfg, 1U, cmd0106, sizeof(cmd0106)) == FUXI_H16_CISP_STATUS_OK);
         const uint8_t *sc = cmd0106 + 0x10U;
-        assert(rd16(sc, 0x08U) == FUXI_H16_BIN_1X && rd16(sc, 0x0AU) == FUXI_H16_BIN_1X);
         assert(rd32(sc, 0x10U) == (1U << 8));
-        assert(rd32(sc, 0x40U) == ((1U << 6) - 1U)); /* NondisruptiveSwitchingConfigMask (6 configs) */
+        assert(rd32(sc, 0x40U) == ((1U << 16) - 1U)); /* NondisruptiveSwitchingConfigMask */
         assert(rd32(sc, 0x48U) == FUXI_H16_RAW_BIT_DEPTH_10);
         assert(rd32(sc, 0x6CU) == FUXI_H16_ISO_BASE_TELE);
-        assert(sc[0xA4U] == 0U);
         for (size_t k = 0xE4U; k < sizeof(cmd0106); ++k) assert(cmd0106[k] == 0U);
     }
     FuxiH16SensorConfig tele_oob;
-    assert(fuxi_h16_fill_sensor_config(FUXI_H16_CH_REAR_TELE, 6U, &tele_oob) == 0);
+    assert(fuxi_h16_fill_sensor_config(FUXI_H16_CH_REAR_TELE, 16U, &tele_oob) == 0);
 
     /* Verify ALL 11 poolIDs across 0x0106 (7 stream pools) + 0x010d (4 meta pools) are strictly unique
      * per channel and strictly disjoint across all active channels (ZERO AddPool collisions!). */

@@ -298,14 +298,24 @@ static const FuxiH16V57CfgSpec kV57UltraCfgs[18] QCOM_CAM_RO_DATA = {
     /* 17 */ { 2112U, 1188U, 4224U, 2376U,  60U, 1U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
 };
 
-/* ch1 — Rear Tele (0x0973, ncfg = 6 when h16-tele=1 on Pro platforms) */
-static const FuxiH16V57CfgSpec kV57TeleCfgs[6] QCOM_CAM_RO_DATA = {
-    /*  0 */ { (uint16_t)S5K3K1_RAW_WIDTH,     (uint16_t)S5K3K1_RAW_HEIGHT,     (uint16_t)S5K3K1_4X3_RAW_WIDTH, (uint16_t)S5K3K1_4X3_RAW_HEIGHT, 30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
-    /*  1 */ { (uint16_t)S5K3K1_RAW_WIDTH,     (uint16_t)S5K3K1_RAW_HEIGHT,     (uint16_t)S5K3K1_4X3_RAW_WIDTH, (uint16_t)S5K3K1_4X3_RAW_HEIGHT, 60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
-    /*  2 */ { (uint16_t)S5K3K1_4X3_RAW_WIDTH, (uint16_t)S5K3K1_4X3_RAW_HEIGHT, (uint16_t)S5K3K1_4X3_RAW_WIDTH, (uint16_t)S5K3K1_4X3_RAW_HEIGHT, 30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
-    /*  3 */ { (uint16_t)S5K3K1_RAW_WIDTH,     (uint16_t)S5K3K1_RAW_HEIGHT,     (uint16_t)S5K3K1_4X3_RAW_WIDTH, (uint16_t)S5K3K1_4X3_RAW_HEIGHT, 30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4K_30,      0U },
-    /*  4 */ { (uint16_t)S5K3K1_4X3_RAW_WIDTH, (uint16_t)S5K3K1_4X3_RAW_HEIGHT, (uint16_t)S5K3K1_4X3_RAW_WIDTH, (uint16_t)S5K3K1_4X3_RAW_HEIGHT, 30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_FULL_RES,   0U },
-    /*  5 */ { 3264U,                          2448U,                           (uint16_t)S5K3K1_4X3_RAW_WIDTH, (uint16_t)S5K3K1_4X3_RAW_HEIGHT, 30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4_3_BIN_30, 0U },
+/* ch1 — BackTelephoto (0x0973, ncfg = 16, Apple table 0x24ed88310 50 entries). S5K3K1 reads 4:3 at 30 fps and 16:9 at 60 fps. */
+static const FuxiH16V57CfgSpec kV57TeleCfgs[16] QCOM_CAM_RO_DATA = {
+    /*  0 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
+    /*  1 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
+    /*  2 */ { 8448U, 6048U, 8448U, 6048U,  30U, 0U, 0U, 0U, 2U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
+    /*  3 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
+    /*  4 */ { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
+    /*  5 */ { 2112U, 1188U, 4224U, 2376U, 240U, 1U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
+    /*  6 */ { 4224U, 2376U, 4224U, 2376U, 120U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
+    /*  7 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
+    /*  8 */ { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
+    /*  9 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30, 0U },
+    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
+    /* 11 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
+    /* 12 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
+    /* 13 */ { 4224U, 2376U, 4224U, 2376U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
+    /* 14 */ { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
+    /* 15 */ { 2112U, 1188U, 4224U, 2376U,  60U, 1U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
 };
 
 /* Lens data of the official sensor modules (com.qti.sensormodule.fuxi_*: focalLength, fNumber,
@@ -330,14 +340,14 @@ static const uint16_t kV57SensorDimW[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
     4224U,                           /* QCOM_CAM_REAR_MAIN  (ch0, 0x0904) */
     4896U,                           /* QCOM_CAM_FRONT      (ch2, 0x0914) */
     4224U,                           /* QCOM_CAM_REAR_ULTRA (ch4, 0x0972) */
-    (uint16_t)S5K3K1_4X3_RAW_WIDTH,  /* QCOM_CAM_REAR_TELE  (ch1, 0x0973) */
+    4224U,                           /* QCOM_CAM_REAR_TELE  (ch1, 0x0973) */
 };
 
 static const uint16_t kV57SensorDimH[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
     3024U,                           /* QCOM_CAM_REAR_MAIN  (ch0, 0x0904) */
     4896U,                           /* QCOM_CAM_FRONT      (ch2, 0x0914) */
     3024U,                           /* QCOM_CAM_REAR_ULTRA (ch4, 0x0972) */
-    (uint16_t)S5K3K1_4X3_RAW_HEIGHT, /* QCOM_CAM_REAR_TELE  (ch1, 0x0973) */
+    3024U,                           /* QCOM_CAM_REAR_TELE  (ch1, 0x0973) */
 };
 
 /* iOS focus positions run from 0 (infinity) to 255 (closest): CMCapture 0x1b0528944 publishes
@@ -455,24 +465,15 @@ int fuxi_h16_channel_to_sensor(uint32_t ch, QcomCamSensorId *out_sensor, uint32_
     return 1;
 }
 
-uint16_t fuxi_h16_apple_sensor_id(uint32_t plat_id, uint32_t ch)
+uint16_t fuxi_h16_apple_sensor_id(uint32_t ch)
 {
-    if (ch == FUXI_H16_CH_REAR_WIDE) {
-        if (plat_id == FUXI_H16_PLATFORM_V57_PRO || plat_id == FUXI_H16_PLATFORM_V57_PM) {
-            return (uint16_t)FUXI_H16_APPLE_SID_V57_PRO_WIDE;
-        }
-        return (uint16_t)FUXI_H16_APPLE_SID_V57_WIDE;
-    }
-    if (ch == FUXI_H16_CH_REAR_TELE) {
-        return (uint16_t)FUXI_H16_APPLE_SID_V57_TELE;
-    }
-    if (ch == FUXI_H16_CH_FRONT) {
-        return (uint16_t)FUXI_H16_APPLE_SID_V57_FRONT;
-    }
-    if (ch == FUXI_H16_CH_REAR_ULTRAWIDE) {
-        return (uint16_t)FUXI_H16_APPLE_SID_V57_ULTRAWIDE;
-    }
-    return 0U;
+    static const uint16_t kIds[FUXI_H16_MAX_CHANNELS] QCOM_CAM_RO_DATA = {
+        [FUXI_H16_CH_REAR_WIDE]      = (uint16_t)FUXI_H16_APPLE_SID_V57_WIDE,
+        [FUXI_H16_CH_REAR_TELE]      = (uint16_t)FUXI_H16_APPLE_SID_V57_TELE,
+        [FUXI_H16_CH_FRONT]          = (uint16_t)FUXI_H16_APPLE_SID_V57_FRONT,
+        [FUXI_H16_CH_REAR_ULTRAWIDE] = (uint16_t)FUXI_H16_APPLE_SID_V57_ULTRAWIDE,
+    };
+    return (ch < FUXI_H16_MAX_CHANNELS) ? kIds[ch] : 0U;
 }
 
 uint32_t fuxi_h16_platform_default_tele(uint32_t plat_id)
@@ -624,9 +625,8 @@ static uint32_t channel_extra_info_word(QcomCamSensorId sid)
     return (has_ois << 16) | 1U;
 }
 
-int fuxi_h16_fill_channel_info_plat(uint32_t plat_id, uint32_t ch, uint32_t probed,
-                                    uint32_t chip_id, const QcomCamEepromCal *eeprom,
-                                    FuxiH16ChannelInfo *out)
+int fuxi_h16_fill_channel_info(uint32_t ch, uint32_t probed, uint32_t chip_id,
+                               const QcomCamEepromCal *eeprom, FuxiH16ChannelInfo *out)
 {
     QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
     if (out == NULL) {
@@ -638,7 +638,7 @@ int fuxi_h16_fill_channel_info_plat(uint32_t plat_id, uint32_t ch, uint32_t prob
     }
 
     const QcomCamSensorDesc *sd = qcom_cam_sensor_desc(sid);
-    const uint16_t apple_sid = fuxi_h16_apple_sensor_id(plat_id, ch);
+    const uint16_t apple_sid = fuxi_h16_apple_sensor_id(ch);
     const uint16_t hw_id16   = (uint16_t)(chip_id & 0xFFFFU);
     const uint16_t sn_id16   = hw_id16 ? hw_id16 : apple_sid;
 
@@ -726,15 +726,8 @@ int fuxi_h16_fill_channel_info_plat(uint32_t plat_id, uint32_t ch, uint32_t prob
     return 1;
 }
 
-int fuxi_h16_fill_channel_info(uint32_t ch, uint32_t probed, uint32_t chip_id,
-                               const QcomCamEepromCal *eeprom, FuxiH16ChannelInfo *out)
-{
-    return fuxi_h16_fill_channel_info_plat(FUXI_H16_PLATFORM_V57, ch, probed, chip_id, eeprom, out);
-}
-
-uint16_t fuxi_h16_fill_ch_info_cmd_plat(uint32_t plat_id, uint32_t ch, uint32_t probed,
-                                        uint32_t chip_id, const QcomCamEepromCal *eeprom,
-                                        uint8_t *buf, uint32_t size)
+uint16_t fuxi_h16_fill_ch_info_cmd(uint32_t ch, uint32_t probed, uint32_t chip_id,
+                                   const QcomCamEepromCal *eeprom, uint8_t *buf, uint32_t size)
 {
     if (buf == NULL || size < 12U) {
         return FUXI_H16_CISP_STATUS_ERROR;
@@ -746,7 +739,7 @@ uint16_t fuxi_h16_fill_ch_info_cmd_plat(uint32_t plat_id, uint32_t ch, uint32_t 
         return FUXI_H16_CISP_STATUS_OK;
     }
     FuxiH16ChannelInfo ci;
-    if (!fuxi_h16_fill_channel_info_plat(plat_id, ch, probed, chip_id, eeprom, &ci)) {
+    if (!fuxi_h16_fill_channel_info(ch, probed, chip_id, eeprom, &ci)) {
         wr_u32(buf, 0x60U, 0U);
         return FUXI_H16_CISP_STATUS_OK;
     }
@@ -825,12 +818,6 @@ uint16_t fuxi_h16_fill_ch_info_cmd_plat(uint32_t plat_id, uint32_t ch, uint32_t 
     wr_u32(buf, 0x170U, ci.field8c[1]); /* w2: FocalLength_mm */
     wr_u32(buf, 0x174U, ci.field8c[3]); /* w3: aux (0.0f) */
     return FUXI_H16_CISP_STATUS_OK;
-}
-
-uint16_t fuxi_h16_fill_ch_info_cmd(uint32_t ch, uint32_t probed, uint32_t chip_id,
-                                   const QcomCamEepromCal *eeprom, uint8_t *buf, uint32_t size)
-{
-    return fuxi_h16_fill_ch_info_cmd_plat(FUXI_H16_PLATFORM_V57, ch, probed, chip_id, eeprom, buf, size);
 }
 
 int fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConfig *out)
@@ -1752,17 +1739,6 @@ static int ctrl_ch_probed(const FuxiH16Controller *ctrl, uint32_t ch, uint32_t *
     return 0;
 }
 
-static int ctrl_tele_hw_ready(const FuxiH16Controller *ctrl)
-{
-    if (ctrl->ops.tele_hw_probed != NULL) {
-        return ctrl->ops.tele_hw_probed(ctrl->ops.ctx) ? 1 : 0;
-    }
-    if (ctrl->ops.channel_probed != NULL) {
-        return ctrl->ops.channel_probed(ctrl->ops.ctx, FUXI_H16_CH_REAR_TELE, NULL) ? 1 : 0;
-    }
-    return 0;
-}
-
 static void ctrl_store_prop(FuxiH16ChState *cs, uint32_t prop_id, uint32_t val)
 {
     int free_idx = -1;
@@ -1789,6 +1765,9 @@ static void ctrl_sync_state_to_stream(FuxiH16Controller *ctrl, uint32_t ch, uint
     }
     if (ctrl->ops.set_eis_enable != NULL) {
         (void)ctrl->ops.set_eis_enable(ctrl->ops.ctx, stream_idx, cs->eis_enabled ? 1 : 0);
+    }
+    if (ctrl->ops.set_frame_skip != NULL) {
+        (void)ctrl->ops.set_frame_skip(ctrl->ops.ctx, stream_idx, cs->frame_skip);
     }
     if (ctrl->ops.set_ae_auto != NULL) {
         (void)ctrl->ops.set_ae_auto(ctrl->ops.ctx, stream_idx, cs->ae_enabled ? 1 : 0);
@@ -1863,119 +1842,17 @@ static int ctrl_reconfigure_stream_mode(FuxiH16Controller *ctrl, uint32_t ch,
     return rc;
 }
 
-/* Seamless Xiaomi 13 ch0 zoom handoff:
- *   < 2.0x        : Wide IMX800 (stream 0) in base_mode
- *   2.0x .. <3.0x : Wide IMX800 (stream 0) in official M06 QCOM_CAM_MODE_STILL_2X_ISZ
- *                   (pre-warms physical S5K3K1 Tele stream 3 when >= 2.7x)
- *   >= 3.0x       : Seamless concurrent switch to physical S5K3K1 3.2x Tele (stream 3)
- *                   with Tele OIS + Tele PDAF + Tele Chromatix ISP! */
+/* Zoom requested from the ISP on the rear wide channel: the sensor reads its centre from 2.0x on (official mode M06). */
 static void ctrl_apply_wide_zoom(FuxiH16Controller *ctrl, uint16_t zoom_q8)
 {
     FuxiH16ChState *cs = &ctrl->ch[FUXI_H16_CH_REAR_WIDE];
-    if (zoom_q8 < FUXI_H16_ZOOM_1X_Q8) zoom_q8 = (uint16_t)FUXI_H16_ZOOM_1X_Q8;
     cs->zoom_q8 = zoom_q8;
-
-    const int streaming = ((ctrl->streaming_mask & (1U << FUXI_H16_CH_REAR_WIDE)) != 0U) ? 1 : 0;
-    const int ch1_busy  = ((ctrl->streaming_mask & (1U << FUXI_H16_CH_REAR_TELE)) != 0U) ? 1 : 0;
-    const int tele_ok   = (ctrl_tele_hw_ready(ctrl) && !ch1_busy) ? 1 : 0;
-    const uint32_t fps  = (cs->max_fps_q8 + 128U) >> 8;
-    const QcomCamModeId tele_mode = fuxi_h16_select_mode_for_fps(
-        QCOM_CAM_REAR_TELE, fps, (cs->capture_path == (uint8_t)FUXI_H16_PATH_STILL) ? 1 : 0,
-        cs->out_w, cs->out_h);
-
-    if (zoom_q8 >= FUXI_H16_ZOOM_TELE_SWITCH_Q8 && tele_ok) {
-        if (!cs->tele_zoom_active) {
-            int started_tele = 1;
-            if (streaming && !cs->tele_prewarmed) {
-                if (ctrl->ops.start_stream != NULL) {
-                    started_tele = (ctrl->ops.start_stream(ctrl->ops.ctx, 3U, tele_mode) == 0) ? 1 : 0;
-                }
-            } else if (!streaming && ctrl->ops.set_mode != NULL) {
-                (void)ctrl->ops.set_mode(ctrl->ops.ctx, 3U, tele_mode);
-            }
-            if (started_tele) {
-                /* Stream 3 is live concurrently with Stream 0 -> zero blackout handoff! */
-                cs->backing_stream   = 3U;
-                cs->active_mode      = tele_mode;
-                cs->tele_zoom_active = 1U;
-                cs->tele_prewarmed   = 0U;
-                cs->isz_2x_active    = 0U;
-                ctrl->stream_owner_ch[3] = FUXI_H16_CH_REAR_WIDE;
-                if (streaming) {
-                    ctrl_sync_state_to_stream(ctrl, FUXI_H16_CH_REAR_WIDE, 3U);
-                    if (ctrl->stream_owner_ch[0] == FUXI_H16_CH_REAR_WIDE) {
-                        if (ctrl->ops.stop_stream != NULL) {
-                            ctrl->ops.stop_stream(ctrl->ops.ctx, 0U);
-                        }
-                        ctrl->stream_owner_ch[0] = 0xFFU;
-                    }
-                }
-            }
-        }
-        return;
-    }
-
-    /* Below 3.0x (or Tele unavailable): Wide stream 0 owns ch0. */
-    const int use_isz = (zoom_q8 >= FUXI_H16_ZOOM_2X_ISZ_Q8 && fps <= 30U) ? 1 : 0;
-    const QcomCamModeId target_wide_mode = use_isz ? QCOM_CAM_MODE_STILL_2X_ISZ : cs->base_mode;
-
-    if (cs->tele_zoom_active) {
-        int started_wide = 1;
-        if (streaming && ctrl->ops.start_stream != NULL) {
-            started_wide = (ctrl->ops.start_stream(ctrl->ops.ctx, 0U, target_wide_mode) == 0) ? 1 : 0;
-        } else if (!streaming && ctrl->ops.set_mode != NULL) {
-            (void)ctrl->ops.set_mode(ctrl->ops.ctx, 0U, target_wide_mode);
-        }
-        if (started_wide) {
-            cs->backing_stream   = 0U;
-            cs->active_mode      = target_wide_mode;
-            cs->tele_zoom_active = 0U;
-            cs->isz_2x_active    = use_isz ? 1U : 0U;
-            ctrl->stream_owner_ch[0] = FUXI_H16_CH_REAR_WIDE;
-            if (streaming) {
-                ctrl_sync_state_to_stream(ctrl, FUXI_H16_CH_REAR_WIDE, 0U);
-                if (zoom_q8 >= FUXI_H16_ZOOM_TELE_PREWARM_Q8 && tele_ok) {
-                    cs->tele_prewarmed = 1U;
-                } else {
-                    if (ctrl->ops.stop_stream != NULL) {
-                        ctrl->ops.stop_stream(ctrl->ops.ctx, 3U);
-                    }
-                    ctrl->stream_owner_ch[3] = 0xFFU;
-                    cs->tele_prewarmed = 0U;
-                }
-            } else {
-                ctrl->stream_owner_ch[3] = 0xFFU;
-                cs->tele_prewarmed = 0U;
-            }
-        }
-        return;
-    }
-
-    /* Already on Wide stream 0: update 2x ISZ mode and optional Tele pre-warm. */
-    if (cs->active_mode != target_wide_mode) {
-        if (ctrl_reconfigure_stream_mode(ctrl, FUXI_H16_CH_REAR_WIDE, 0U, target_wide_mode) == 0) {
-            cs->active_mode = target_wide_mode;
-        }
-    }
-    cs->isz_2x_active = (cs->active_mode == QCOM_CAM_MODE_STILL_2X_ISZ) ? 1U : 0U;
-
-    if (streaming && tele_ok && zoom_q8 >= FUXI_H16_ZOOM_TELE_PREWARM_Q8) {
-        if (!cs->tele_prewarmed && ctrl->stream_owner_ch[3] == 0xFFU) {
-            if (ctrl->ops.start_stream != NULL &&
-                ctrl->ops.start_stream(ctrl->ops.ctx, 3U, tele_mode) == 0) {
-                cs->tele_prewarmed = 1U;
-                ctrl->stream_owner_ch[3] = FUXI_H16_CH_REAR_WIDE;
-                ctrl_sync_state_to_stream(ctrl, FUXI_H16_CH_REAR_WIDE, 3U);
-            }
-        }
-    } else if (cs->tele_prewarmed) {
-        if (ctrl->stream_owner_ch[3] == FUXI_H16_CH_REAR_WIDE) {
-            if (ctrl->ops.stop_stream != NULL) {
-                ctrl->ops.stop_stream(ctrl->ops.ctx, 3U);
-            }
-            ctrl->stream_owner_ch[3] = 0xFFU;
-        }
-        cs->tele_prewarmed = 0U;
+    const uint32_t fps       = (cs->max_fps_q8 + 128U) >> 8;
+    const QcomCamModeId mode = (zoom_q8 >= FUXI_H16_ZOOM_2X_ISZ_Q8 && fps <= 30U) ? QCOM_CAM_MODE_STILL_2X_ISZ
+                                                                                 : cs->base_mode;
+    if (cs->active_mode != mode &&
+        ctrl_reconfigure_stream_mode(ctrl, FUXI_H16_CH_REAR_WIDE, cs->backing_stream, mode) == 0) {
+        cs->active_mode = mode;
     }
 }
 
@@ -2087,21 +1964,6 @@ int32_t fuxi_h16_ctrl_start_camera(FuxiH16Controller *ctrl, uint32_t ch_mask)
         }
     }
 
-    /* If explicit ch1 Tele starts while ch0 was borrowing/pre-warming stream 3, yield stream 3 cleanly. */
-    if ((ch_mask & (1U << FUXI_H16_CH_REAR_TELE)) != 0U &&
-        ctrl->stream_owner_ch[3] == FUXI_H16_CH_REAR_WIDE) {
-        ctrl_apply_wide_zoom(ctrl, (uint16_t)FUXI_H16_ZOOM_1X_Q8);
-        if (ctrl->stream_owner_ch[3] == FUXI_H16_CH_REAR_WIDE) {
-            if (ctrl->ops.stop_stream != NULL) {
-                ctrl->ops.stop_stream(ctrl->ops.ctx, 3U);
-            }
-            ctrl->stream_owner_ch[3] = 0xFFU;
-            ctrl->ch[FUXI_H16_CH_REAR_WIDE].tele_zoom_active = 0U;
-            ctrl->ch[FUXI_H16_CH_REAR_WIDE].tele_prewarmed   = 0U;
-            ctrl->ch[FUXI_H16_CH_REAR_WIDE].backing_stream   = 0U;
-        }
-    }
-
     uint32_t newly_started_mask = 0U;
     const uint64_t now = ctrl_now_abs(ctrl);
 
@@ -2112,28 +1974,22 @@ int32_t fuxi_h16_ctrl_start_camera(FuxiH16Controller *ctrl, uint32_t ch_mask)
             continue;
         }
 
-        uint32_t native_stream = 0U;
-        (void)fuxi_h16_channel_to_sensor(ch, NULL, &native_stream);
-        uint32_t target_stream = native_stream;
+        const uint32_t target_stream = cs->backing_stream;
         QcomCamModeId mode = cs->active_mode;
-
-        if (ch == FUXI_H16_CH_REAR_WIDE && cs->tele_zoom_active &&
-            ctrl_tele_hw_ready(ctrl) &&
-            (ch_mask & (1U << FUXI_H16_CH_REAR_TELE)) == 0U &&
-            (ctrl->streaming_mask & (1U << FUXI_H16_CH_REAR_TELE)) == 0U) {
-            target_stream = 3U;
-        } else {
-            cs->backing_stream   = native_stream;
-            cs->tele_zoom_active = 0U;
-            if (!qcom_cam_sensor_mode_desc((QcomCamSensorId)kChSensorMap[ch], mode)) {
-                mode = QCOM_CAM_MODE_VIDEO_16_9_30;
-                cs->active_mode = mode;
-            }
+        if (!qcom_cam_sensor_mode_desc((QcomCamSensorId)kChSensorMap[ch], mode)) {
+            mode = QCOM_CAM_MODE_VIDEO_16_9_30;
+            cs->active_mode = mode;
         }
 
         int rc = 0;
         if (ctrl->ops.start_stream != NULL) {
             rc = ctrl->ops.start_stream(ctrl->ops.ctx, target_stream, mode);
+        }
+        /* The other cameras of the session keep working when only the telephoto does not start. */
+        if (rc != 0 && ch == FUXI_H16_CH_REAR_TELE && ch_mask != (1U << ch)) {
+            ctrl->streaming_mask |= (1U << ch);
+            newly_started_mask   |= (1U << ch);
+            continue;
         }
         if (rc != 0) {
             if (newly_started_mask != 0U) {
@@ -2141,7 +1997,6 @@ int32_t fuxi_h16_ctrl_start_camera(FuxiH16Controller *ctrl, uint32_t ch_mask)
             }
             return FUXI_H16_RC_ERROR;
         }
-        cs->backing_stream = target_stream;
         cs->stream_start_abs = now;
         ctrl->stream_owner_ch[target_stream] = ch;
         ctrl->streaming_mask |= (1U << ch);
@@ -2171,7 +2026,8 @@ int32_t fuxi_h16_ctrl_stop_camera(FuxiH16Controller *ctrl, uint32_t ch_mask)
             }
         }
 
-        /* Stop every hardware stream owned by this channel (handles Wide + pre-warmed/borrowed Tele). */
+        cs->frame_skip = 0U;
+        /* Stop the hardware stream of this channel. */
         for (uint32_t st = 0U; st < QCOM_CAM_ACTIVE_STREAMS; ++st) {
             if (ctrl->stream_owner_ch[st] == ch) {
                 if (ctrl->ops.stop_stream != NULL) {
@@ -2179,11 +2035,6 @@ int32_t fuxi_h16_ctrl_stop_camera(FuxiH16Controller *ctrl, uint32_t ch_mask)
                 }
                 ctrl->stream_owner_ch[st] = 0xFFU;
             }
-        }
-        if (ch == FUXI_H16_CH_REAR_WIDE) {
-            cs->tele_zoom_active = 0U;
-            cs->tele_prewarmed   = 0U;
-            cs->backing_stream   = 0U;
         }
         if (ch != FUXI_H16_CH_FRONT && ctrl->strobe_state && (ctrl->streaming_mask & ~0x04U) == 0U) {
             ctrl->strobe_state = 0U;
@@ -3012,10 +2863,8 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             QcomCamModeId mode = QCOM_CAM_MODE_VIDEO_16_9_30;
             if (fuxi_h16_config_to_mode(ch, cfg_idx, &mode)) {
                 cs->base_mode = mode;
-                if (!cs->tele_zoom_active) {
-                    cs->active_mode = mode;
-                    (void)ctrl_reconfigure_stream_mode(ctrl, ch, st, mode);
-                }
+                cs->active_mode = mode;
+                (void)ctrl_reconfigure_stream_mode(ctrl, ch, st, mode);
             }
         }
         break;
@@ -3032,8 +2881,8 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
                     cal_ptr = &cal;
                 }
             }
-            cisp_status = fuxi_h16_fill_ch_info_cmd_plat(ctrl->platform_id, ch, ok ? 1U : 0U,
-                                                         chip_id, cal_ptr, buf, size);
+            cisp_status = fuxi_h16_fill_ch_info_cmd(ch, ok ? 1U : 0U,
+                                                    chip_id, cal_ptr, buf, size);
         }
         break;
     case FUXI_CISP_CMD_CH_BUFFER_POOL_IDS_GET:
@@ -3091,7 +2940,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
                     cal_ptr = &cal;
                 }
                 FuxiH16ChannelInfo ci;
-                if (fuxi_h16_fill_channel_info_plat(ctrl->platform_id, ch, 1U, chip_id, cal_ptr, &ci)) {
+                if (fuxi_h16_fill_channel_info(ch, 1U, chip_id, cal_ptr, &ci)) {
                     const uint32_t cp = (len < sizeof(ci.nvm_prefix)) ? len : (uint32_t)sizeof(ci.nvm_prefix);
                     memcpy(buf + 20U, ci.nvm_prefix, (size_t)cp);
                 }
@@ -3864,7 +3713,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             const QcomCamSensorModeDesc *cur = qcom_cam_sensor_mode_desc(phys, cs->base_mode);
             /* Preserve the 0x0107-selected sensor mode (e.g. 4:3 Photo STILL_4_3_30) whenever it
              * already supports the requested FPS; only switch when fps exceeds cur->max_fps! */
-            if (!cs->tele_zoom_active && (cur == NULL || fps > cur->max_fps)) {
+            if (cur == NULL || fps > cur->max_fps) {
                 const QcomCamModeId mode = fuxi_h16_select_mode_for_fps(
                     phys, fps, (cs->capture_path == (uint8_t)FUXI_H16_PATH_STILL) ? 1 : 0,
                     cs->out_w, cs->out_h);
@@ -3963,10 +3812,6 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
                 valid_rad = FUXI_H16_GDC_VALID_RAD_FRONT_F64;
                 cx_f32    = FUXI_H16_GDC_CXY_FRONT_F32;
                 cy_f32    = FUXI_H16_GDC_CXY_FRONT_F32;
-            } else if (gdc_ch == FUXI_H16_CH_REAR_TELE) {
-                valid_rad = FUXI_H16_GDC_VALID_RAD_TELE_F64;
-                cx_f32    = FUXI_H16_GDC_CX_TELE_F32;
-                cy_f32    = FUXI_H16_GDC_CY_TELE_F32;
             }
             memset(buf + 0x10U, 0, (size_t)(size - 0x10U));
             wr_u32(buf, 0x10U, FUXI_H16_GDC_VERSION_TAG);
@@ -4250,6 +4095,14 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             cs->param_1005[1] = rd_u32(buf, 0x10U);
         }
         break;
+    case FUXI_CISP_CMD_CH_FRAME_SKIP_RATIO:
+        /* iOS runs the cameras it does not show at a fraction of the frame rate (CMCapture FrameSkippingEnabled). With
+         * three rear cameras the IPE depends on it: a full frame takes about 11 ms of the 33 ms. */
+        if (cs != NULL && size >= 16U && ctrl->tele_enabled != 0U) {
+            cs->frame_skip = rd_u32(buf, 0x0CU);
+            if (ctrl->ops.set_frame_skip != NULL) (void)ctrl->ops.set_frame_skip(ctrl->ops.ctx, st, cs->frame_skip);
+        }
+        break;
     case FUXI_CISP_CMD_SYNC_PRIMARY_013A: /* 0x013a (16 B: +0x08 u32 primary_ch, +0x0c u32 primary_ch) */
         if (size < 16U) {
             cisp_status = FUXI_H16_CISP_STATUS_ERROR;
@@ -4398,7 +4251,7 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
     FuxiH16MetaSnapshot snap;
     memset(&snap, 0, sizeof(snap));
     snap.channel         = ch;
-    snap.apple_sensor_id = fuxi_h16_apple_sensor_id(ctrl->platform_id, ch);
+    snap.apple_sensor_id = fuxi_h16_apple_sensor_id(ch);
     snap.cfg_idx         = (uint8_t)cs->selected_cfg;
     snap.is_still        = (is_still != 0U) ? 1U : 0U;
     snap.capture_path    = snap.is_still ? (uint8_t)FUXI_H16_PATH_STILL : cs->capture_path;

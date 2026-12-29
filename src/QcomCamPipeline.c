@@ -4701,8 +4701,12 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
         const uint32_t frame   = hw->tp10_frame[slot % QCOM_CAM_TP10_SOF_SLOTS];
         const int busy = (uint32_t)__builtin_popcount(pipeline_ipe_inflight_tp10_mask(hw)) >= ipe_max;
         const uint32_t still = pipeline_still_index(hw, frame, busy);
+        /* The IFE statistics of a skipped frame still feed exposure, white balance and focus. */
+        const uint32_t skip = __atomic_load_n(&hw->frame_skip, __ATOMIC_ACQUIRE);
         if (busy) {
             hw->ipe_busy_drops++;
+        } else if (skip > 1U && still == 0U && (frame % skip) != 0U) {
+            hw->skipped_frames++;
         } else {
             QcomCamZeroCopyTarget tgt;
             const int have = (still != 0U && pipeline_pop_still_target(hw, &tgt)) || pipeline_pop_zc_target(hw, &tgt);
@@ -5925,6 +5929,13 @@ int qcom_cam_pipeline_set_manual_awb(QcomCamPipeline *p, uint32_t idx,
     QcomCamStreamState *s = &p->streams[idx];
     qcom_cam_awb_set_manual_gains(&s->awb, r_gain_q12, g_gain_q12, b_gain_q12);
     s->isp_cfg.wb_auto = 0U;
+    return 0;
+}
+
+int qcom_cam_pipeline_set_frame_skip(QcomCamPipeline *p, uint32_t idx, uint32_t ratio)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    __atomic_store_n(&p->streams[idx].hw.frame_skip, ratio, __ATOMIC_RELEASE);
     return 0;
 }
 

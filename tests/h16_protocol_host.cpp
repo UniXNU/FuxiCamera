@@ -6,7 +6,7 @@
  *   - SEL 10 kIOReturnNoPower (0xe00002e3) gate + cls=2 epoch gate
  *   - Authentic V57AP 47 SensorConfigs + 0x0814/0x0d02/0x200b/0x7005/0x7002
  *   - Multi-cam concurrency (Wide+Ultra+Front, SEL 68/69 0x3400/0x3401)
- *   - Seamless Xiaomi 13 ch0 zoom: 1x Wide -> 2x ISZ -> 2.8x Tele pre-warm -> 3.2x Tele -> 1x Wide
+ *   - ch0 zoom: 1x -> 2x in-sensor zoom -> 1x
  *   - ALL AF/AE/AWB/OIS(0x0743)/EIS/Flash/Torch/FPS(0x0208)/Crop/Output/Still CISP opcodes
  *   - Full 0x0122 CH_PROPERTY_WRITE hardware dispatch (focus ROI, manual DAC, AF/AE/AWB lock,
  *     EV bias, OIS mode, EIS enable, torch, flash/strobe, wait_for_ae_still)
@@ -31,7 +31,6 @@ static int mockChProbed(void *, uint32_t ch, uint32_t *out_id)
     default:                         if (out_id) *out_id = 0U; return 0;
     }
 }
-static int  mockTeleHwProbed(void *) { return 1; }
 static int  mockGetEeprom(void *, QcomCamSensorId s, QcomCamEepromCal *o) { return qcom_camera_get_eeprom(s, o); }
 static int  mockGetLsc(void *, QcomCamSensorId s, QcomCamLscTable *o)     { return qcom_camera_get_lsc(s, o); }
 static int  mockStart(void *, uint32_t st, QcomCamModeId m)               { return qcom_camera_start_stream(st, m); }
@@ -120,7 +119,6 @@ int main()
 
     FuxiH16Ops ops{};
     ops.channel_probed     = mockChProbed;
-    ops.tele_hw_probed     = mockTeleHwProbed;
     ops.get_eeprom         = mockGetEeprom;
     ops.get_lsc            = mockGetLsc;
     ops.start_stream       = mockStart;
@@ -232,19 +230,13 @@ int main()
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_MULTICAM_SESSION_DESTROY, 0U, cmd, 8U) == FUXI_H16_RC_NO_RESOURCES);
     assert(fuxi_h16_ctrl_stop_camera(ctrl, 0x14U) == FUXI_H16_RC_SUCCESS);
 
-    /* 4. Seamless 1x Wide -> 2x ISZ -> 2.8x Tele pre-warm -> 3.2x S5K3K1 Tele -> 1x Wide! */
+    /* 4. 1x -> 2x in-sensor zoom -> 1x */
     mockPutLe16(cmd + 0x0CU, 512U);
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_ZOOM_FACTOR_SET, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
     assert(qcom_camera_get_mode(0U) == QCOM_CAM_MODE_STILL_2X_ISZ);
-    mockPutLe16(cmd + 0x0CU, 716U);
-    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_ZOOM_FACTOR_SET, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
-    assert(ctrl->ch[0].tele_prewarmed == 1U);
-    mockPutLe16(cmd + 0x0CU, 819U);
-    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_ZOOM_FACTOR_SET, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
-    assert(fuxi_h16_ctrl_active_stream(ctrl, 0U) == 3U && ctrl->ch[0].tele_zoom_active == 1U);
     mockPutLe16(cmd + 0x0CU, 256U);
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_ZOOM_FACTOR_SET, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
-    assert(fuxi_h16_ctrl_active_stream(ctrl, 0U) == 0U && ctrl->ch[0].tele_zoom_active == 0U);
+    assert(fuxi_h16_ctrl_active_stream(ctrl, 0U) == 0U && qcom_camera_get_mode(0U) != QCOM_CAM_MODE_STILL_2X_ISZ);
 
     /* 5. PR #14: Full 0x0122 CH_PROPERTY_WRITE Hardware Dispatch Verification! */
     /* 5a. Focus ROI via 0x0122 (prop=0x841B) */
@@ -869,8 +861,8 @@ int main()
                mockGetLe32(gdcBuf + 0x894U) == FUXI_H16_GDC_CXY_FRONT_F32);
         assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_GDC_CALIBRATION_GET, FUXI_H16_CH_REAR_TELE, gdcBuf, 0x1118U) ==
                FUXI_H16_RC_SUCCESS);
-        assert(mockGetLe32(gdcBuf + 0x890U) == FUXI_H16_GDC_CX_TELE_F32 &&
-               mockGetLe32(gdcBuf + 0x894U) == FUXI_H16_GDC_CY_TELE_F32);
+        assert(mockGetLe32(gdcBuf + 0x890U) == FUXI_H16_GDC_CX_REAR_F32 &&
+               mockGetLe32(gdcBuf + 0x894U) == FUXI_H16_GDC_CY_REAR_F32);
         free(gdcBuf);
 
         /* P0 #5: 0x0208 SetMaxFrameRate preserves 0x0107 4:3 Photo mode (STILL_4_3_30) at 30fps,
