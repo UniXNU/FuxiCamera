@@ -494,6 +494,7 @@ typedef struct QcomCamPowerState {
     uint32_t ref_smmu;             /* Shared APPS SMMU bypass state */
     uint32_t ref_cci_active[2];    /* Active master count on CCI0 / CCI1 */
     uint32_t rail_addr[QCOM_CAM_RAIL_COUNT];
+    uint32_t rail_on;              /* Bit per rail: all requests of the last enable were answered */
     uint32_t mm0_bcm_addr;
     uint32_t mm1_bcm_addr;
     uint32_t mm0_bcm_unit;

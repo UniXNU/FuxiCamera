@@ -1993,13 +1993,13 @@ extern "C" int qcom_camera_start(uint32_t idx)
         IODelay(500);
         qcom_cam_pipeline_snapshot_hw_fault(&gCam.pipe, 1);
     }
-    IOLog("[fuxi-cam] start st=%u sid=%u mode=%u %ux%u dual=%u path=%u cver=%#x rst=%d sw=%u/%u rc=%d us=%u\n",
+    IOLog("[fuxi-cam] start st=%u sid=%u mode=%u %ux%u dual=%u path=%u cver=%#x rst=%d sw=%u/%u rails=%#x rc=%d us=%u\n",
           idx, static_cast<unsigned>(s.sensor_id), static_cast<unsigned>(s.mode_id),
           m->raw_width, m->raw_height,
           static_cast<unsigned>(s.hw.route.is_dual_ife),
           static_cast<unsigned>(s.hw.exec_path),
           s.csid_ver, static_cast<int>(__atomic_load_n(&s.rst_done, __ATOMIC_ACQUIRE)),
-          s.sensor_wr_ok, s.sensor_wr_err, rc,
+          s.sensor_wr_ok, s.sensor_wr_err, gCam.pipe.power.rail_on, rc,
           static_cast<uint32_t>((qcom_camera_qtimer_ticks() - t0) * 10u / 192u));
     if (rc == 0 && gCam.pipe.icp_ready != 0u && s.hw.exec_path == QCOM_CAM_HW_PATH_A_IFE_IPE && s.hw.ipe_io_configured == 0u) {
         IOLog("[fuxi-cam] ipe config st=%u failed: err=%#x code=%#x in=%ux%u\n", idx,

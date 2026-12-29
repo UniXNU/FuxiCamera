@@ -180,7 +180,8 @@ static int rail_str_eq(const char *a, const char *b)
 /* Official Xiaomi 13 (fuxi) RPMh regulator table with cross-subsystem NEVER_OFF safety flags.
  * CRITICAL: All SM8550 drivers share APPS_RSC DRV2 without a kernel regulator refcount, so
  * ldob14 (touch AVDD), bobb1 (WCD938x mic bias), smpg4/smpg6 (WCN7850 Wi-Fi/BT), and
- * ldoe1/ldoe3 (UFS/PCIe0/USB DWC3 PHY) MUST NEVER be disabled during camera stop/idle! */
+ * ldoe1/ldoe3 (UFS/PCIe0/USB DWC3 PHY) MUST NEVER be disabled during camera stop/idle!
+ * Mode 0: the rail has no qcom,supported-modes in kalama-regulators.dtsi, so only voltage and enable are requested. */
 static const QcomCamRailSpec kFuxiRails[QCOM_CAM_RAIL_COUNT] QCOM_CAM_RO_DATA = {
     { "bobb2",  3104U, 6U, QCOM_CAM_RAIL_FLAG_SHARED,                                    0x0DU }, /* BOB2 AUTO (Wide+Ultra+Tele, camera-only) */
     { "bobb1",  3600U, 6U, QCOM_CAM_RAIL_FLAG_NEVER_OFF,                                 0x08U }, /* BOB1 AUTO (Tele + WCD938x mic bias!) */
@@ -194,11 +195,12 @@ static const QcomCamRailSpec kFuxiRails[QCOM_CAM_RAIL_COUNT] QCOM_CAM_RO_DATA = 
     { "ldob14", 3104U, 7U, QCOM_CAM_RAIL_FLAG_NEVER_OFF,                                 0x08U }, /* Rear Tele VAF + Goodix touch AVDD! */
     { "ldob16", 3104U, 7U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x08U }, /* Rear Tele OIS-VAF */
     { "ldom2",  1104U, 7U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x01U }, /* Rear Wide IMX800 VDIG (1.104 V) */
-    { "ldom4",  3104U, 7U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x01U }, /* Rear Wide VAF */
-    { "ldom7",  3104U, 7U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x01U }, /* Rear Wide OIS-VAF */
-    { "ldom5",  1800U, 7U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x02U }, /* Front OV32C VIO (1.8 V) */
+    { "ldom4",  3104U, 0U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x01U }, /* Rear Wide VAF */
+    { "ldom7",  3104U, 0U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x01U }, /* Rear Wide OIS-VAF */
+    /* Front OV32C in the order of powerSetting in its sensormodule: VANA, VIO, VDIG */
+    { "ldom3",  2800U, 0U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x02U }, /* Front OV32C VANA (2.8 V) */
+    { "ldom5",  1800U, 0U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x02U }, /* Front OV32C VIO (1.8 V) */
     { "ldom1",  1104U, 7U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x02U }, /* Front OV32C VDIG (1.104 V) */
-    { "ldom3",  2800U, 7U, QCOM_CAM_RAIL_FLAG_NONE,                                      0x02U }, /* Front OV32C VANA (2.8 V) */
 };
 
 static const struct { const char *name; uint32_t vote_x; uint32_t vote_y; } kFuxiBcms[3] QCOM_CAM_RO_DATA = {
@@ -285,6 +287,18 @@ int qcom_cam_hw_rail_can_disable(const char *name)
     return ((kFuxiRails[idx].flags & QCOM_CAM_RAIL_FLAG_NEVER_OFF) == 0U) ? 1 : 0;
 }
 
+/* Mode, voltage, enable. A request without an answer is repeated; every one of them must have been taken. */
+static int rail_request_on(const QcomCamOps *ops, uint32_t tcs_idx, uint32_t addr, const QcomCamRailSpec *r)
+{
+    const uint32_t req[3][2] = { { addr + 8U, r->mode }, { addr, r->mv }, { addr + 4U, 1U } };
+    for (uint32_t i = (r->mode == 0U) ? 1U : 0U; i < 3U; i++) {
+        int ok = 0;
+        for (uint32_t k = 0U; k < 3U && !ok; k++) ok = qcom_cam_rpmh_send_tcs(ops, tcs_idx, req[i][0], req[i][1]);
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
 int qcom_cam_hw_rail_set_enable(const QcomCamOps *ops, QcomCamPowerState *ps,
                                 const char *name, int enable)
 {
@@ -300,10 +314,11 @@ int qcom_cam_hw_rail_set_enable(const QcomCamOps *ops, QcomCamPowerState *ps,
 
     const uint32_t addr = ps->rail_addr[idx];
     if (enable) {
-        (void)qcom_cam_rpmh_send_tcs(ops, ps->tcs_idx, addr + 8U, kFuxiRails[idx].mode);
-        (void)qcom_cam_rpmh_send_tcs(ops, ps->tcs_idx, addr,      kFuxiRails[idx].mv);
-        return qcom_cam_rpmh_send_tcs(ops, ps->tcs_idx, addr + 4U, 1U) ? 0 : -2;
+        const int rc = rail_request_on(ops, ps->tcs_idx, addr, &kFuxiRails[idx]) ? 0 : -2;
+        if (rc == 0) ps->rail_on |= 1U << idx;
+        return rc;
     }
+    ps->rail_on &= ~(1U << idx);
     return qcom_cam_rpmh_send_tcs(ops, ps->tcs_idx, addr + 4U, 0U) ? 0 : -2;
 }
 
@@ -384,9 +399,7 @@ int qcom_cam_vote_rails(const QcomCamOps *ops, const uint8_t *cmd_db, uint32_t d
     for (uint32_t i = 0U; i < QCOM_CAM_RAIL_COUNT; i++) {
         if (!qcom_cam_cmd_db_find(cmd_db, db_sz, kFuxiRails[i].name, &res)) continue;
         st->rail_addr[i] = res.addr;
-        (void)qcom_cam_rpmh_send_tcs(ops, tcs_idx, res.addr + 8U, kFuxiRails[i].mode);
-        (void)qcom_cam_rpmh_send_tcs(ops, tcs_idx, res.addr,      kFuxiRails[i].mv);
-        if (qcom_cam_rpmh_send_tcs(ops, tcs_idx, res.addr + 4U, 1U)) {
+        if (rail_request_on(ops, tcs_idx, res.addr, &kFuxiRails[i])) {
             if (i < 13U) st->rpmh_mask    |= (1U << (3U + i));
             else         st->rpmh_mask_hi |= (1U << (i - 13U));
         }
@@ -1442,6 +1455,7 @@ void qcom_cam_hw_power_state_init(QcomCamPowerState *ps, const QcomCamBringupSta
     if (st) {
         for (uint32_t i = 0U; i < QCOM_CAM_RAIL_COUNT; i++) {
             ps->rail_addr[i] = st->rail_addr[i];
+            if (((i < 13U) ? (st->rpmh_mask >> (3U + i)) : (st->rpmh_mask_hi >> (i - 13U))) & 1U) ps->rail_on |= 1U << i;
         }
         ps->mm0_bcm_addr = st->mm0_bcm_addr;
         ps->mm0_bcm_unit = st->mm0_bcm_unit;
