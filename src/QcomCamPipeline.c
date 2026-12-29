@@ -3157,6 +3157,7 @@ int qcom_cam_pipeline_init_hw_zero_copy_ex(QcomCamPipeline *p,
     p->gyro_ctx = gyro_ctx;
     p->done_fn  = done_fn;
     p->done_ctx = done_ctx;
+    p->dbg_iq   = 1U; /* The per-gain ANR and ASF registers stop the IPE (frame error 0xa0007) at every gain tried */
 
     /* 1. Initialize 4-CB Stage-1 4 KiB SMMU (CB_IFE, CB_ICP, CB_CDM, CB_JPEG, all 9 SIDs) */
     if (!p->smmu_ready) {
