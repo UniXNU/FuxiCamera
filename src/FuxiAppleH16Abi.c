@@ -1480,8 +1480,8 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u16(s0, 0x02BEU, frame_h); /* RawSensorHeight, 0x24ebd93ac */
         if ((snap->sync_word & 0x80000000U) != 0U) {
             /* Synchronized group primary PortType fields gated by Slot 0 +0x1F8 bit 31 */
-            wr_u8(s0,  0x0390U, 1U);
-            wr_u16(s0, 0x0392U, (uint16_t)snap->sync_primary_ch);
+            wr_u8(s0,  0x0390U, 1U); /* AutoFocusRecommendedPrimaryPortType, 0x24ebda61c */
+            wr_u16(s0, 0x0392U, (uint16_t)snap->sync_af_ch);
             wr_u8(s0,  0x03ECU, 1U);
             wr_u16(s0, 0x03EEU, (uint16_t)snap->sync_primary_ch);
         }
@@ -4463,6 +4463,13 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
             snap.sync_word       = 0x80000000U | ((sync_cnt & 0xFU) << 24) | (seq & 0x00FFFFFFU);
             snap.sync_is_primary = is_pri;
             snap.sync_primary_ch = (uint8_t)pri_ch;
+            /* With autoFocusRecommendedPrimaryPortTypeEnabled (AVCaptureSession.plist) CMCapture takes the ultra wide
+             * at 1x, which is the macro mode, and the telephoto only when this field names them (0x1b0551698,
+             * 0x1b05513a8). The ultra wide of this phone has a fixed focus with a nearest distance of 40.5 cm against
+             * 10 cm of the wide camera, so it never comes closer than the wide camera. */
+            snap.sync_af_ch = (uint8_t)pri_ch;
+            if ((active_mask & (1U << FUXI_H16_CH_REAR_TELE)) != 0U) snap.sync_af_ch = FUXI_H16_CH_REAR_TELE;
+            else if ((active_mask & (1U << FUXI_H16_CH_REAR_WIDE)) != 0U) snap.sync_af_ch = FUXI_H16_CH_REAR_WIDE;
             break;
         }
     }

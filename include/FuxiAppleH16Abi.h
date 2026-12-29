@@ -784,6 +784,7 @@ typedef struct FuxiH16MetaSnapshot {
     uint8_t               sync_is_primary;  /* Slot 0 +0x153: SynchronizedStreamsIsPrimaryStream */
     uint32_t              sync_word;        /* Slot 0 +0x1F8: bit31=valid | [27:24]=cnt | [23:0]=CaptureID */
     uint8_t               sync_primary_ch;  /* Sync group primary channel index */
+    uint8_t               sync_af_ch;       /* Channel of the group the autofocus recommends */
     FuxiH16StillColor     color;            /* Encoding of a still frame */
     uint8_t               pad_sync[3];
     uint64_t              capture_ts;
