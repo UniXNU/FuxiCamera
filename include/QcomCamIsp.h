@@ -299,6 +299,18 @@ void     qcom_cam_chromatix_ae_conv_params(QcomCamSensorId id,
                                            uint16_t *out_settle_tol8);
 uint32_t qcom_cam_chromatix_ev_bias_mult_q10(int32_t ev_bias_q8);
 
+/* AWB weight of a statistics cell: lux tiers are resolved once per frame by _begin. */
+typedef struct QcomCamAwbWeightCtx {
+    QcomCamSensorId id;
+    uint8_t         dist_i[2];
+    uint8_t         illu_i[2];
+    uint32_t        dist_w1_q16;
+    uint32_t        illu_w1_q16;
+} QcomCamAwbWeightCtx;
+
+void     qcom_cam_isp_awb_weight_begin(QcomCamAwbWeightCtx *ctx, QcomCamSensorId id, uint32_t lux_idx);
+uint32_t qcom_cam_isp_awb_cell_weight_q12(const QcomCamAwbWeightCtx *ctx, uint32_t rg_q10, uint32_t bg_q10);
+
 /* Multi-zone 64x48 Chromatix AWB & single-pass 3A stats collection */
 void qcom_cam_awb_init(QcomCamAwbState *awb, QcomCamSensorId id);
 void qcom_cam_awb_set_lock(QcomCamAwbState *awb, int lock);
