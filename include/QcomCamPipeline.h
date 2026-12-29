@@ -93,6 +93,7 @@ extern "C" {
 #define QCOM_CAM_ICPW_CAP_BPS_STRIPE    0x0020000U
 #define QCOM_CAM_ICPW_OFF_BPS_CDM       0x0027000U /* BPS embedded CDM BL (64 KiB) */
 #define QCOM_CAM_ICPW_OFF_CDM_ARR_BPS   0x0037000U /* QcomCamIcpCdmProgramArray (BPS) */
+#define QCOM_CAM_ICPW_OFF_IPE_STILL_CFG 0x003C000U /* QcomCamIpeConfigIo of the still handle (0x2E18 B -> 0x3000) */
 #define QCOM_CAM_ICPW_OFF_BPS_SCRATCH   0x0040000U /* Dedicated BPS Slot 11 scratch (4 MiB for 4096x3072) */
 #define QCOM_CAM_ICPW_CAP_BPS_SCRATCH   0x0400000U
 #define QCOM_CAM_ICPW_OFF_BPS_FW_CDM    0x0440000U /* Dedicated BPS FW-compiled cdmBufferAddress (4 MiB) */
@@ -235,6 +236,7 @@ extern "C" {
 #define QCOM_CAM_DBG2_NO_CAF          (1U << 26) /* next stream start: leave CAF10 (0xC600) bypassed */
 #define QCOM_CAM_DBG2_NO_PD           (1U << 27) /* next stream start: leave the PDAF path (RDI1, WM24) off */
 #define QCOM_CAM_DBG2_NO_MOTION_META  (1U << 28) /* publish no motion samples in the metadata */
+#define QCOM_CAM_DBG2_STILL_SHARED    (1U << 29) /* stills go through the preview handle */
 
 /* Image quality switches (camdbg iq <hex>). The IFE bits take effect at the next stream start. */
 #define QCOM_CAM_IQ_ANR               (1U << 1)  /* ANR141 registers by gain, bypass flags and LUTs of the sensor */
@@ -596,6 +598,31 @@ static inline int qcom_cam_px_full_range(uint32_t f, int dflt)
 }
 #define QCOM_CAM_HALL_HIST      64U
 
+/* Geometry of one IPE handle */
+typedef struct QcomCamIpeIoCfg {
+    uint32_t w;
+    uint32_t h;
+    uint32_t y_stride;
+    uint32_t uv_stride;
+    uint32_t full_range;
+    uint32_t fmt;
+    uint32_t vid_fmt;
+    uint32_t eis_mx;
+    uint32_t eis_my;
+    uint8_t vid_en;
+    uint8_t vid_full_range;
+    uint8_t app_en;
+    uint8_t tnr_en;
+    uint32_t vid_w;
+    uint32_t vid_h;
+    uint32_t vid_y_stride;
+    uint32_t vid_uv_stride;
+    uint32_t app_w;
+    uint32_t app_h;
+    uint32_t app_y_stride;
+    uint32_t app_uv_stride;
+} QcomCamIpeIoCfg;
+
 /* Per-stream Titan 780 zero-copy hardware runtime state */
 typedef struct QcomCamStreamHwState {
     QcomCamHwExecPath        exec_path;
@@ -617,30 +644,17 @@ typedef struct QcomCamStreamHwState {
     uint8_t                  pending_still_active;
     uint8_t                  tnr_active;
     uint32_t                 ife_iq_mask;  /* QCOM_CAM_IQ_IFE_* of the running stream */
-    uint32_t                 ipe_cfg_w;
-    uint32_t                 ipe_cfg_h;
-    uint32_t                 ipe_cfg_y_stride;
-    uint32_t                 ipe_cfg_uv_stride;
-    uint32_t                 ipe_cfg_full_range;
-    uint32_t                 ipe_cfg_fmt;
-    uint32_t                 ipe_cfg_vid_fmt;
-    uint32_t                 ipe_cfg_eis_mx;
-    uint32_t                 ipe_cfg_eis_my;
-    uint8_t                  ipe_cfg_vid_en;
-    uint8_t                  ipe_cfg_vid_full_range;
-    uint8_t                  ipe_cfg_app_en;
-    uint8_t                  ipe_cfg_tnr_en;
-    uint32_t                 ipe_cfg_vid_w;
-    uint32_t                 ipe_cfg_vid_h;
-    uint32_t                 ipe_cfg_vid_y_stride;
-    uint32_t                 ipe_cfg_vid_uv_stride;
-    uint32_t                 ipe_cfg_app_w;
-    uint32_t                 ipe_cfg_app_h;
-    uint32_t                 ipe_cfg_app_y_stride;
-    uint32_t                 ipe_cfg_app_uv_stride;
-
+    QcomCamIpeIoCfg          ipe_cfg;           /* Outputs of the last IPE_CONFIG_IO */
     uint32_t                 icp_ipe_sess;      /* 0xFFFFFFFF = none */
     uint32_t                 icp_bps_sess;      /* 0xFFFFFFFF = none */
+    uint32_t                 icp_ipe_still_sess;/* Offline handle of the still frames, 0xFFFFFFFF = none */
+    QcomCamIpeIoCfg          ipe_still_cfg;
+    uint8_t                  ipe_still_io_configured;
+    uint8_t                  ipe_still_failed;  /* No offline handle: stills go through icp_ipe_sess */
+    uint32_t                 still_ipe_ok;      /* Completed still frames, failed ones, last error and time */
+    uint32_t                 still_ipe_bad;
+    uint32_t                 still_ipe_err;
+    uint32_t                 still_ipe_us;
     uint32_t                 ipe_fw_scratch_req;/* Reported by IPE_CONFIG_IO_ACK */
     uint32_t                 ipe_fw_cdm_req;
     uint32_t                 bps_fw_scratch_req;/* Reported by BPS_CONFIG_IO_ACK */
@@ -736,6 +750,7 @@ typedef struct QcomCamStreamHwState {
     uint8_t                  inflight_ipe_scratch[4];
     uint8_t                  inflight_ipe_tp10_slot[4];
     uint8_t                  inflight_ipe_is_bps_still[4];
+    uint8_t                  inflight_ipe_offline[4];  /* Submitted to icp_ipe_still_sess */
     QcomCamZeroCopyTarget    pending_still_target;
 } QcomCamStreamHwState;
 

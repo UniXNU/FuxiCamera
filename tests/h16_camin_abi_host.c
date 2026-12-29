@@ -1028,7 +1028,7 @@ static void test_color_cal_eeprom_awb_override(void)
 
 static void test_ipe_upscaling_and_meta_budget(void)
 {
-    /* P0 #5: Verify IPE CONFIG_IO advertises icaMaxUpscalingQ16 = 2.0x (0x00020000). */
+    /* The ICA never enlarges, also not for a surface larger than the input */
     QcomCamIpeMultiOutCfg mo;
     memset(&mo, 0, sizeof(mo));
     mo.input_full.format = QCOM_CAM_ICP_FMT_UBWC_TP_10;
@@ -1045,7 +1045,7 @@ static void test_ipe_upscaling_and_meta_budget(void)
     QcomCamIpeConfigIo *cfg_io = (QcomCamIpeConfigIo *)calloc(1U, sizeof(*cfg_io));
     assert(cfg_io != NULL);
     assert(qcom_cam_ipe_build_config_io(&mo, cfg_io) == 0);
-    assert(cfg_io->cmdData.icaMaxUpscalingQ16 == 0x00020000U);
+    assert(cfg_io->cmdData.icaMaxUpscalingQ16 == 0U);
     free(cfg_io);
 
     /* P1 #2: Verify IPE striping MNDS port 2 honors distinct SecondaryScaler video_width/height! */
