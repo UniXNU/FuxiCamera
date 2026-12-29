@@ -3111,12 +3111,34 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
-    /* af [stream]: focus state, lens Hall position, PDAF result and the 5x5 CAF10 grid (read only) */
+    /* af [stream]:            focus state, lens Hall position, PDAF result and the 5x5 CAF10 grid
+     * af <stream> <dac|auto>: holds the lens at a position (the phase is measured on), or starts autofocus
+     * af <stream> cal:        8x6 maps of the phase offset (thousandths) and the DCC of the current mode */
     if (strcmp(tok[0], "af") == 0) {
         bool ok = true;
         const uint32_t st = (nt >= 2) ? dbgParseU32(tok[1], &ok) : 0u;
         if (!ok || st >= QCOM_CAM_ACTIVE_STREAMS) {
-            snprintf(out, cap, "usage: af [0..3] [dac | auto]\n");
+            snprintf(out, cap, "usage: af [0..3] [dac | auto | cal]\n");
+            return 0;
+        }
+        if (nt >= 3 && strcmp(tok[2], "cal") == 0) {
+            IOLockLock(gCam.streamLock[st]);
+            const QcomCamStreamState &cs = gCam.pipe.streams[st];
+            const QcomCamPdafCal *cal = qcom_cam_pipeline_pdaf_cal(&gCam.pipe, cs.sensor_id);
+            const QcomCamPdafMap *m = cal ? ((cs.pd_mode.pd_use_otp_ext && cal->ext.valid) ? &cal->ext : &cal->primary) : nullptr;
+            uint32_t pos = static_cast<uint32_t>(snprintf(out, cap, "valid=%u ext=%u offsets=%u type=%u scalar=%d/256 q=%u\n",
+                m ? m->valid : 0u, (cal && m == &cal->ext) ? 1u : 0u, m ? m->has_offsets : 0u, cs.pd_mode.cal_type,
+                static_cast<int>(cs.pd_mode.pd_offset_q8), m ? m->dcc_q_format : 0u));
+            const int32_t *o = !m ? nullptr : cs.pd_mode.cal_type == 0u ? m->off_cal0_h_q16
+                                            : cs.pd_mode.cal_type == 2u ? m->off_cal2_h_q16 : m->off_cal1_h_q16;
+            for (uint32_t i = 0u; m && i < 2u * FUXI_EEPROM_PDAF_DCC_NODES && pos + 16u < cap; i++) {
+                const int v = (i < FUXI_EEPROM_PDAF_DCC_NODES)
+                                  ? static_cast<int>((static_cast<int64_t>(o[i]) * 1000) / 65536)
+                                  : static_cast<int>(m->dcc_h_q[i - FUXI_EEPROM_PDAF_DCC_NODES]);
+                pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%d%s", v,
+                                                      (i % FUXI_EEPROM_PDAF_DCC_W == FUXI_EEPROM_PDAF_DCC_W - 1u) ? "\n" : " "));
+            }
+            IOLockUnlock(gCam.streamLock[st]);
             return 0;
         }
         if (nt >= 3) {
@@ -3136,7 +3158,7 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         uint32_t pos = static_cast<uint32_t>(snprintf(out, cap,
             "st=%u live=%d phase=%u auto=%u cont=%u now=%u dac=%u hall=%u(err=%#x) inf=%u macro=%u best=%u\n"
             "roi src=%u %u,%u %ux%u score=%llu best_score=%llu locked=%llu luma=%u frames=%u\n"
-            "caf=%u pd=%u ring=%u pd_frames=%u valid=%u conf=%u/%u raw=%d corr=%d dcc=%d delta=%d sign=%d/%u us=%u\n",
+            "caf=%u pd=%u ring=%u pd_frames=%u valid=%u conf=%u/%u raw=%d corr=%d dcc=%d delta=%d ref=%d sign=%d/%u us=%u\n",
             st, live ? 1 : 0, static_cast<unsigned>(s.af.phase), s.af.auto_enabled, s.af.continuous, s.af.now_active,
             s.af.cur_dac, hall, herr, s.af.inf_dac, s.af.macro_dac, s.af.best_dac,
             static_cast<unsigned>(s.af.roi.source), s.af.roi.x_q16, s.af.roi.y_q16, s.af.roi.w_q16, s.af.roi.h_q16,
@@ -3145,7 +3167,8 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             s.hw.caf_active, s.pd_active, s.pd_ring_count, s.pd_frames,
             s.af.last_pdaf.valid, s.af.last_pdaf.conf_q10, s.af.last_pdaf.conf_min, static_cast<int>(s.af.last_pdaf.pd_raw_q8),
             static_cast<int>(s.af.last_pdaf.pd_corr_q8), static_cast<int>(s.af.last_pdaf.dcc_q),
-            static_cast<int>(s.af.last_pdaf.delta_dac), static_cast<int>(s.af.dcc_sign), s.af.dcc_sign_verified,
+            static_cast<int>(s.af.last_pdaf.delta_dac), static_cast<int>(s.af.pd_ref_dac), static_cast<int>(s.af.dcc_sign),
+            s.af.dcc_sign_verified,
             gCam.pipe.af_jobs[st].time_us));
         if (live && s.hw.caf_active && s.hw.bufs.stats_va) {
             const auto *c = reinterpret_cast<const QcomCamIfe780CafRoiCell *>(s.hw.bufs.stats_va + QCOM_CAM_STATS_OFF_CAF10);
