@@ -727,8 +727,6 @@ typedef struct QcomCamStreamHwState {
     uint32_t                 scratch_drops;
     uint32_t                 frame_skip;     /* One frame of this many goes to the IPE; 0 and 1 = every frame, QCOM_CAM_FRAME_SKIP_ALL = stills only */
     uint32_t                 skipped_frames;
-    uint32_t                 rate_ratio;        /* Frame periods of the mode per sensor frame that the client asks for; 0 and 1 = every one */
-    uint32_t                 rate_ratio_set;    /* The same as written to the sensor */
     uint32_t                 fps_limit_q8;      /* Highest frame rate the client asks for, Q8; 0 = that of the mode */
     uint32_t                 fll_set;           /* Frame length written to the sensor, 0 = that of the mode */
     uint32_t                 ipe_busy_drops;    /* Finished frames not processed because all slots were in use */
@@ -1195,7 +1193,6 @@ int  qcom_cam_pipeline_set_awb_lock(QcomCamPipeline *p, uint32_t idx, int lock);
 int  qcom_cam_pipeline_set_manual_awb(QcomCamPipeline *p, uint32_t idx,
                                       uint32_t r_gain_q12, uint32_t g_gain_q12, uint32_t b_gain_q12);
 int  qcom_cam_pipeline_set_frame_skip(QcomCamPipeline *p, uint32_t idx, uint32_t ratio);
-int  qcom_cam_pipeline_set_rate_ratio(QcomCamPipeline *p, uint32_t idx, uint32_t ratio);
 int  qcom_cam_pipeline_set_fps_limit(QcomCamPipeline *p, uint32_t idx, uint32_t fps_q8);
 int  qcom_cam_pipeline_set_isp_quality(QcomCamPipeline *p, uint32_t idx, QcomCamIspQuality quality);
 int  qcom_cam_pipeline_set_orientation_compensate(QcomCamPipeline *p, uint32_t idx,

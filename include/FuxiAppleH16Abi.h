@@ -848,7 +848,6 @@ typedef struct FuxiH16Ops {
     int      (*set_eis_enable)(void *ctx, uint32_t stream_idx, int enable);
 
     int      (*set_frame_skip)(void *ctx, uint32_t stream_idx, uint32_t ratio);
-    int      (*set_rate_ratio)(void *ctx, uint32_t stream_idx, uint32_t ratio);
     int      (*set_fps_limit)(void *ctx, uint32_t stream_idx, uint32_t fps_q8);
     int      (*set_isp_quality)(void *ctx, uint32_t stream_idx, QcomCamIspQuality quality);
 

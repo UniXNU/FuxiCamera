@@ -2844,11 +2844,10 @@ static void pipeline_exposure_for_next_frame(QcomCamPipeline *p, uint32_t idx)
 }
 
 /* Sensor frame rate. A client limit below the rate of the mode (24 or 25 fps in the 30 fps mode) lengthens the frame in
- * proportion. A camera whose outputs iOS turned off runs at that length times the ratio. Both leave line length, exposure and
- * gain alone and take effect with the next frame. S5K3K1 counts up to 39210 lines (max_line_count of its sensor module),
- * OV13B10 up to 0x7fff (Linux ov13b10.c OV13B10_VTS_MAX), IMX800 and OV32C fill the 16-bit register. Two sensors take the
- * value in two bytes; with 0xff in the low one a frame that starts between them is never shorter than the mode's. */
-static void pipeline_apply_rate_ratio(QcomCamPipeline *p, uint32_t idx, const QcomCamSensorModeDesc *m)
+ * proportion. Line length, exposure and gain stay; the length takes effect with the next frame. S5K3K1 counts up to 39210
+ * lines (max_line_count of its sensor module), OV13B10 up to 0x7fff (Linux ov13b10.c OV13B10_VTS_MAX), IMX800 and OV32C
+ * fill the 16-bit register. */
+static void pipeline_apply_fps_limit(QcomCamPipeline *p, uint32_t idx, const QcomCamSensorModeDesc *m)
 {
     static const uint32_t kMaxLines[4] QCOM_CAM_RO_DATA = {
         [QCOM_CAM_REAR_MAIN] = 0xFFFFU, [QCOM_CAM_FRONT] = 0xFFFFU, [QCOM_CAM_REAR_ULTRA] = 0x7FFFU, [QCOM_CAM_REAR_TELE] = 39210U,
@@ -2858,17 +2857,9 @@ static void pipeline_apply_rate_ratio(QcomCamPipeline *p, uint32_t idx, const Qc
     const uint32_t lim = __atomic_load_n(&s->hw.fps_limit_q8, __ATOMIC_ACQUIRE), top = m->max_fps << 8;
     const uint32_t len = (lim != 0U && lim < top) ? (uint32_t)(((uint64_t)m->frame_length_lines * top + lim / 2U) / lim)
                                                   : m->frame_length_lines;
-    const uint32_t max = (kMaxLines[(uint32_t)s->sensor_id & 3U] - 0xFFU) / len;
-    uint32_t r = __atomic_load_n(&s->hw.rate_ratio, __ATOMIC_ACQUIRE);
-    if (r > max) r = max;
-    if (r == 0U) r = 1U;
-    const uint32_t fll = (r == 1U) ? ((len < kMaxLines[(uint32_t)s->sensor_id & 3U]) ? len : m->frame_length_lines)
-                                   : ((len * r) | 0xFFU);
+    const uint32_t fll = (len < kMaxLines[(uint32_t)s->sensor_id & 3U]) ? len : m->frame_length_lines;
     if (fll == (s->hw.fll_set ? s->hw.fll_set : m->frame_length_lines)) return;
-    if (qcom_cam_sensor_set_vts(&p->ops, s->sensor_id, fll) == 0U) {
-        s->hw.rate_ratio_set = r;
-        s->hw.fll_set        = fll;
-    }
+    if (qcom_cam_sensor_set_vts(&p->ops, s->sensor_id, fll) == 0U) s->hw.fll_set = fll;
 }
 
 /* After SOF n: write the exposure the AE decided on and note it for frame n + 2. Writing at a fixed point of
@@ -2879,7 +2870,7 @@ static void pipeline_exposure_at_sof(QcomCamPipeline *p, uint32_t idx, const Qco
     QcomCamStreamState   *s  = &p->streams[idx];
     QcomCamStreamHwState *hw = &s->hw;
     const uint32_t n = __atomic_load_n(&hw->sof_id, __ATOMIC_ACQUIRE);
-    pipeline_apply_rate_ratio(p, idx, m);
+    pipeline_apply_fps_limit(p, idx, m);
     QcomCamAePending next;
     pipe_zero(&next, sizeof(next));
     next.shutter_lines   = s->ae.cur_lines;
@@ -3804,7 +3795,6 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
     hw->armed_ife_is_scratch  = 1U;
     hw->tp10_submit_mask      = 0U;
     hw->sof_steps             = 0U;
-    hw->rate_ratio_set        = 1U;
     hw->fll_set               = 0U;
     hw->arm_cnt               = 0U;
     hw->arm_sof               = 0U;
@@ -6278,17 +6268,6 @@ int qcom_cam_pipeline_set_frame_skip(QcomCamPipeline *p, uint32_t idx, uint32_t 
 {
     if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
     __atomic_store_n(&p->streams[idx].hw.frame_skip, ratio, __ATOMIC_RELEASE);
-    return 0;
-}
-
-/* Written at once as well as after a SOF, so that a camera iOS needs again only finishes the frame it is in. */
-int qcom_cam_pipeline_set_rate_ratio(QcomCamPipeline *p, uint32_t idx, uint32_t ratio)
-{
-    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
-    QcomCamStreamState *s = &p->streams[idx];
-    __atomic_store_n(&s->hw.rate_ratio, ratio, __ATOMIC_RELEASE);
-    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
-    if (m && s->hw.hw_active != 0U && s->hw.sof_steps != 0U) pipeline_apply_rate_ratio(p, idx, m);
     return 0;
 }
 
