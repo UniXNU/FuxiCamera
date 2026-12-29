@@ -3038,8 +3038,7 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
             const uint32_t anr_x_left = (s_in0 - anr_x_pad) / 4U - anr_x_g0;
             const uint32_t anr_x_raw  = anr_x_left + (s_iw + anr_x_pad + 3U) / 4U;
             const uint32_t anr_x_dc4  = to_right ? (anr_x_raw - 1U) : (anr_x_raw | 1U);
-            const uint32_t anr_x_g1r  = ((anr_x_g0 + anr_x_dc4 + 9U) / 10U) * 10U - 1U;
-            const uint32_t anr_x_g1   = (to_right || anr_x_g1r >= prev_cols) ? (prev_cols - 1U) : anr_x_g1r;
+            const uint32_t anr_x_g1   = ((anr_x_g0 + anr_x_dc4 + 9U) / 10U) * 10U - 1U;
             /* Port 26 writes the DS4 pass in units of 10 columns */
             const uint32_t wm26_x0    = sp->is_first ? 0U
                                         : ((s_in0 + IPE_PASS_DS_WM_EDGE_PX + IPE_PASS_DS_WM_ALIGN_PX - 1U) / IPE_PASS_DS_WM_ALIGN_PX) *
