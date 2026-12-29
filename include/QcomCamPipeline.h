@@ -104,6 +104,8 @@ extern "C" {
 #define QCOM_CAM_ICPW_CAP_IPE_DMI       0x0040000U
 #define QCOM_CAM_ICPW_IPE_DMI_STRIDE    0x0008000U /* per in-flight slot */
 #define QCOM_CAM_IPE_DMI_OFF_2DLUT      0x1000U    /* 0x0000: GAMMA15 G, B, R and UVGAMMA */
+#define QCOM_CAM_IPE_DMI_OFF_ANR        0x2100U
+#define QCOM_CAM_IPE_DMI_OFF_LTM        0x2800U
 #define QCOM_CAM_IPE_DMI_OFF_ASF        0x4000U
 
 /* FW-compiled IPE cdmBufferAddress: the firmware writes each frame's hardware command lists here, so every
@@ -234,6 +236,11 @@ extern "C" {
 /* Image quality switches (camdbg iq <hex>) */
 #define QCOM_CAM_IQ_LEGACY            (1U << 0)  /* ANR, ASF and radial geometry of the 1920x1440 capture */
 #define QCOM_CAM_IQ_ALL_SENSORS       (1U << 6)  /* tuned ANR and ASF registers on OV32C and S5K3K1 too */
+#define QCOM_CAM_IQ_ANR_LUT           (1U << 1)  /* upload the ANR141 LUTs */
+#define QCOM_CAM_IQ_ASF_LUT           (1U << 2)  /* upload the ASF351 LUTs */
+#define QCOM_CAM_IQ_LTM_LUT           (1U << 3)  /* upload the LTM201 LUTs */
+#define QCOM_CAM_IQ_2DLUT             (1U << 4)  /* upload the 2DLUT111 LUTs */
+#define QCOM_CAM_IQ_GAMMA10           (1U << 5)  /* 10-bit GAMMA151 curve by illumination */
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,
