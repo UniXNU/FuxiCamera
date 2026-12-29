@@ -190,6 +190,14 @@ static void pipeline_icp_on_frame_done(void *ctx, uint32_t session_idx, uint64_t
                                     0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         const uint8_t is_scratch = hw->inflight_ipe_scratch[slot_idx];
         const QcomCamZeroCopyTarget tgt = hw->inflight_ipe[slot_idx];
+        if (p->ops.qtimer_ticks && err == QCOM_CAM_HFI_ERR_NONE && hw->inflight_ipe_ticks[slot_idx] != 0ULL) {
+            const uint32_t dt = (uint32_t)(p->ops.qtimer_ticks(p->ops.ctx) - hw->inflight_ipe_ticks[slot_idx]);
+            __atomic_add_fetch(&p->dbg_ipe_time_cnt, 1U, __ATOMIC_RELAXED);
+            __atomic_add_fetch(&p->dbg_ipe_time_sum, dt, __ATOMIC_RELAXED);
+            if (dt > __atomic_load_n(&p->dbg_ipe_time_max, __ATOMIC_RELAXED)) {
+                __atomic_store_n(&p->dbg_ipe_time_max, dt, __ATOMIC_RELAXED);
+            }
+        }
         hw->inflight_ipe_scratch[slot_idx]      = 0U;
         hw->inflight_ipe_is_bps_still[slot_idx] = 0U;
         __atomic_store_n(&hw->inflight_ipe_valid[slot_idx], 0U, __ATOMIC_RELEASE);
@@ -2388,6 +2396,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     hw->inflight_ipe_scratch[if_slot]     = is_scratch ? 1U : 0U;
     hw->inflight_ipe_tp10_slot[if_slot]   = (uint8_t)tp10_slot;
     hw->inflight_ipe_is_bps_still[if_slot] = use_bps_tp10 ? 1U : 0U;
+    hw->inflight_ipe_ticks[if_slot] = p->ops.qtimer_ticks ? p->ops.qtimer_ticks(p->ops.ctx) : 0ULL;
     __atomic_store_n(&hw->inflight_ipe_valid[if_slot], 1U, __ATOMIC_RELEASE);
 
     const uint64_t cookie = pipeline_make_icp_cookie(0U, idx, if_slot, req_id);

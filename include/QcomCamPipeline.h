@@ -60,7 +60,7 @@ extern "C" {
 #define QCOM_CAM_LUT_OFF_CAF_GRID1    0x2E00U /* 384 B CAF10 grid tables for DMI bank 1 */
 #define QCOM_CAM_LUT_OFF_UVGAMMA      0x2C00U /* 512 B (128 words) UVGamma101 DMI LUT (0x6308) */
 #define QCOM_CAM_LUT_OFF_ZERO_4K      0x3000U /* 4 KiB zeroed DMI slab (LSC banks 4..7 & aux DMI) */
-#define QCOM_CAM_LUT_OFF_IFE_IQ       0x4000U /* 1.5 KiB BPCABF411, PDPC311, GIC311 and LCAC111 DMI LUTs */
+#define QCOM_CAM_LUT_OFF_IFE_IQ       0x4800U /* 1.5 KiB BPCABF411, PDPC311, GIC311 and LCAC111 DMI LUTs */
 #define QCOM_CAM_LUT_SLAB_BYTES       0x5000U /* 20 KiB */
 
 /* Hardware 3A / AFD / CAF10 / LTM / FD Stats slab (CB_IFE WB-IS) — non-overlapping 4 KiB-aligned regions */
@@ -692,6 +692,7 @@ typedef struct QcomCamStreamHwState {
     QcomCamZeroCopyTarget    armed_ife_target;
     QcomCamZeroCopyTarget    inflight_ipe[4];
     uint8_t                  inflight_ipe_valid[4];
+    uint64_t                 inflight_ipe_ticks[4]; /* qtimer at submission */
     uint8_t                  inflight_ipe_scratch[4];
     uint8_t                  inflight_ipe_tp10_slot[4];
     uint8_t                  inflight_ipe_is_bps_still[4];
@@ -848,6 +849,10 @@ typedef struct QcomCamPipeline {
     uint32_t               dbg_flags;
     uint32_t               dbg_flags2;
     uint32_t               dbg_iq;
+    /* Submission to completion of IPE frames, 19.2 MHz ticks, since the last camdbg iq <hex> */
+    uint32_t               dbg_ipe_time_cnt;
+    uint32_t               dbg_ipe_time_max;
+    uint64_t               dbg_ipe_time_sum;
     uint32_t               dbg_perf0;
     uint32_t               dbg_perf1;
     /* TMP_CAMDBG ISR-latched VFE0/VFE1 error & WM status (index 0=VFE0/VFE2, 1=VFE1) */

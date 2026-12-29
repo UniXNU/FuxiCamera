@@ -2860,8 +2860,21 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             const uint32_t v = dbgParseU32(tok[1], &ok);
             if (!ok) { snprintf(out, cap, "err: bad hex\n"); return 0; }
             __atomic_store_n(&gCam.pipe.dbg_iq, v, __ATOMIC_RELEASE);
+            __atomic_store_n(&gCam.pipe.dbg_ipe_time_cnt, 0u, __ATOMIC_RELAXED);
+            __atomic_store_n(&gCam.pipe.dbg_ipe_time_max, 0u, __ATOMIC_RELAXED);
+            __atomic_store_n(&gCam.pipe.dbg_ipe_time_sum, uint64_t{0}, __ATOMIC_RELAXED);
         }
-        snprintf(out, cap, "dbg_iq=0x%x\n", __atomic_load_n(&gCam.pipe.dbg_iq, __ATOMIC_ACQUIRE));
+        const uint32_t cnt = __atomic_load_n(&gCam.pipe.dbg_ipe_time_cnt, __ATOMIC_RELAXED);
+        const uint64_t sum = __atomic_load_n(&gCam.pipe.dbg_ipe_time_sum, __ATOMIC_RELAXED);
+        const uint32_t peak = __atomic_load_n(&gCam.pipe.dbg_ipe_time_max, __ATOMIC_RELAXED);
+        const QcomCamStreamState &st = gCam.pipe.streams[0];
+        const uint32_t dg = st.ae.cur_isp_dgain_q8 != 0u ? st.ae.cur_isp_dgain_q8 : 256u;
+        const uint32_t tg = static_cast<uint32_t>((static_cast<uint64_t>(st.ae.cur_gain_q8) * dg) >> 8);
+        snprintf(out, cap, "dbg_iq=0x%x ife=0x%x ipe frames=%u avg_us=%u max_us=%u gain_q8=%u node=%u lux=%u cct=%u\n",
+                 __atomic_load_n(&gCam.pipe.dbg_iq, __ATOMIC_ACQUIRE), st.hw.ife_iq_mask, cnt,
+                 cnt != 0u ? static_cast<uint32_t>(sum * 10u / (192u * static_cast<uint64_t>(cnt))) : 0u,
+                 static_cast<uint32_t>(static_cast<uint64_t>(peak) * 10u / 192u), tg, qcom_cam_iq_gain_node(tg),
+                 static_cast<uint32_t>(st.ae.lux_idx), static_cast<uint32_t>(st.awb.cct_k));
         return 0;
     }
     if (strcmp(tok[0], "cfg2") == 0) {
