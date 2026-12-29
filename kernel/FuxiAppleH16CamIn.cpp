@@ -527,6 +527,7 @@ int opsSetOisGyroRole(void *, uint32_t st, int master)               { return qc
 int opsReadOisHall(void *, uint32_t st, QcomCamOisHallBatch *o)     { return qcom_camera_read_ois_hall(st, o); }
 int opsReadMotion(void *, uint32_t st, QcomCamMotionBatch *o)       { return qcom_camera_read_motion(st, o); }
 int opsSetEisEnable(void *, uint32_t st, int en)                     { return qcom_camera_set_eis_enable(st, en); }
+int opsSetFrameSkip(void *, uint32_t st, uint32_t ratio)              { return qcom_camera_set_frame_skip(st, ratio); }
 int opsSetIspQuality(void *, uint32_t st, QcomCamIspQuality q)       { return qcom_camera_set_isp_quality(st, q); }
 int opsFlashAvail(void *)                                            { return qcom_camera_flash_available(); }
 int opsSetFlashMode(void *, uint32_t st, uint32_t m)                 { return qcom_camera_set_flash_mode(st, static_cast<QcomCamFlashMode>(m)); }
@@ -1609,6 +1610,7 @@ public:
         ops.read_ois_hall      = opsReadOisHall;
         ops.set_eis_enable     = opsSetEisEnable;
         ops.set_isp_quality    = opsSetIspQuality;
+        ops.set_frame_skip     = opsSetFrameSkip;
         ops.flash_available    = opsFlashAvail;
         ops.set_flash_mode     = opsSetFlashMode;
         ops.set_torch_cct      = opsSetTorchCct;

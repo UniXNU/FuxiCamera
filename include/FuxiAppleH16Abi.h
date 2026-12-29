@@ -216,6 +216,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_CH_OIS_EXTENDED_STROKE    = 0x0137U,
     FUXI_CISP_CMD_SYNC_PRIMARY_013A         = 0x013AU, /* 16 B: +0x08 u32 primary_ch, +0x0c u32 primary_ch */
     FUXI_CISP_CMD_CH_ENABLE_SBS             = 0x013BU, /* 16 B: +0x0c u8 enable */
+    FUXI_CISP_CMD_CH_FRAME_SKIP_RATIO       = 0x013CU, /* 16 B: +0x0c u32 ratio, 1 = every frame (H16ISP 0x24ed14aa0) */
     FUXI_CISP_CMD_CH_CAPTURE_CONFIG         = 0x0140U,
     FUXI_CISP_CMD_CH_LSC_POLY_COEFFS_GET    = 0x0142U,
     FUXI_CISP_CMD_CH_SYSCFG_KEY_SET         = 0x014AU,
@@ -807,6 +808,7 @@ typedef struct FuxiH16Ops {
     int      (*read_motion)(void *ctx, uint32_t stream_idx, QcomCamMotionBatch *out);
     int      (*set_eis_enable)(void *ctx, uint32_t stream_idx, int enable);
 
+    int      (*set_frame_skip)(void *ctx, uint32_t stream_idx, uint32_t ratio);
     int      (*set_isp_quality)(void *ctx, uint32_t stream_idx, QcomCamIspQuality quality);
 
     int      (*flash_available)(void *ctx);
@@ -846,6 +848,7 @@ typedef struct FuxiH16ChState {
     uint32_t         out_ycc;            /* Last 0x0b01 FuxiH16Ycc */
     uint32_t         max_fps_q8;         /* Last 0x0208 max FPS (Q24.8) */
     uint32_t         min_fps_q8;         /* Last 0x020a min FPS (Q24.8) */
+    uint32_t         frame_skip;         /* Last 0x013c ratio */
 
     /* AF state */
     uint16_t         af_mode;            /* 0x8409: 0=WeightedSum, 1=Matrix */

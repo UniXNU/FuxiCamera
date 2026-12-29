@@ -1764,6 +1764,9 @@ static void ctrl_sync_state_to_stream(FuxiH16Controller *ctrl, uint32_t ch, uint
     if (ctrl->ops.set_eis_enable != NULL) {
         (void)ctrl->ops.set_eis_enable(ctrl->ops.ctx, stream_idx, cs->eis_enabled ? 1 : 0);
     }
+    if (ctrl->ops.set_frame_skip != NULL) {
+        (void)ctrl->ops.set_frame_skip(ctrl->ops.ctx, stream_idx, cs->frame_skip);
+    }
     if (ctrl->ops.set_ae_auto != NULL) {
         (void)ctrl->ops.set_ae_auto(ctrl->ops.ctx, stream_idx, cs->ae_enabled ? 1 : 0);
     }
@@ -2021,6 +2024,7 @@ int32_t fuxi_h16_ctrl_stop_camera(FuxiH16Controller *ctrl, uint32_t ch_mask)
             }
         }
 
+        cs->frame_skip = 0U;
         /* Stop the hardware stream of this channel. */
         for (uint32_t st = 0U; st < QCOM_CAM_ACTIVE_STREAMS; ++st) {
             if (ctrl->stream_owner_ch[st] == ch) {
@@ -4087,6 +4091,14 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
         } else if (cs != NULL) {
             cs->param_1005[0] = rd_u32(buf, 0x0CU);
             cs->param_1005[1] = rd_u32(buf, 0x10U);
+        }
+        break;
+    case FUXI_CISP_CMD_CH_FRAME_SKIP_RATIO:
+        /* iOS runs the cameras it does not show at a fraction of the frame rate (CMCapture FrameSkippingEnabled). With
+         * three rear cameras the IPE depends on it: a full frame takes about 11 ms of the 33 ms. */
+        if (cs != NULL && size >= 16U && ctrl->tele_enabled != 0U) {
+            cs->frame_skip = rd_u32(buf, 0x0CU);
+            if (ctrl->ops.set_frame_skip != NULL) (void)ctrl->ops.set_frame_skip(ctrl->ops.ctx, st, cs->frame_skip);
         }
         break;
     case FUXI_CISP_CMD_SYNC_PRIMARY_013A: /* 0x013a (16 B: +0x08 u32 primary_ch, +0x0c u32 primary_ch) */
