@@ -655,6 +655,8 @@ typedef struct QcomCamIpeIoCfg {
 } QcomCamIpeIoCfg;
 
 /* Per-stream Titan 780 zero-copy hardware runtime state */
+#define QCOM_CAM_FRAME_SKIP_ALL 0xFFFFFFFFU
+
 typedef struct QcomCamStreamHwState {
     QcomCamHwExecPath        exec_path;
     QcomCamIfe780Route       route;
@@ -716,7 +718,7 @@ typedef struct QcomCamStreamHwState {
     uint32_t                 bps_frames;
     uint32_t                 zero_copy_done;
     uint32_t                 scratch_drops;
-    uint32_t                 frame_skip;     /* One frame of this many goes to the IPE; 0 and 1 = every frame */
+    uint32_t                 frame_skip;     /* One frame of this many goes to the IPE; 0 and 1 = every frame, QCOM_CAM_FRAME_SKIP_ALL = stills only */
     uint32_t                 skipped_frames;
     uint32_t                 ipe_busy_drops;    /* Finished frames not processed because all slots were in use */
     uint32_t                 tp10_submit_mask;  /* Slot being submitted to the IPE */
