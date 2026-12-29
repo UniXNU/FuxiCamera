@@ -1844,14 +1844,18 @@ static uint32_t ae_log2_q8(uint64_t v)
     return (msb << 8) + frac_q8 + corr;
 }
 
-static uint32_t ae_ev40_to_lux(uint32_t ev40)
+/* Illuminance of the scene for the LuxLevel of iOS, in lux: E = C N^2 / (t S) of ISO 2720 with C = 250 for a flat
+ * receptor. t S is the exposure that brings the frame to LuxSA_Target, the one the lux index is made of, at the ISO 50 of
+ * gain 1 (aecxarbitration 0x160). The f-number is that of the sensor module. exp_q8: ns x gain in Q8. */
+static uint32_t ae_lux(QcomCamSensorId id, uint64_t exp_q8, uint32_t luma8)
 {
-    /* ev40 = 60 -> 10,000 lux (outdoor sun), +40 = -1 EV */
-    const int32_t diff = (int32_t)ev40 - 60;
-    const int32_t ev_q8 = -(diff * 256) / 40;
-    const uint32_t mult_q10 = qcom_cam_chromatix_ev_bias_mult_q10(ev_q8);
-    const uint32_t lux = (uint32_t)(((10000ULL * (uint64_t)mult_q10) + 512ULL) >> 10);
-    return (lux > 0U) ? lux : 1U;
+    static const uint16_t kN2x100[4] QCOM_CAM_RO_DATA = {
+        [QCOM_CAM_REAR_MAIN] = 324U, [QCOM_CAM_FRONT] = 400U, [QCOM_CAM_REAR_ULTRA] = 484U, [QCOM_CAM_REAR_TELE] = 400U,
+    };
+    const uint64_t t50_q8 = exp_q8 * QCOM_CAM_AE_LUX_TARGET / (luma8 ? luma8 : 1U);
+    /* 250 / 50 x N^2 x 1e9 ns, Q8 */
+    const uint64_t lux = (uint64_t)kN2x100[(uint32_t)id & 3U] * 50000000ULL * 256ULL / (t50_q8 ? t50_q8 : 1ULL);
+    return (lux < 1ULL) ? 1U : (lux > 1000000ULL) ? 1000000U : (uint32_t)lux;
 }
 
 static void ae_seed_pending(QcomCamAeState *ae)
@@ -1912,7 +1916,6 @@ void qcom_cam_ae_init(QcomCamAeState *ae, QcomCamSensorId id, QcomCamModeId mode
     ae->cur_sensor_dgain_q8 = 256U;
     ae->cur_isp_dgain_q8    = 256U;
     ae->lux_idx             = 240U;
-    ae->est_lux             = ae_ev40_to_lux(240U);
     ae->target_luma8        = qcom_cam_chromatix_ae_target_luma8(id, 240U, 0);
     if (!d || !m) {
         ae->line_time_ns = 10000U;
@@ -1924,6 +1927,7 @@ void qcom_cam_ae_init(QcomCamAeState *ae, QcomCamSensorId id, QcomCamModeId mode
         ae->min_gain_q8  = 256U;
         ae->line_step    = 1U;
         ae->cur_shutter_ns = (uint64_t)ae->cur_lines * (uint64_t)ae->line_time_ns;
+        ae->est_lux        = ae_lux(id, ae->cur_shutter_ns * ae->cur_gain_q8, QCOM_CAM_AE_LUX_TARGET);
         ae_seed_pending(ae);
         return;
     }
@@ -1957,6 +1961,7 @@ void qcom_cam_ae_init(QcomCamAeState *ae, QcomCamSensorId id, QcomCamModeId mode
     ae->cur_lines      = ae_align_lines(ae, start_l);
     ae->cur_gain_q8    = 4U * 256U;
     ae->cur_shutter_ns = (uint64_t)ae->cur_lines * (uint64_t)ae->line_time_ns;
+    ae->est_lux        = ae_lux(id, ae->cur_shutter_ns * ae->cur_gain_q8, QCOM_CAM_AE_LUX_TARGET);
     ae_seed_pending(ae);
 }
 
@@ -2302,13 +2307,7 @@ static int ae_step_frame(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256],
     if (lux_idx > 1000) lux_idx = 1000;
     ae->lux_idx = (uint32_t)lux_idx;
 
-    const uint64_t exp_us_q8 = ((app_ns / 1000ULL) ? (app_ns / 1000ULL) : 1ULL) * (uint64_t)app_gain;
-    /* The constant belongs to a luma scale two stops above that of the statistics. */
-    const int32_t l_est = l_luma + (2 - (int32_t)ae->luma_shift) * 256;
-    int32_t ev40 = ((((int32_t)ae_log2_q8(exp_us_q8) - l_est) * 40) >> 8) - 430;
-    if (ev40 < 0)    ev40 = 0;
-    if (ev40 > 1000) ev40 = 1000;
-    ae->est_lux = ae_ev40_to_lux((uint32_t)ev40);
+    ae->est_lux = ae_lux(ae->sensor_id, exp_q8 << ae->luma_shift, y_raw);
 
     /* Step 3: Lock / Manual / Disabled AE holds hardware & queues current exposure unchanged */
     if (ae->locked || ae->manual_mode || !ae->auto_enabled) {
