@@ -2291,6 +2291,16 @@ int32_t fuxi_h16_ctrl_destroy_multicam(FuxiH16Controller *ctrl)
 
 /* AF and AE windows arrive in thousandths of the image: CMCapture 0x1b05193a4..0x1b05193d8 and
  * 0x1b051957c multiply the normalized rectangle by 1000, H16ISP 0x24ec04e60 does the same for 0x841c. */
+/* The limit iOS set, or the frame period of the sensor mode, which the AE does not exceed. */
+static uint32_t ctrl_max_integration_us(const FuxiH16ChState *cs)
+{
+    const QcomCamSensorId phys = (cs->backing_stream < QCOM_CAM_ACTIVE_STREAMS) ? (QcomCamSensorId)cs->backing_stream
+                                                                                : QCOM_CAM_REAR_MAIN;
+    const QcomCamSensorModeDesc *md = qcom_cam_sensor_mode_desc(phys, cs->active_mode);
+    const uint32_t frame_us = 1000000U / ((md != NULL && md->max_fps != 0U) ? md->max_fps : 30U);
+    return (cs->ae_max_integ_us != 0U && cs->ae_max_integ_us < frame_us) ? cs->ae_max_integ_us : frame_us;
+}
+
 static uint32_t permille_to_q16(uint16_t val)
 {
     return (val >= 1000U) ? 65536U : (((uint32_t)val << 16) / 1000U);
@@ -3526,6 +3536,15 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
         } else if (cs != NULL) {
             cs->ae_matrix_meta_en = (rd_u32(buf, 0x0CU) != 0U) ? 1U : 0U;
         }
+        break;
+    /* AE maximum integration time in us (MaxIntegrationTime, H16ISP 0x24ebba97c and 0x24ec3c70c). CMCapture multiplies the
+     * answer by AEMaxGain (0x1b0774f54) and takes the telephoto in a movie session only while its exposure is below 70
+     * percent of that product (0x1b0551328). */
+    case FUXI_CISP_CMD_AE_MAX_INTEGRATION_SET: /* 0x020e (16 B) */
+        if (cs != NULL && size >= 16U) cs->ae_max_integ_us = rd_u32(buf, 0x0CU);
+        break;
+    case FUXI_CISP_CMD_AE_MAX_INTEGRATION_GET: /* 0x020d (16 B) */
+        if (cs != NULL && size >= 16U) wr_u32(buf, 0x0CU, ctrl_max_integration_us(cs));
         break;
     case FUXI_CISP_CMD_AE_MAX_GAIN: /* 0x020c (16 B) */
         if (cs != NULL && size >= 16U) {

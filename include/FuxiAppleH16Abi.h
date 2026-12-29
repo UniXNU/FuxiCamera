@@ -242,6 +242,8 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_SET_MIN_FRAMERATE         = 0x020AU,
     FUXI_CISP_CMD_GET_MIN_FRAMERATE         = 0x020BU,
     FUXI_CISP_CMD_AE_MAX_GAIN               = 0x020CU,
+    FUXI_CISP_CMD_AE_MAX_INTEGRATION_GET    = 0x020DU,
+    FUXI_CISP_CMD_AE_MAX_INTEGRATION_SET    = 0x020EU,
     FUXI_CISP_CMD_AE_LOCK_NOW               = 0x0226U,
     FUXI_CISP_CMD_AE_UNLOCK_NOW             = 0x0227U,
     FUXI_CISP_CMD_FLASH_PREFLASH_CONFIG     = 0x0234U,
@@ -915,6 +917,7 @@ typedef struct FuxiH16ChState {
     uint16_t         ae_range_hi;        /* 0x0237 */
     uint16_t         pad_ae;
     uint32_t         ae_max_gain_q8;     /* 0x020c */
+    uint32_t         ae_max_integ_us;    /* 0x020e, 0 = not set */
     uint32_t         exp_bias_tag;       /* 0x0204 */
     uint32_t         manual_ae_tag;      /* 0x023c */
 
