@@ -3139,6 +3139,26 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             cs->af_now_tag = rd_u32(buf, 0x10U);
         }
         break;
+    case FUXI_CISP_CMD_FOCUS_NOW: /* 0x8415 (44 B) */
+        /* CMCapture 0x1b060ba24 sends this for tap to focus and when continuous focus starts. Layout from H16ISP
+         * 0x24ec1ca60..0x24ec1cda4: +0x0c u8 focus pixels enabled, +0x0d u8 lock after focus, +0x10 u32 lock
+         * timeout, +0x14 u32 region strictness, +0x18 u32 secondary method, +0x1c u32 direction hint, +0x20 u32
+         * tuning preset, +0x24 u32 speed, +0x28 u32 command tag. */
+        if (cs != NULL && size >= 0x2CU) {
+            const uint8_t caf = (buf[0x0DU] != 0U) ? 0U : 1U;
+            if (ctrl->ops.trigger_af != NULL) {
+                (void)ctrl->ops.trigger_af(ctrl->ops.ctx, st);
+            }
+            /* With the search running this only selects tracking or a held lens after the lock */
+            cs->af_continuous = caf;
+            if (ctrl->ops.set_focus_auto != NULL) {
+                (void)ctrl->ops.set_focus_auto(ctrl->ops.ctx, st, (int)caf);
+            }
+            /* CMCapture 0x1b04df518..0x1b04df5a4 completes the operation on a frame that carries this tag and a
+             * focus status other than 2. Until then it sends no further focus command (0x1b060ba64). */
+            cs->af_now_tag = rd_u32(buf, 0x28U);
+        }
+        break;
     case FUXI_CISP_CMD_AF_CONTINUOUS_OR_LOCK: /* 0x840f (16 B) */
         if (cs != NULL && size >= 13U) {
             const uint8_t caf = buf[0x0CU] ? 1U : 0U;

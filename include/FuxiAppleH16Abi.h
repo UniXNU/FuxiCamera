@@ -284,6 +284,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_AF_MODE_SET               = 0x8409U,
     FUXI_CISP_CMD_AF_CONTINUOUS_OR_LOCK     = 0x840FU,
     FUXI_CISP_CMD_AF_HINT_NOW               = 0x8413U,
+    FUXI_CISP_CMD_FOCUS_NOW                 = 0x8415U, /* 44 B SET: SetFocusNow (H16ISP 0x24ec1c8ec) */
     FUXI_CISP_CMD_AF_WINDOW_PARAMS          = 0x841BU,
     FUXI_CISP_CMD_AF_GROUP_WINDOW_PARAMS    = 0x841CU,
 
@@ -850,7 +851,7 @@ typedef struct FuxiH16ChState {
     uint16_t         af_mode;            /* 0x8409: 0=WeightedSum, 1=Matrix */
     uint8_t          af_continuous;      /* 0x840f */
     uint8_t          af_assist;          /* 0x0400 */
-    uint32_t         af_now_tag;         /* 0x8408 */
+    uint32_t         af_now_tag;         /* 0x8408, 0x8415 */
     uint32_t         manual_focus_tag;   /* 0x0702 */
     uint16_t         manual_focus_dac;   /* 0x0702 */
     uint16_t         pad_af;
