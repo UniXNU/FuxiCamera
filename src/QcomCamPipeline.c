@@ -2754,9 +2754,10 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t 
     }
 }
 
-/* One AF step per frame: CAF10 score (WM16) + PDAF defocus (RDI1) -> FSM -> AK7314 + OIS drift.
- * Returns 1 when the lens was commanded to a new position. */
-static int pipeline_run_hw_af(QcomCamPipeline *p, uint32_t idx)
+/* One AF step per frame: CAF10 score (WM16) + PDAF defocus (RDI1) -> FSM -> AK7314 + OIS drift. The step
+ * has three parts, because the phase correlation takes tens of milliseconds: pipeline_af_begin under the
+ * stream lock, qcom_cam_pipeline_af_compute without it, pipeline_af_finish under it again. */
+static int pipeline_af_begin(QcomCamPipeline *p, uint32_t idx, QcomCamAfJob *job)
 {
     QcomCamStreamState   *s  = &p->streams[idx];
     QcomCamStreamHwState *hw = &s->hw;
@@ -2771,10 +2772,6 @@ static int pipeline_run_hw_af(QcomCamPipeline *p, uint32_t idx)
             s->af.cell_sum[i] = (c[i].h1_sum_sq & 0xFFFFFFFFFFULL) + (c[i].v_sum_sq & 0xFFFFFFFFFFULL);
         }
     }
-    if (!s->af.auto_enabled) {
-        if (s->af.settle_frames > 0U) s->af.settle_frames--;
-        return 0;
-    }
 
     /* A frame counts only if all of its lines were exposed with the lens at rest and with the current
      * CAF10 grid. The position command follows frame N, whose successor is already being exposed. */
@@ -2782,43 +2779,72 @@ static int pipeline_run_hw_af(QcomCamPipeline *p, uint32_t idx)
         s->af.settle_frames--;
         return 0;
     }
+    if (!s->af.auto_enabled) return 0;
     /* Scene monitoring with a locked lens runs on every third frame to limit the CPU cost of the IMX800
      * phase correlation. */
     if (s->af.phase == QCOM_CAM_AF_LOCKED && !s->af.rebaseline && s->pd_active && (hw->ife_frames % 3U) != 0U) {
         return 0;
     }
+    /* The job of an earlier frame still owns the PD buffer. */
+    if (__atomic_load_n(&job->state, __ATOMIC_ACQUIRE) != QCOM_CAM_AF_JOB_NONE) return 0;
 
-    uint64_t caf_score = 0ULL;
+    job->pd_va     = NULL;
+    job->pd_valid  = 0U;
+    job->sensor_id = s->sensor_id;
+    job->roi       = s->af.roi;
+    job->phase     = s->af.phase;
+    job->cur_dac   = s->af.cur_dac;
+    job->dcc_sign  = s->af.dcc_sign;
+    job->luma10    = s->last_metrics.avg_luma10;
+    job->caf_score = 0ULL;
     if (hw->caf_active) {
-        caf_score = qcom_cam_ife780_parse_caf10(
+        job->caf_score = qcom_cam_ife780_parse_caf10(
             (const QcomCamIfe780CafRoiCell *)(const void *)(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_CAF10),
             IFE780_CAF10_ROI_GRID, IFE780_CAF10_ROI_GRID, NULL);
     }
-    QcomCamPdafResult pd_res;
-    const QcomCamPdafResult *pd_ptr = NULL;
-    const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
-    if (s->pd_active && s->pd_frames > 0U && hw->caf_since_pd < 3U && pdaf_cal_usable(pcal, &s->pd_mode)) {
+    job->cal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
+    if (s->pd_active && s->pd_frames > 0U && hw->caf_since_pd < 3U && pdaf_cal_usable(job->cal, &s->pd_mode)) {
         const uint8_t *pd_va = NULL;
-        uint32_t pd_bytes = 0U;
-        if (qcom_cam_pipeline_acquire_pd_slot(p, idx, &pd_va, &pd_bytes) == 0 && pd_va &&
-            qcom_cam_pdaf_compute_defocus(s->sensor_id, pd_va, pd_bytes, &s->pd_mode, pcal,
-                                          &s->af.roi, s->af.dcc_sign, &pd_res) == 0) {
-            pd_ptr = &pd_res;
+        if (qcom_cam_pipeline_acquire_pd_slot(p, idx, &pd_va, &job->pd_bytes) == 0) {
+            job->pd_va   = pd_va;
+            job->pd_mode = s->pd_mode;
         }
+    }
+    return 1;
+}
+
+void qcom_cam_pipeline_af_compute(QcomCamAfJob *job)
+{
+    if (!job || !job->pd_va) return;
+    job->pd_valid = (qcom_cam_pdaf_compute_defocus(job->sensor_id, job->pd_va, job->pd_bytes, &job->pd_mode, job->cal,
+                                                   &job->roi, job->dcc_sign, &job->pd) == 0) ? 1U : 0U;
+}
+
+/* Returns 1 when the lens was commanded to a new position. */
+static int pipeline_af_finish(QcomCamPipeline *p, uint32_t idx, const QcomCamAfJob *job)
+{
+    QcomCamStreamState *s = &p->streams[idx];
+    /* A tap, a new window or a moved lens meanwhile makes the measurement void. */
+    if (!s->af.auto_enabled || s->sensor_id != job->sensor_id || s->af.phase != job->phase ||
+        s->af.cur_dac != job->cur_dac || s->af.settle_frames != 0U ||
+        s->af.roi.x_q16 != job->roi.x_q16 || s->af.roi.y_q16 != job->roi.y_q16 ||
+        s->af.roi.w_q16 != job->roi.w_q16 || s->af.roi.h_q16 != job->roi.h_q16) {
+        return 0;
     }
 
     if (s->af.rebaseline) {
         s->af.rebaseline = 0U;
         if (s->af.phase == QCOM_CAM_AF_LOCKED) {
-            s->af.locked_score  = caf_score;
-            s->af.locked_luma10 = s->last_metrics.avg_luma10;
+            s->af.locked_score  = job->caf_score;
+            s->af.locked_luma10 = job->luma10;
             s->af.stable_frames = 0U;
         }
     }
 
     const uint16_t prev_dac = s->af.cur_dac;
     uint16_t next_dac = prev_dac;
-    const int moved = qcom_cam_af_step_from_hw_caf(&s->af, caf_score, pd_ptr, s->last_metrics.avg_luma10, &next_dac);
+    const int moved = qcom_cam_af_step_from_hw_caf(&s->af, job->caf_score, job->pd_valid ? &job->pd : NULL,
+                                                   job->luma10, &next_dac);
     qcom_cam_af_finish_now(&s->af);
     if (!moved || next_dac == prev_dac) return 0;
     s->af.settle_frames = 1U;
@@ -2827,6 +2853,29 @@ static int pipeline_run_hw_af(QcomCamPipeline *p, uint32_t idx)
                                           &p->eeprom[s->sensor_id], next_dac);
     }
     return 1;
+}
+
+static int pipeline_run_hw_af(QcomCamPipeline *p, uint32_t idx)
+{
+    QcomCamAfJob *job = &p->af_jobs[idx];
+    if (!pipeline_af_begin(p, idx, job)) return 0;
+    if (p->af_async != 0U) {
+        __atomic_store_n(&job->state, QCOM_CAM_AF_JOB_QUEUED, __ATOMIC_RELEASE);
+        return 0;
+    }
+    qcom_cam_pipeline_af_compute(job);
+    return pipeline_af_finish(p, idx, job);
+}
+
+int qcom_cam_pipeline_af_complete(QcomCamPipeline *p, uint32_t idx)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return 0;
+    QcomCamAfJob *job = &p->af_jobs[idx];
+    /* The stream was stopped meanwhile. */
+    if (__atomic_load_n(&job->state, __ATOMIC_ACQUIRE) != QCOM_CAM_AF_JOB_DONE) return 0;
+    const int moved = __atomic_load_n(&p->streams[idx].streaming, __ATOMIC_ACQUIRE) ? pipeline_af_finish(p, idx, job) : 0;
+    __atomic_store_n(&job->state, QCOM_CAM_AF_JOB_NONE, __ATOMIC_RELEASE);
+    return moved;
 }
 
 static void pipeline_update_smart_qos(QcomCamPipeline *p)

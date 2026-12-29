@@ -314,8 +314,8 @@ int main()
     assert(qcom_camera_capture_still_nv12_strided(0U, dummyPx, 64U, dummyPx, 64U, 64U, 48U, 0, 500U, 10U, nullptr, nullptr, nullptr) == -3);
     assert(qcom_camera_capture_still_bgra_strided(0U, dummyPx, 256U, 64U, 48U, 0, 500U, 10U, nullptr, nullptr, nullptr) == -3);
 
-    /* Verify single RT hardware worker thread ("fuxi-cam-hw") started (ZERO 4-core CPU ISP pool!) */
-    assert(gWorkerCount == 1);
+    /* The hardware thread ("fuxi-cam-hw") and the focus thread ("fuxi-cam-af") */
+    assert(gWorkerCount == 2);
     for (int sp = 0; sp < 500; sp++) {
         {
             std::lock_guard<std::mutex> lk(gWaitMtx);
@@ -813,7 +813,7 @@ int main()
     assert(gLockAllocs == gLockFrees && gLockAllocs > 0);
     assert(gSimpleLockAllocs == gSimpleLockFrees && gSimpleLockAllocs > 0);
     assert(gDmaAllocs == gDmaFrees && gDmaAllocs > 0);
-    assert(gWorkersTerminated == 1);
+    assert(gWorkersTerminated == 2);
     freeAllHostRegions();
 
     printf("PASS cam_darwin_host (100%% pure-hardware Titan 780 zero-copy Path A/B/C + AFD + OIS/EIS + idle collapse)\n");

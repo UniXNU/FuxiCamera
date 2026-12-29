@@ -770,6 +770,28 @@ typedef struct QcomCamLscState {
     QcomCamLscTable     next;                                            /* work buffer */
 } QcomCamLscState;
 
+/* The focus measurement of one frame, computed outside of the stream lock. */
+#define QCOM_CAM_AF_JOB_NONE      0U
+#define QCOM_CAM_AF_JOB_QUEUED    1U
+#define QCOM_CAM_AF_JOB_COMPUTING 2U
+#define QCOM_CAM_AF_JOB_DONE      3U
+typedef struct QcomCamAfJob {
+    uint32_t              state;
+    QcomCamSensorId       sensor_id;
+    const uint8_t        *pd_va;     /* CPU slot of the PD ring, untouched by the hardware until the next acquire */
+    uint32_t              pd_bytes;
+    uint32_t              luma10;
+    uint64_t              caf_score;
+    QcomCamPdModeInfo     pd_mode;
+    const QcomCamPdafCal *cal;
+    QcomCamAfRoi          roi;
+    QcomCamAfPhase        phase;
+    uint16_t              cur_dac;
+    int8_t                dcc_sign;
+    uint8_t               pd_valid;
+    QcomCamPdafResult     pd;
+} QcomCamAfJob;
+
 typedef struct QcomCamStreamState {
     QcomCamSensorId     sensor_id;
     QcomCamModeId       mode_id;
@@ -865,6 +887,8 @@ typedef struct QcomCamPipeline {
     QcomCamIfe780Router    ife_router;
     QcomCamIcpCtx          icp;
 
+    QcomCamAfJob           af_jobs[QCOM_CAM_ACTIVE_STREAMS];
+    uint32_t               af_async;
     QcomCamGyroWindowFn    gyro_fn;
     void                  *gyro_ctx;
     QcomCamHwDoneFn        done_fn;
@@ -1067,6 +1091,11 @@ int  qcom_cam_pipeline_update_face_roi(QcomCamPipeline *p, uint32_t idx,
                                        const QcomCamAfRoi *face_roi, int face_present);
 int  qcom_cam_pipeline_trigger_af(QcomCamPipeline *p, uint32_t idx);
 int  qcom_cam_pipeline_step_af(QcomCamPipeline *p, uint32_t idx);
+/* With af_async set the worker only queues the job of a frame. The focus thread moves it from QUEUED to
+ * COMPUTING, calls af_compute without the stream lock, sets DONE and calls af_complete under the lock. The
+ * PD buffer must stay allocated while the state is COMPUTING. */
+void qcom_cam_pipeline_af_compute(QcomCamAfJob *job);
+int  qcom_cam_pipeline_af_complete(QcomCamPipeline *p, uint32_t idx);
 int  qcom_cam_pipeline_set_ae_auto(QcomCamPipeline *p, uint32_t idx, int auto_enable);
 int  qcom_cam_pipeline_set_ae_lock(QcomCamPipeline *p, uint32_t idx, int lock);
 int  qcom_cam_pipeline_set_ae_bias(QcomCamPipeline *p, uint32_t idx, int32_t bias_ev_q8);

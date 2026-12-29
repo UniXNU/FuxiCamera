@@ -212,6 +212,10 @@ struct CameraBridge {
     volatile int32_t  workerStop    = 0;
     volatile int32_t  workerAlive   = 0;
     volatile uint32_t workerSeq     = 0u;
+    /* Focus thread: the phase correlation of a frame, off the hardware thread */
+    volatile uint32_t afSeq         = 0u;
+    volatile int32_t  afStop        = 0;
+    volatile int32_t  afAlive       = 0;
 
     /* External completion callback (e.g. FuxiAppleH16CamIn zero-copy bridge) */
     QcomCamHwDoneFn   extDoneCb  = nullptr;
@@ -1170,9 +1174,26 @@ bool allocAndAttachHwWorkspace(uint32_t idx, const QcomCamSensorModeDesc *m)
     return true;
 }
 
+/* Drop the focus job of a stream before its PD ring goes. The caller holds the stream lock, which the
+ * computation does not need. */
+void cancelAfJob(uint32_t idx)
+{
+    volatile uint32_t *state = &gCam.pipe.af_jobs[idx].state;
+    for (;;) {
+        uint32_t cur = __atomic_load_n(state, __ATOMIC_ACQUIRE);
+        if (cur == QCOM_CAM_AF_JOB_NONE) return;
+        if (cur == QCOM_CAM_AF_JOB_COMPUTING) {
+            IOSleep(1u);
+        } else if (__atomic_compare_exchange_n(state, &cur, QCOM_CAM_AF_JOB_NONE, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            return;
+        }
+    }
+}
+
 void freeStreamPool(uint32_t idx)
 {
     if (idx >= QCOM_CAM_ACTIVE_STREAMS) return;
+    cancelAfJob(idx);
     StreamDmaPool &pool = gCam.streamDma[idx];
     for (uint32_t i = 0u; i < QCOM_CAM_RAW_RING_SLOTS; i++) freeDmaBuf(pool.raw[i]);
     for (uint32_t i = 0u; i < QCOM_CAM_PD_RING_SLOTS; i++)  freeDmaBuf(pool.pd[i]);
@@ -1434,6 +1455,65 @@ void camSpiIsr(void *arg)
     }
 }
 
+/* ---- Focus thread ---- */
+void afWorkerEntry(void *, wait_result_t)
+{
+    thread_set_thread_name(current_thread(), "fuxi-cam-af");
+    uint32_t seenSeq = 0u;
+    event_t ev = reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.afSeq));
+    for (;;) {
+        uint32_t curSeq = __atomic_load_n(&gCam.afSeq, __ATOMIC_ACQUIRE);
+        if (curSeq == seenSeq) {
+            if (__atomic_load_n(&gCam.afStop, __ATOMIC_ACQUIRE) != 0) break;
+            (void)assert_wait(ev, THREAD_UNINT);
+            curSeq = __atomic_load_n(&gCam.afSeq, __ATOMIC_ACQUIRE);
+            if (curSeq != seenSeq || __atomic_load_n(&gCam.afStop, __ATOMIC_ACQUIRE) != 0) {
+                (void)thread_wakeup_thread(ev, current_thread());
+            }
+            (void)thread_block(THREAD_CONTINUE_NULL);
+            continue;
+        }
+        seenSeq = curSeq;
+        for (uint32_t i = 0u; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
+            QcomCamAfJob &job = gCam.pipe.af_jobs[i];
+            uint32_t expect = QCOM_CAM_AF_JOB_QUEUED;
+            if (!__atomic_compare_exchange_n(&job.state, &expect, QCOM_CAM_AF_JOB_COMPUTING, false,
+                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
+            qcom_cam_pipeline_af_compute(&job);
+            __atomic_store_n(&job.state, QCOM_CAM_AF_JOB_DONE, __ATOMIC_RELEASE);
+            IOLockLock(gCam.streamLock[i]);
+            (void)qcom_cam_pipeline_af_complete(&gCam.pipe, i);
+            IOLockUnlock(gCam.streamLock[i]);
+        }
+    }
+    __atomic_store_n(&gCam.afAlive, 0, __ATOMIC_RELEASE);
+    thread_terminate(current_thread());
+}
+
+void startAfWorker()
+{
+    __atomic_store_n(&gCam.afStop, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&gCam.afSeq, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gCam.afAlive, 1, __ATOMIC_RELEASE);
+    thread_t th = nullptr;
+    if (kernel_thread_start(afWorkerEntry, nullptr, &th) == KERN_SUCCESS) {
+        if (th) thread_deallocate(th);
+        gCam.pipe.af_async = 1u;
+    } else {
+        __atomic_store_n(&gCam.afAlive, 0, __ATOMIC_RELEASE);
+    }
+}
+
+void stopAfWorker()
+{
+    gCam.pipe.af_async = 0u;
+    __atomic_store_n(&gCam.afStop, 1, __ATOMIC_RELEASE);
+    while (__atomic_load_n(&gCam.afAlive, __ATOMIC_ACQUIRE) != 0) {
+        thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.afSeq)));
+        IOSleep(1u);
+    }
+}
+
 /* ---- Single RT Hardware Completion Thread (3A/AFD/ICA411/IPE/CDM/drain — ZERO CPU pixels!) ---- */
 void hwWorkerEntry(void *, wait_result_t)
 {
@@ -1643,6 +1723,7 @@ extern "C" int qcom_camera_probe(void)
     setProbeStage(15); /* 15 = idle collapse complete */
 
     startHwWorker();
+    startAfWorker();
     gCam.initialized = true;
     setProbeStage(2); /* 2 = fully ready */
     syncStats();
@@ -1676,6 +1757,7 @@ extern "C" void qcom_camera_shutdown(void)
         if (gCam.streamLock[i]) IOLockUnlock(gCam.streamLock[i]);
     }
     stopHwWorker();
+    stopAfWorker();
     if (gCam.boardLock) IOLockLock(gCam.boardLock);
     releaseIdleBoardResourcesLocked();
     if (gCam.boardLock) IOLockUnlock(gCam.boardLock);
@@ -1765,12 +1847,18 @@ extern "C" uint32_t qcom_camera_hw_process_pending(void)
 {
     if (!gCam.initialized) return 0u;
     uint32_t work = 0u;
+    bool focus = false;
     for (uint32_t i = 0u; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
         if (__atomic_load_n(&gCam.pipe.streams[i].hw.pending_events, __ATOMIC_ACQUIRE) != 0u) {
             IOLockLock(gCam.streamLock[i]);
             if (qcom_cam_pipeline_hw_worker_step(&gCam.pipe, i) != 0) work++;
             IOLockUnlock(gCam.streamLock[i]);
+            focus = focus || __atomic_load_n(&gCam.pipe.af_jobs[i].state, __ATOMIC_ACQUIRE) == QCOM_CAM_AF_JOB_QUEUED;
         }
+    }
+    if (focus) {
+        __atomic_add_fetch(&gCam.afSeq, 1u, __ATOMIC_RELEASE);
+        thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.afSeq)));
     }
     work += qcom_cam_pipeline_hw_drain_done(&gCam.pipe);
     syncStats();
