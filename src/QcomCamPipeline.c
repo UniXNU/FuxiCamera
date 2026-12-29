@@ -2996,9 +2996,10 @@ static int pipeline_af_begin(QcomCamPipeline *p, uint32_t idx, QcomCamAfJob *job
 void qcom_cam_pipeline_af_compute(QcomCamPipeline *p, QcomCamAfJob *job)
 {
     if (!p || !job || !job->pd_va) return;
-    job->pd_valid = (qcom_cam_pdaf_compute_defocus(job->sensor_id, job->pd_va, job->pd_bytes, &job->pd_mode, job->cal,
-                                                   &job->roi, job->gain_q8, job->dcc_sign, &p->pdaf_scratch,
-                                                   &job->pd) == 0) ? 1U : 0U;
+    const QcomCamAfState *af = &p->streams[job - p->af_jobs].af;
+    job->pd_valid = (qcom_cam_pdaf_measure(af, job->pd_va, job->pd_bytes, &job->pd_mode, job->cal, &job->roi,
+                                           job->gain_q8, job->dcc_sign, job->cur_dac, &p->pdaf_scratch,
+                                           &job->pd) == 0) ? 1U : 0U;
 }
 
 /* Returns 1 when the lens was commanded to a new position. */

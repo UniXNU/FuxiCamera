@@ -438,6 +438,15 @@ typedef struct QcomCamPdafResult {
     int32_t  delta_dac;      /* Signed defocus in VCM DAC codes (with dcc_sign applied) */
     uint32_t conf_q10;       /* Confidence [0..1023] */
     uint32_t conf_min;       /* Lowest usable confidence at the gain of the frame */
+    uint8_t  multi_depth;    /* The region holds objects at different distances */
+    uint8_t  deep_frames;    /* Frames in a row with a difference of more than 200 lens steps */
+    uint8_t  win_conf;       /* Confident windows of the grid */
+    int16_t  near_steps;     /* Lens steps to the focus of the nearest and of the farthest confident window */
+    int16_t  far_steps;
+    uint32_t win_x_q16;      /* Window the values come from; a width of 0 stands for the region */
+    uint32_t win_y_q16;
+    uint32_t win_w_q16;
+    uint32_t win_h_q16;
 } QcomCamPdafResult;
 
 /* Line buffers of the phase correlation. */
@@ -522,6 +531,14 @@ typedef struct QcomCamAfState {
     uint16_t          lens_steps;          /* Lens steps between max_dac and min_dac */
     uint16_t          verify_dacs[3];
     int16_t           verify_step;         /* Signed step of the contrast climb */
+    uint8_t           verify_wait;         /* The contrast check waits for the exposure */
+    uint8_t           verify_unsettled;    /* The exposure was changing during the contrast check */
+    uint8_t           ref_retry;           /* Scene or exposure changed during the check: 1 until the next lock */
+    int32_t           verify_zero_dac;     /* Lens position of zero phase at the start of the check, below 0 without one */
+    uint32_t          verify_x_q16;        /* Window of that phase; a width of 0 stands for the region */
+    uint32_t          verify_y_q16;
+    uint32_t          verify_w_q16;
+    uint32_t          verify_h_q16;
     uint8_t           pd_ref_wait;         /* Measurements left for the phase reference of the lock */
     int32_t           pd_ref_dac;          /* Defocus reported by the phase at the contrast peak */
     uint64_t          verify_scores[3];
@@ -687,6 +704,12 @@ int      qcom_cam_pdaf_compute_defocus(QcomCamSensorId id, const uint8_t *pd_buf
                                        const QcomCamAfRoi *roi, uint32_t gain_q8, int8_t dcc_sign,
                                        QcomCamPdafScratch *scratch, QcomCamPdafResult *out_res);
 uint32_t qcom_cam_pdaf_conf_min(QcomCamSensorId id, uint32_t gain_q8);
+/* The same over the focus region of af: one window, or the nearest one of a grid when the region holds several
+ * distances. out_res carries the result of the previous frame in. */
+int      qcom_cam_pdaf_measure(const QcomCamAfState *af, const uint8_t *pd_buf, uint32_t pd_bytes,
+                               const QcomCamPdModeInfo *pd_mode, const QcomCamPdafCal *cal,
+                               const QcomCamAfRoi *roi, uint32_t gain_q8, int8_t dcc_sign, uint16_t cur_dac,
+                               QcomCamPdafScratch *scratch, QcomCamPdafResult *out_res);
 void     qcom_cam_af_init(QcomCamAfState *af, QcomCamSensorId id, const QcomCamEepromCal *cal);
 void     qcom_cam_af_stream_start(QcomCamAfState *af, uint32_t peer_cm_q8);
 void     qcom_cam_af_set_temperature(QcomCamAfState *af, int32_t temp_c, uint64_t qtimer);

@@ -3210,6 +3210,7 @@ static const AfTuning kAfTele QCOM_CAM_RO_DATA = {
 #define AF_REFOCUS_CNT     2U
 #define AF_STABLE_RANGE    45U /* PDAF 0x160: spread of the last three measurements of a steady scene, 0x65750 */
 #define AF_STABLE_CNT      3U
+#define AF_ZERO_TOLERANCE  35  /* PdafHuntingPrevent: lens steps between two focus targets, 0x5ec34 */
 #define AF_SCENE_HIGH_CNT  2U  /* CAF_SADR monitor */
 #define AF_SCENE_LOW_CNT   20U
 #define AF_AE_LUMA         5U  /* WaitAECAdvanceControl, 0x9b890 */
@@ -3271,6 +3272,107 @@ static int32_t af_threshold_dac(const QcomCamAfState *af, uint32_t base)
     const uint32_t v = (base * af_dof_pct(af) * af_noise_pct(af) + 5000U) / 10000U;
     const int32_t dac = af_steps_to_dac(af, (int32_t)((v > base) ? v : base));
     return (dac > 0) ? dac : 1;
+}
+
+/* ---- Several distances in the focus region: af_pdaf_proc_center_window (com.qti.stats.haf.so 0x72a80) ----
+ * Only the main camera splits the region (PDAF 0x218, com.qti.stats.af.so 0x47540). */
+#define AF_GRID            5U     /* PDAF 0x22c, 0x230 */
+#define AF_GRID_TOUCH      3U     /* TouchMWControl: one window per 8 % of the image, at most 3, 0x49180 of af */
+#define AF_GRID_CONF       180U   /* PDAF 0x23c: percent of the lowest confidence, 0x78788 */
+#define AF_GRID_CONF_TOUCH 200U   /* MWGridConfMultipleParameter, 0x787a0 */
+#define AF_GRID_CONF_SPOT  250U   /* SpotlightSenePDConfMultiple, 0x78810 */
+#define AF_GRID_CONF_WEAK  300U   /* SingleInvalidMWConfMultiple: the whole region is not confident, 0x78874 */
+#define AF_ONE_CONF        110U   /* 0x788b0 */
+#define AF_ONE_CONF_SPOT   121U   /* SpotlightSenePDConfMultiple, 0x787f0 */
+#define AF_NEAR_STEP       755    /* MWFarSceneIntruderControl: nearer than this the near object wins, 0x756a8 */
+#define AF_DEEP_STEPS      200    /* MWFarSceneIntruderControl: also when it is this much nearer for 5 frames, 0x754c0 */
+#define AF_DEEP_CNT        5U
+#define AF_BEYOND_FAR      100    /* BoundaryErrorDefocusCheckControl: steps behind the far end, 0x7bb80 */
+
+static uint32_t af_grid_side(const QcomCamAfRoi *roi, uint32_t size_q16)
+{
+    if (roi->source != QCOM_CAM_AF_ROI_TOUCH) return AF_GRID;
+    const uint32_t n = (size_q16 * 100U / 8U) >> 16;
+    return (n < 1U) ? 1U : (n > AF_GRID_TOUCH) ? AF_GRID_TOUCH : n;
+}
+
+/* Difference between the farthest and the nearest focus that makes two objects of them, and the one that ends the
+ * state: TouchMultiWindowDepthControl (0x73b54), PDMultiDepthFineTuneControl by the position of the nearest one (0x7470c),
+ * both threefold with a spotlight (0x74a64). */
+static int af_depths_differ(const QcomCamAfState *af, int touch, int32_t near_step, int32_t diff, int was)
+{
+    int32_t hi = 40, lo = 30;
+    if (touch)                { hi = 30;  lo = 20; }
+    else if (near_step > 720) { hi = 210; lo = 180; }
+    else if (near_step > 600) { hi = 50;  lo = 40; }
+    if (!touch && af->spotlight) { hi *= 3; lo *= 3; }
+    return (diff >= hi || (was && diff > lo)) ? 1 : 0;
+}
+
+int qcom_cam_pdaf_measure(const QcomCamAfState *af, const uint8_t *pd_buf, uint32_t pd_bytes,
+                          const QcomCamPdModeInfo *pd_mode, const QcomCamPdafCal *cal,
+                          const QcomCamAfRoi *roi, uint32_t gain_q8, int8_t dcc_sign, uint16_t cur_dac,
+                          QcomCamPdafScratch *scratch, QcomCamPdafResult *out_res)
+{
+    if (!af || !roi || !out_res) return -1;
+    const int      was_multi = out_res->multi_depth;
+    const uint32_t was_deep  = out_res->deep_frames;
+    const int rc = qcom_cam_pdaf_compute_defocus(af->sensor_id, pd_buf, pd_bytes, pd_mode, cal, roi, gain_q8, dcc_sign,
+                                                 scratch, out_res);
+    if (rc != 0 || af->sensor_id != QCOM_CAM_REAR_MAIN || roi->source == QCOM_CAM_AF_ROI_FACE) return rc;
+
+    QcomCamAfRoi region;
+    af_sanitize_roi(roi, &region);
+    const int      touch = (roi->source == QCOM_CAM_AF_ROI_TOUCH) ? 1 : 0;
+    const uint32_t nx = af_grid_side(roi, region.w_q16), ny = af_grid_side(roi, region.h_q16);
+    if (nx * ny < 2U) return 0;
+
+    const int one_ok = (out_res->conf_q10 > out_res->conf_min * (af->spotlight ? AF_ONE_CONF_SPOT : AF_ONE_CONF) / 100U);
+    uint32_t pct = touch ? AF_GRID_CONF_TOUCH : af->spotlight ? AF_GRID_CONF_SPOT : AF_GRID_CONF;
+    if (!touch && !one_ok) pct = AF_GRID_CONF_WEAK;
+    const uint32_t conf = out_res->conf_min * pct / 100U;
+
+    const int32_t step = af_dac_to_step(af, cur_dac);
+    QcomCamPdafResult near_res = *out_res, r;
+    int32_t  near_d = 0, far_d = 0;
+    uint32_t n = 0U;
+    for (uint32_t i = 0U; i < nx * ny; i++) {
+        QcomCamAfRoi w = region;
+        w.w_q16 = region.w_q16 / nx;
+        w.h_q16 = region.h_q16 / ny;
+        w.x_q16 = region.x_q16 + (i % nx) * w.w_q16;
+        w.y_q16 = region.y_q16 + (i / nx) * w.h_q16;
+        if (qcom_cam_pdaf_compute_defocus(af->sensor_id, pd_buf, pd_bytes, pd_mode, cal, &w, gain_q8, dcc_sign, scratch, &r) != 0 ||
+            r.conf_q10 <= conf) {
+            continue;
+        }
+        const int32_t d = -af_dac_to_steps(af, r.delta_dac); /* lens steps, negative towards near */
+        const int32_t last = (int32_t)af->lens_steps - 1;
+        if (iabs32(d) > last || step + d > last + AF_BEYOND_FAR) continue;
+        if (n == 0U || d < near_d) {
+            near_d   = d;
+            near_res = r;
+            near_res.win_x_q16 = w.x_q16;
+            near_res.win_y_q16 = w.y_q16;
+            near_res.win_w_q16 = w.w_q16;
+            near_res.win_h_q16 = w.h_q16;
+        }
+        if (n == 0U || d > far_d) far_d = d;
+        n++;
+    }
+    if (n > 0U) {
+        const int32_t diff = far_d - near_d;
+        const int multi = af_depths_differ(af, touch, step + near_d, diff, was_multi);
+        const uint32_t deep = (n >= 4U && diff > AF_DEEP_STEPS) ? ((was_deep < 20U) ? was_deep + 1U : 20U) : 0U;
+        /* The phase of the whole region mixes the distances. */
+        if (!one_ok || (multi && (step < AF_NEAR_STEP || deep >= AF_DEEP_CNT))) *out_res = near_res;
+        out_res->multi_depth = (uint8_t)multi;
+        out_res->deep_frames = (uint8_t)deep;
+        out_res->win_conf    = (uint8_t)n;
+        out_res->near_steps  = (int16_t)near_d;
+        out_res->far_steps   = (int16_t)far_d;
+    }
+    return 0;
 }
 
 /* Part of the defocus to move per frame */
@@ -3360,7 +3462,7 @@ int qcom_cam_af_searching(const QcomCamAfState *af)
     case QCOM_CAM_AF_PDAF_JUMP_2:
         return (af->low_conf_frames > 0U) ? 0 : 1;
     case QCOM_CAM_AF_CDAF_FINE_VERIFY:
-        return 1;
+        return af->verify_wait ? 0 : 1;
     default:
         return 0;
     }
@@ -3888,6 +3990,7 @@ void qcom_cam_af_trigger(QcomCamAfState *af)
     af->ae_luma_cnt     = 0U;
     af->ae_wait_cnt     = 0U;
     af->ae_ready_cnt    = 0U;
+    af->verify_zero_dac = -1;
     af->phase           = QCOM_CAM_AF_COARSE_SWEEP;
     if (af->ae_settled) {
         scan_begin(af);
@@ -3914,6 +4017,7 @@ void qcom_cam_af_trigger_hybrid(QcomCamAfState *af, int use_pdaf)
     af->prev_moved_dac      = 0;
     af->prev_pd_corr_q8     = 0;
     af->prev_defocus        = 0;
+    af->verify_zero_dac     = -1;
 }
 
 void qcom_cam_af_set_auto(QcomCamAfState *af, int auto_enable)
@@ -4052,9 +4156,34 @@ uint16_t qcom_cam_af_set_manual(QcomCamAfState *af, uint16_t dac)
     return dac;
 }
 
+/* Sharpness of the window the phase came from: the cells of the CAF10 grid whose centre lies in it */
+static uint64_t af_window_score(const QcomCamAfState *af, uint64_t region_score)
+{
+    if (af->verify_w_q16 == 0U) return region_score;
+    const uint32_t n  = QCOM_CAM_AF_CELL_GRID;
+    const uint32_t gx = af->grid_w_q16 ? af->grid_x_q16 : af->roi.x_q16;
+    const uint32_t cw = (af->grid_w_q16 ? af->grid_w_q16 : af->roi.w_q16) / n, ch = af->roi.h_q16 / n;
+    uint64_t sum = 0ULL;
+    for (uint32_t i = 0U; i < n * n; i++) {
+        const uint32_t x = gx + (i % n) * cw + cw / 2U, y = af->roi.y_q16 + (i / n) * ch + ch / 2U;
+        if (x >= af->verify_x_q16 && x < af->verify_x_q16 + af->verify_w_q16 &&
+            y >= af->verify_y_q16 && y < af->verify_y_q16 + af->verify_h_q16) {
+            sum += af->cell_sum[i];
+        }
+    }
+    return (sum > 0ULL) ? sum : region_score;
+}
+
 static void af_enter_fine_verify(QcomCamAfState *af, uint16_t center_dac, int32_t verify_step,
                                  uint64_t cur_cdaf_score, int already_at_center)
 {
+    /* A rising or falling exposure shifts the scores, so the check starts like the contrast search */
+    af->verify_wait      = af->ae_settled ? 0U : 1U;
+    af->verify_unsettled = 0U;
+    af->ae_luma_cnt  = 0U;
+    af->ae_wait_cnt  = 0U;
+    af->ae_ready_cnt = 0U;
+    if (af->verify_wait) already_at_center = 0;
     af->verify_dacs[0] = center_dac;
     af->verify_dacs[1] = af_clamp_dac(af, (int32_t)center_dac - verify_step);
     af->verify_dacs[2] = af_clamp_dac(af, (int32_t)center_dac + verify_step);
@@ -4163,7 +4292,13 @@ int qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
         const uint16_t prev = af->cur_dac;
         if (iabs32(d) < af_threshold_dac(af, t->focus_base)) {
             const uint16_t tgt = af_clamp_dac(af, (int32_t)prev + d);
-            af_enter_fine_verify(af, tgt, af_threshold_dac(af, t->fine_range), cdaf_score, tgt == prev);
+            af->verify_zero_dac = (int32_t)prev + d;
+            af->verify_x_q16    = pd->win_x_q16;
+            af->verify_y_q16    = pd->win_y_q16;
+            af->verify_w_q16    = pd->win_w_q16;
+            af->verify_h_q16    = pd->win_h_q16;
+            af_enter_fine_verify(af, tgt, af_threshold_dac(af, t->fine_range), af_window_score(af, cdaf_score),
+                                 tgt == prev);
         } else {
             af->cur_dac         = af_clamp_dac(af, (int32_t)prev + pdaf_move(af, d));
             af->phase           = QCOM_CAM_AF_PDAF_JUMP_2;
@@ -4175,6 +4310,12 @@ int qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
     }
 
     if (af->phase == QCOM_CAM_AF_CDAF_FINE_VERIFY) {
+        if (af->verify_wait) {
+            if (!scan_exposure_ready(af)) return 0;
+            af->verify_wait = 0U;
+        }
+        if (!af->ae_settled) af->verify_unsettled = 1U;
+        cdaf_score = af_window_score(af, cdaf_score);
         if (af->verify_idx < 3U) {
             af->verify_scores[af->verify_idx] = cdaf_score;
             if (af->verify_idx < 2U) {
@@ -4230,7 +4371,19 @@ int qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
             for (uint32_t i = 0U; i < af->pd_hist_cnt; i++) af->pd_ref_dac += af->pd_hist[i];
             af->pd_ref_dac /= (int32_t)af->pd_hist_cnt;
         }
-        if (af->pd_ref_wait == 0U) af->pd_hist_cnt = 0U;
+        if (af->pd_ref_wait == 0U) {
+            /* Search once more when the scores of the check do not belong together: the position of zero phase moved
+             * since its start, or the exposure was changing. */
+            const int32_t zero = (int32_t)af->cur_dac + af->pd_ref_dac;
+            const int moved = iabs32(zero - af->verify_zero_dac) > af_steps_to_dac(af, AF_ZERO_TOLERANCE);
+            af->ref_retry = (!af->ref_retry && af->pd_hist_cnt > 0U && af->verify_zero_dac >= 0 &&
+                             (moved || af->verify_unsettled)) ? 1U : 0U;
+            af->pd_hist_cnt = 0U;
+        }
+        return 0;
+    }
+    if (af->ref_retry && af->ae_settled) {
+        qcom_cam_af_trigger_hybrid(af, 1);
         return 0;
     }
     if (pd_ok) {

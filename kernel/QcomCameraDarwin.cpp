@@ -3174,7 +3174,8 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             "roi src=%u %u,%u %ux%u score=%llu best_score=%llu locked=%llu luma=%u frames=%u\n"
             "caf=%u pd=%u ring=%u pd_frames=%u valid=%u conf=%u/%u raw=%d corr=%d dcc=%d delta=%d ref=%d sign=%d/%u us=%u\n"
             "step=%u/%u first=%u ok=%u scan n=%u best=%u pass=%u far=%u rev=%u fine=%u wait=%u noise=%u ae=%u/%u bv=%u temp=%d/%d(%u)"
-            " turns=%u scene=%u/%u,%u spot=%u\n",
+            " turns=%u scene=%u/%u,%u spot=%u\n"
+            "win conf=%u near=%d far=%d multi=%u deep=%u sel=%u,%u %ux%u zero=%d retry=%u\n",
             st, live ? 1 : 0, static_cast<unsigned>(s.af.phase), s.af.auto_enabled, s.af.continuous, s.af.now_active,
             s.af.cur_dac, hall, herr, s.af.inf_dac, s.af.macro_dac, s.af.best_dac,
             qcom_cam_af_distance_cm_q8(&s.af, s.af.cur_dac) / 256u,
@@ -3191,7 +3192,10 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             s.af.scan.far, s.af.scan.reversed, s.af.scan.fine, s.af.scan.wait_ae, s.af.scan.noise, s.af.ae_settled,
             s.af.ae_error, s.af.bv_q8, static_cast<int>(s.af.temp_c), static_cast<int>(s.af.temp_start_c), s.af.temp_valid,
             s.af.pd_turns, s.af.scene_diff_q8, s.af.scene_state,
-            s.af.scene_cnt, s.af.spotlight));
+            s.af.scene_cnt, s.af.spotlight,
+            s.af.last_pdaf.win_conf, s.af.last_pdaf.near_steps, s.af.last_pdaf.far_steps, s.af.last_pdaf.multi_depth,
+            s.af.last_pdaf.deep_frames, s.af.last_pdaf.win_x_q16, s.af.last_pdaf.win_y_q16, s.af.last_pdaf.win_w_q16,
+            s.af.last_pdaf.win_h_q16, static_cast<int>(s.af.verify_zero_dac), s.af.ref_retry));
         for (uint32_t i = 0u; i < s.af.scan.n && pos + 48u < cap; i++) {
             pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%u:%llu/%u%s", s.af.scan.step[i],
                 static_cast<unsigned long long>(s.af.scan.fv[i]), s.af.scan.trend[i],
