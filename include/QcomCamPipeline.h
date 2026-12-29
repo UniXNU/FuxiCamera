@@ -292,7 +292,7 @@ typedef struct QcomCamZeroCopyTarget {
     uint8_t  still_idx;          /* 1 + index in still_plan, 0 for a frame outside the plan */
     uint8_t  still_gen;          /* Capture and attempt it belongs to */
     uint8_t  still_try;
-    uint8_t  pad_still;
+    uint8_t  pair;               /* 0, or 1 + 2 * index in ipe_pair + part: the outputs of one frame in two IPE requests */
     uint16_t adrc_q8;            /* Gain of the tone curve left to the client with the matrix, 0 = no curve */
     uint64_t job_cookie;         /* Returned verbatim in completion callback */
     /* Optional simultaneous 2nd (Video) & 3rd (App/FD) outputs for Path A IPE 680 SIMO */
@@ -727,6 +727,8 @@ typedef struct QcomCamStreamHwState {
     uint32_t                 skipped_frames;
     uint32_t                 rate_ratio;        /* Frame periods of the mode per sensor frame that the client asks for; 0 and 1 = every one */
     uint32_t                 rate_ratio_set;    /* The same as written to the sensor */
+    uint32_t                 fps_limit_q8;      /* Highest frame rate the client asks for, Q8; 0 = that of the mode */
+    uint32_t                 fll_set;           /* Frame length written to the sensor, 0 = that of the mode */
     uint32_t                 ipe_busy_drops;    /* Finished frames not processed because all slots were in use */
     uint32_t                 tp10_submit_mask;  /* Slot being submitted to the IPE */
     uint32_t                 sof_steps;         /* Worker steps that handled a SOF */
@@ -806,6 +808,12 @@ typedef struct QcomCamStreamHwState {
     uint8_t                  inflight_ipe_tp10_slot[4];
     uint8_t                  inflight_ipe_is_bps_still[4];
     uint8_t                  inflight_ipe_offline[4];  /* Submitted to icp_ipe_still_sess */
+    struct {
+        uint32_t              left;                    /* Requests of the pair that have not ended */
+        int32_t               status;
+        QcomCamZeroCopyTarget first;                   /* Part 0 when it ended before part 1 */
+    }                        ipe_pair[2];              /* Two requests of a frame take two of the four slots */
+    uint32_t                 ipe_pair_next;
     QcomCamZeroCopyTarget    pending_still_target;
 } QcomCamStreamHwState;
 
@@ -1052,6 +1060,8 @@ typedef struct QcomCamPipeline {
     uint64_t               dbg_ipe_tgt_uv;
     uint32_t               dbg_ipe_tgt_wh;
     uint32_t               dbg_ipe_tgt_fmt;
+    uint32_t               dbg_ipe_vid_wh;      /* Second output of the last frame, width << 16 | height */
+    uint32_t               dbg_ipe_vid_fmt;
     uint32_t               dbg_ipe_scratch_req;
     uint32_t               dbg_ipe_cdm_req;
     uint32_t               dbg_ipe_tp10_iova;
@@ -1184,6 +1194,7 @@ int  qcom_cam_pipeline_set_manual_awb(QcomCamPipeline *p, uint32_t idx,
                                       uint32_t r_gain_q12, uint32_t g_gain_q12, uint32_t b_gain_q12);
 int  qcom_cam_pipeline_set_frame_skip(QcomCamPipeline *p, uint32_t idx, uint32_t ratio);
 int  qcom_cam_pipeline_set_rate_ratio(QcomCamPipeline *p, uint32_t idx, uint32_t ratio);
+int  qcom_cam_pipeline_set_fps_limit(QcomCamPipeline *p, uint32_t idx, uint32_t fps_q8);
 int  qcom_cam_pipeline_set_isp_quality(QcomCamPipeline *p, uint32_t idx, QcomCamIspQuality quality);
 int  qcom_cam_pipeline_set_orientation_compensate(QcomCamPipeline *p, uint32_t idx,
                                                   int enable, int allow_front_mirror);

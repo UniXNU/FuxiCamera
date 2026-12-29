@@ -239,6 +239,8 @@ typedef struct FuxiH16V57CfgSpec {
     uint8_t  pad;
 } FuxiH16V57CfgSpec;
 
+/* 4224x2640 is the full width of the 4:3 readout, so its phys_mode is the 4:3 one (30 fps on every rear sensor). Above
+ * 30 fps command 0x0208 changes to the 60 fps mode. */
 /* ch0 — BackWide (0x0904, ncfg = 16, Apple table 0x24ed7fc10 48 entries) */
 static const FuxiH16V57CfgSpec kV57WideCfgs[16] QCOM_CAM_RO_DATA = {
     /*  0 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
@@ -251,8 +253,8 @@ static const FuxiH16V57CfgSpec kV57WideCfgs[16] QCOM_CAM_RO_DATA = {
     /*  7 */ { 2112U, 1192U, 4224U, 2384U, 120U, 1U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_1080P_120,  0U },
     /*  8 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /*  9 */ { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
-    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
-    /* 11 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
+    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /* 11 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /* 12 */ { 4224U, 2376U, 4224U, 2376U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4K_30,      0U },
     /* 13 */ { 4224U, 2376U, 4224U, 2376U, 120U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_1080P_120,  0U },
     /* 14 */ { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4_3_BIN_30, 0U },
@@ -287,13 +289,13 @@ static const FuxiH16V57CfgSpec kV57UltraCfgs[18] QCOM_CAM_RO_DATA = {
     /*  6 */ { 4224U, 2376U, 4224U, 2376U, 120U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
     /*  7 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /*  8 */ { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
-    /*  9 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
-    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
+    /*  9 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /* 11 */ { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4_3_BIN_30, 0U },
     /* 12 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
-    /* 13 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4K_30,      0U },
-    /* 14 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
-    /* 15 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
+    /* 13 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /* 14 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /* 15 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /* 16 */ { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /* 17 */ { 2112U, 1188U, 4224U, 2376U,  60U, 1U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
 };
@@ -309,9 +311,9 @@ static const FuxiH16V57CfgSpec kV57TeleCfgs[16] QCOM_CAM_RO_DATA = {
     /*  6 */ { 4224U, 2376U, 4224U, 2376U, 120U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
     /*  7 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
     /*  8 */ { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
-    /*  9 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30, 0U },
-    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
-    /* 11 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
+    /*  9 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
+    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
+    /* 11 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
     /* 12 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
     /* 13 */ { 4224U, 2376U, 4224U, 2376U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
     /* 14 */ { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
@@ -1915,6 +1917,7 @@ static void ctrl_sync_state_to_stream(FuxiH16Controller *ctrl, uint32_t ch, uint
         (void)ctrl->ops.set_eis_enable(ctrl->ops.ctx, stream_idx, cs->eis_enabled ? 1 : 0);
     }
     ctrl_apply_frame_skip(ctrl, ch, stream_idx);
+    if (ctrl->ops.set_fps_limit != NULL) (void)ctrl->ops.set_fps_limit(ctrl->ops.ctx, stream_idx, cs->max_fps_q8);
     if (ctrl->ops.set_ae_auto != NULL) {
         (void)ctrl->ops.set_ae_auto(ctrl->ops.ctx, stream_idx, cs->ae_enabled ? 1 : 0);
     }
@@ -3919,6 +3922,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             const uint32_t fps_q8 = rd_u32(buf, 0x0CU);
             cs->max_fps_q8 = fps_q8 ? fps_q8 : (30U << 8);
             const uint32_t fps = (cs->max_fps_q8 + 128U) >> 8;
+            if (ctrl->ops.set_fps_limit != NULL) (void)ctrl->ops.set_fps_limit(ctrl->ops.ctx, st, cs->max_fps_q8);
             if (fps >= 60U) {
                 cs->capture_path = (uint8_t)FUXI_H16_PATH_VIDEO;
             }
@@ -4552,7 +4556,7 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
     snap.color_bias[2]     = cs->color_bias[2];
     snap.color_bias[3]     = cs->color_bias[3];
     snap.frame_seq         = frame_seq;
-    snap.fps_q8            = md ? (md->max_fps << 8) : cs->max_fps_q8;
+    snap.fps_q8            = (md && (md->max_fps << 8) < cs->max_fps_q8) ? (md->max_fps << 8) : cs->max_fps_q8;
     snap.black_level10     = (uint32_t)qcom_cam_isp_black_level10(phys);
     snap.sphere_mode       = cs->sphere_mode;
     snap.sphere_status     = (snap.has_ois && cs->ois_mode != QCOM_CAM_OIS_MODE_OFF) ? 1U : 0U;
