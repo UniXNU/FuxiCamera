@@ -820,6 +820,11 @@ uint16_t fuxi_h16_fill_ch_info_cmd(uint32_t ch, uint32_t probed, uint32_t chip_i
     return FUXI_H16_CISP_STATUS_OK;
 }
 
+static uint32_t sensor_iso_base(QcomCamSensorId sid)
+{
+    return (sid == QCOM_CAM_REAR_TELE) ? FUXI_H16_ISO_BASE_TELE : FUXI_H16_ISO_BASE_DEFAULT;
+}
+
 int fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConfig *out)
 {
     QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
@@ -856,9 +861,7 @@ int fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConf
         }
     }
 
-    const uint32_t iso_base     = (sid == QCOM_CAM_REAR_TELE)
-                                      ? FUXI_H16_ISO_BASE_TELE
-                                      : FUXI_H16_ISO_BASE_DEFAULT;
+    const uint32_t iso_base     = sensor_iso_base(sid);
     const uint16_t max_gain_q8  = (uint16_t)lim.max_gain_q8;
     const uint32_t bit_depth    = (m->raw_dt == 0x2AU)
                                       ? FUXI_H16_RAW_BIT_DEPTH_8
@@ -1433,6 +1436,8 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
          *   Slot 0 +0x153 = SynchronizedStreamsIsPrimaryStream (BOOL)
          *   Slot 0 +0x1F8 = bit31 valid | [27:24] synced_ch_count | [23:0] SynchronizedStreamsCaptureID */
         wr_u8(s0,  0x0153U, snap->sync_is_primary ? 1U : 0U);
+        /* ISOBase (0x24ebd91ac). ISOSpeedRating is this times AGC, sensorDGain and ispDGain (0x24ebd5de4, 0x24ebffe6c). */
+        wr_u32(s0, 0x0168U, sensor_iso_base(snap->phys_sensor));
         wr_u32(s0, 0x0178U, snap->black_level10);
         wr_u16(s0, 0x017CU, 800U); /* strobeCurrentMax (mA) */
         wr_u16(s0, 0x017EU, snap->flash_fired ? snap->strobe_current_ma : 0U);
