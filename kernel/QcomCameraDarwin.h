@@ -160,7 +160,7 @@ int  qcom_camera_set_antibanding(uint32_t idx, QcomCamAntibandingMode mode);
 int  qcom_camera_set_wb_auto(uint32_t idx, int auto_enable);
 int  qcom_camera_set_wb_temp(uint32_t idx, uint32_t temp_k);
 int  qcom_camera_set_brightness(uint32_t idx, int32_t offset);
-int  qcom_camera_set_color_space(uint32_t idx, int use_bt709, int full_range);
+int  qcom_camera_set_color_space(uint32_t idx, const QcomCamColorSpace *color);
 
 /* Focus (AK7314 VCM AF/MF + Hybrid PDAF + Touch/Face ROI) & OIS (BU24721 / BU24618) controls */
 int      qcom_camera_set_focus_auto(uint32_t idx, int auto_enable);

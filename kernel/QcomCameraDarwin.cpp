@@ -2397,14 +2397,15 @@ extern "C" int qcom_camera_set_brightness(uint32_t idx, int32_t offset)
     return 0;
 }
 
-extern "C" int qcom_camera_set_color_space(uint32_t idx, int use_bt709, int full_range)
+extern "C" int qcom_camera_set_color_space(uint32_t idx, const QcomCamColorSpace *color)
 {
-    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    if (!color || !gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
     IOLockLock(gCam.streamLock[idx]);
     QcomCamIspConfig *cfg = qcom_cam_pipeline_isp_config(&gCam.pipe, idx);
     if (cfg) {
-        cfg->use_bt709  = use_bt709  ? 1u : 0u;
-        cfg->full_range = full_range ? 1u : 0u;
+        cfg->color      = *color;
+        cfg->use_bt709  = (color->ycc != QCOM_CAM_YCC_BT601_FULL && color->ycc != QCOM_CAM_YCC_BT601_VIDEO) ? 1u : 0u;
+        cfg->full_range = (color->ycc == QCOM_CAM_YCC_BT601_FULL || color->ycc == QCOM_CAM_YCC_BT2020_FULL) ? 1u : 0u;
     }
     IOLockUnlock(gCam.streamLock[idx]);
     return 0;

@@ -3257,15 +3257,20 @@ public:
             __atomic_add_fetch(&fTotalBufsSent, 1U, __ATOMIC_RELAXED);
             __atomic_add_fetch(&native_h16_stats[6], 1, __ATOMIC_RELAXED);
 
+            QcomCamColorSpace color;
+            IOLockLock(fCtrlLock);
+            fuxi_h16_ctrl_color_space(fCtrl, ch, px_fmt, tgt.width, wants_still, &color);
+            IOLockUnlock(fCtrlLock);
+
             const uint32_t blog = __atomic_fetch_add(&fLogBufCount, 1U, __ATOMIC_RELAXED);
             if (blog < kMaxLogBufs) {
-                IOLog("[fuxi-h16] zcSubmit#%u sid=%u pool=%#x st=%u iova=%#llx %ux%u fmt=%#x still=%d sec=%u\n",
+                IOLog("[fuxi-h16] zcSubmit#%u sid=%u pool=%#x st=%u iova=%#llx %ux%u fmt=%#x cs=%u/%u/%u still=%d sec=%u\n",
                       blog, px_it.surface_id, px_it.pool_id, stream_idx,
                       static_cast<unsigned long long>(tgt.y_iova), tgt.width, tgt.height,
-                      px_fmt, wants_still, tgt.video_y_iova != 0ULL ? 1U : 0U);
+                      px_fmt, color.gamut, color.transfer, color.ycc, wants_still, tgt.video_y_iova != 0ULL ? 1U : 0U);
             }
 
-            (void)qcom_camera_set_color_space(stream_idx, 1, qcom_cam_px_full_range(px_fmt, 0));
+            (void)qcom_camera_set_color_space(stream_idx, &color);
 
             int sub_rc = 0;
             if (wants_still) {
