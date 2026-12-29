@@ -1457,9 +1457,6 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u64(s0, 0x01DCU, snap->torch_off_ts);
         wr_u32(s0, 0x01F8U, snap->sync_word);
         wr_i32(s0, 0x0204U, (int32_t)snap->af.cur_dac);
-        /* FocusDistance, cm Q8 (H16ISP 0x24ebda804), -1 is not published */
-        const uint32_t focus_cm_q8 = qcom_cam_af_distance_cm_q8(&snap->af, snap->af.cur_dac);
-        wr_i32(s0, 0x0208U, focus_cm_q8 != 0U ? (int32_t)focus_cm_q8 : -1);
         if ((uint32_t)snap->phys_sensor < (uint32_t)QCOM_CAM_SENSOR_COUNT) {
             /* H16ISP 0x24ebda14c, 0x24ebd87bc: mm Q16.16, published in um.
              * EffectiveFocalLength at +0x20C; PinholeCameraFocalLength at +0x260 when +0x2F4 is set. */
