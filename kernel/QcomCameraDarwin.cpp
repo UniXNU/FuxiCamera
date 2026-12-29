@@ -2854,6 +2854,16 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
+    if (strcmp(tok[0], "iq") == 0) {
+        if (nt >= 2) {
+            bool ok = false;
+            const uint32_t v = dbgParseU32(tok[1], &ok);
+            if (!ok) { snprintf(out, cap, "err: bad hex\n"); return 0; }
+            __atomic_store_n(&gCam.pipe.dbg_iq, v, __ATOMIC_RELEASE);
+        }
+        snprintf(out, cap, "dbg_iq=0x%x\n", __atomic_load_n(&gCam.pipe.dbg_iq, __ATOMIC_ACQUIRE));
+        return 0;
+    }
     if (strcmp(tok[0], "cfg2") == 0) {
         if (nt >= 2) {
             bool ok = false;
@@ -3965,6 +3975,6 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
-    snprintf(out, cap, "usage: r|w|cfg|cfg2|perf|mem|af|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
+    snprintf(out, cap, "usage: r|w|cfg|cfg2|iq|perf|mem|af|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
     return 0;
 }

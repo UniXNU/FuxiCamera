@@ -723,7 +723,48 @@ typedef struct QcomCamStripingCfg {
     uint8_t  ica_rotation_en; /* 1 = 90/270 deg portrait output (stripes along rotated W_out!) */
     uint8_t  lightweight_ipe; /* 0 = 48px full halo (240px net), 1 = 32px halo (272px net) */
     uint8_t  ubwc_output;     /* 1 = align bus boundaries to 16 px (UBWC tile safety) */
+    uint32_t lnr_scale[2];    /* ANR radial scale x, y (IPE table QCOM_CAM_IPE_IQ_LNR); 0 = the 1920x1440 capture */
 } QcomCamStripingCfg;
+
+/* ============================================================================
+ * 8b. IQ settings of the official library, by gain / illumination node
+ * ============================================================================ */
+
+/* A table holds the words of node 0 and, for the words that differ between nodes, one row per distinct setting. */
+typedef struct QcomCamIqTable {
+    const uint32_t *base;
+    const uint16_t *var;   /* index of every varying word */
+    const uint8_t  *node;  /* node -> row */
+    const uint32_t *rows;  /* rows x vars */
+    uint16_t        words;
+    uint16_t        vars;
+} QcomCamIqTable;
+
+typedef enum QcomCamIpeIqTableId {
+    QCOM_CAM_IPE_IQ_ANR_REGS  = 0, /* gain; 3 x 375 CDM words, Full, DS4, DS16 */
+    QCOM_CAM_IPE_IQ_ANR_LUT   = 1, /* gain; 3 x (3 x {32, 8}) words */
+    QCOM_CAM_IPE_IQ_ASF_REGS  = 2, /* gain; 112 CDM words, 0x11c68..0x11de7 */
+    QCOM_CAM_IPE_IQ_ASF_LUT   = 3, /* gain; 13 LUTs */
+    QCOM_CAM_IPE_IQ_LNR       = 4, /* gain; radial scale x, y */
+    QCOM_CAM_IPE_IQ_2DLUT     = 5, /* illumination and colour temperature; 22 LUTs */
+    QCOM_CAM_IPE_IQ_GAMMA     = 6, /* illumination; 256 GAMMA15 words */
+    QCOM_CAM_IPE_IQ_LTM_LUT   = 7, /* illumination; 3 x 7 LUTs, Full, DS4, DS16 */
+    QCOM_CAM_IPE_IQ_TABLE_COUNT
+} QcomCamIpeIqTableId;
+
+#define QCOM_CAM_IPE_ANR_REGS_WORDS   375U
+#define QCOM_CAM_IPE_ANR_LUT_BYTES    480U
+#define QCOM_CAM_IPE_ASF_REGS_WORDS   112U
+#define QCOM_CAM_IPE_ASF_LUT_BYTES    8580U
+#define QCOM_CAM_IPE_2DLUT_BYTES      4224U
+#define QCOM_CAM_IPE_LTM_LUT_BYTES    1504U
+
+typedef struct QcomCamIpeLnrEllipse {
+    int32_t  start_x, start_y; /* at the first pixel */
+    int32_t  step_x, step_y;   /* twice the change per pixel */
+    uint32_t range;
+    int32_t  center_x, center_y;
+} QcomCamIpeLnrEllipse;
 
 typedef struct QcomCamStripeSpan {
     uint16_t in_first;
@@ -813,6 +854,21 @@ int      qcom_cam_ipe_emit_iq_cdm(QcomCamCdmBuf *buf, const QcomCamIpeIqParams *
                                   const QcomCamIpeCompiledIq *iq, uint8_t lut_bank,
                                   uint32_t ltm_la_iova, uint32_t gamma_r_iova,
                                   uint32_t gamma_g_iova, uint32_t gamma_b_iova);
+
+/* Official IQ settings. Nodes: gain in Q8, illumination index, colour temperature in K. */
+uint32_t qcom_cam_iq_gain_node(uint32_t gain_q8);
+uint32_t qcom_cam_ipe_iq_lux_node(uint32_t lux_idx);
+uint32_t qcom_cam_ipe_iq_2dlut_node(uint32_t lux_idx, uint32_t cct_k);
+uint32_t qcom_cam_iq_table_copy(const QcomCamIqTable *t, uint32_t node, uint32_t *dst, uint32_t cap_words);
+uint32_t qcom_cam_ipe_iq_copy(QcomCamSensorId sensor_id, QcomCamIpeIqTableId id, uint32_t node,
+                              uint32_t *dst, uint32_t cap_words);
+void     qcom_cam_ipe_radius_scale(uint32_t w, uint32_t h, uint32_t *out_scale, uint32_t *out_shift);
+void     qcom_cam_ipe_asf_geometry(QcomCamSensorId sensor_id, uint32_t w, uint32_t h, uint32_t *asf_regs);
+void     qcom_cam_ipe_lnr_ellipse(uint32_t w, uint32_t h, uint32_t scale_x, uint32_t scale_y,
+                                  QcomCamIpeLnrEllipse *out);
+void     qcom_cam_ipe_iq_blob_sensor(QcomCamSensorId sensor_id, uint32_t w, uint32_t h,
+                                     uint32_t lnr_scale_x, uint32_t lnr_scale_y,
+                                     QcomCamIpeIqSettingsBlob *blob);
 
 void     qcom_cam_ipe_tnr_ring_init(QcomCamIpeTnrRing *ring, const QcomCamIcpFrameBuffers slots[QCOM_CAM_IPE_TNR_RING_SLOTS]);
 void     qcom_cam_ipe_tnr_ring_bind(const QcomCamIpeTnrRing *ring, QcomCamIpeFrameSet *fs, int *out_invalid_ref);

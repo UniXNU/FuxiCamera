@@ -102,6 +102,9 @@ extern "C" {
 /* Dedicated 256 KiB IPE DMI table slab (Gamma15 3x1024 B + LTM20 + ICA1 + headroom) */
 #define QCOM_CAM_ICPW_OFF_IPE_DMI       0x2040000U
 #define QCOM_CAM_ICPW_CAP_IPE_DMI       0x0040000U
+#define QCOM_CAM_ICPW_IPE_DMI_STRIDE    0x0008000U /* per in-flight slot */
+#define QCOM_CAM_IPE_DMI_OFF_2DLUT      0x1000U    /* 0x0000: GAMMA15 G, B, R and UVGAMMA */
+#define QCOM_CAM_IPE_DMI_OFF_ASF        0x4000U
 
 /* FW-compiled IPE cdmBufferAddress: the firmware writes each frame's hardware command lists here, so every
  * in-flight frame owns a separate buffer. Xiaomi 13 passes 0x80000 per frame at every resolution and keeps a
@@ -227,6 +230,10 @@ extern "C" {
 #define QCOM_CAM_DBG2_NO_CAF          (1U << 26) /* next stream start: leave CAF10 (0xC600) bypassed */
 #define QCOM_CAM_DBG2_NO_PD           (1U << 27) /* next stream start: leave the PDAF path (RDI1, WM24) off */
 #define QCOM_CAM_DBG2_NO_MOTION_META  (1U << 28) /* publish no motion samples in the metadata */
+
+/* Image quality switches (camdbg iq <hex>) */
+#define QCOM_CAM_IQ_LEGACY            (1U << 0)  /* ANR, ASF and radial geometry of the 1920x1440 capture */
+#define QCOM_CAM_IQ_ALL_SENSORS       (1U << 6)  /* tuned ANR and ASF registers on OV32C and S5K3K1 too */
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,
@@ -826,6 +833,7 @@ typedef struct QcomCamPipeline {
     /* TMP_CAMDBG live online bisection knobs (removed after bring-up) */
     uint32_t               dbg_flags;
     uint32_t               dbg_flags2;
+    uint32_t               dbg_iq;
     uint32_t               dbg_perf0;
     uint32_t               dbg_perf1;
     /* TMP_CAMDBG ISR-latched VFE0/VFE1 error & WM status (index 0=VFE0/VFE2, 1=VFE1) */
