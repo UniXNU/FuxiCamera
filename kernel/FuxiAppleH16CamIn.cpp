@@ -596,7 +596,7 @@ struct H16DbgMetaRec {
 };
 constexpr uint32_t kH16DbgMaxPokes = 16U;
 constexpr uint32_t kH16DbgCispCap  = 48U;
-constexpr uint32_t kH16DbgSnapMax  = 0x3E00U;
+constexpr uint32_t kH16DbgSnapMax  = 0x5800U;
 H16DbgMetaPoke gH16DbgPokes[kH16DbgMaxPokes];
 H16DbgCispRec  gH16DbgCisp[kH16DbgCispCap];
 uint32_t       gH16DbgCispWr = 0U;
