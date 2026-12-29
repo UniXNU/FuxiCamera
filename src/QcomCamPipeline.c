@@ -63,16 +63,29 @@ static PipeHfBw pipeline_hf_bw(uint32_t sensor_id, uint32_t mode_id)
     return bw;
 }
 
+/* The IPE's share: the main context of ov32c_photo_3264x2448, the capture whose IPE reads a frame in full sensor size
+ * as here, asks for 981 MB/s on its five paths and the small context for 51 MB/s, at 30 fps. Taken per input pixel. */
+static uint64_t pipeline_sf_kbps(const QcomCamStreamState *s)
+{
+    if (s->hw.exec_path != QCOM_CAM_HW_PATH_A_IFE_IPE) return 0ULL;
+    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
+    if (!m) return 0ULL;
+    return ((uint64_t)m->raw_width * m->raw_height * m->max_fps * 1032000ULL) / (3264ULL * 2448ULL * 30ULL);
+}
+
 static void pipeline_vote_hf_bandwidth(QcomCamPipeline *p)
 {
-    uint64_t kbps = 0ULL;
+    uint64_t kbps = 0ULL, sf = 0ULL;
     for (uint32_t i = 0U; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
         const QcomCamStreamState *s = &p->streams[i];
         if (!__atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) continue;
         const PipeHfBw bw = pipeline_hf_bw((uint32_t)s->sensor_id, (uint32_t)s->mode_id);
         kbps += (s->hw.hf_steady != 0U) ? bw.steady : bw.first;
+        sf += pipeline_sf_kbps(s);
     }
     if (kbps > 0xFFFFFFFFULL) kbps = 0xFFFFFFFFULL;
+    if (sf > 0xFFFFFFFFULL) sf = 0xFFFFFFFFULL;
+    (void)qcom_cam_hw_vote_sf_bandwidth((uint32_t)sf);
     (void)qcom_cam_hw_vote_hf_bandwidth(&p->ops, &p->power, (uint32_t)kbps);
 }
 

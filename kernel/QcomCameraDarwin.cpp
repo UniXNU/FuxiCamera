@@ -45,6 +45,7 @@ int      fuxi_cam_load_icp_pil(uint64_t *out_fw_pa, uint32_t *out_fw_bytes) __at
 void     fuxi_cam_shutdown_icp_pil(void) __attribute__((weak_import));
 int      fuxi_mm_rail_get(uint32_t client_bit) __attribute__((weak_import));
 void     fuxi_mm_rail_put(uint32_t client_bit) __attribute__((weak_import));
+int      fuxi_camera_set_bw(uint32_t port, uint64_t ab_bytes_per_s, uint64_t ib_bytes_per_s) __attribute__((weak_import));
 #if !defined(QCOM_CAM_HOST_STUB)
 void     boot_log_flush_now(void) __attribute__((weak_import));
 #endif
@@ -417,6 +418,15 @@ void opsHwUnlock(void *ctx)
     if (b && b->hwLock) {
         IOLockUnlock(b->hwLock);
     }
+}
+
+/* The interconnect framework of the board package. The rail client is held on every path that votes, so -ENODEV means that the
+ * framework is off (fuxi-icc=0). */
+int opsSetBw(uint32_t port, uint64_t ab, uint64_t ib)
+{
+    if (&fuxi_camera_set_bw == nullptr) return QCOM_CAM_BW_DIRECT;
+    const int rc = fuxi_camera_set_bw(port, ab, ib);
+    return rc == -19 /* ENODEV */ ? QCOM_CAM_BW_DIRECT : rc;
 }
 
 inline uint64_t smmuPageMask()
@@ -1676,6 +1686,7 @@ extern "C" int qcom_camera_probe(void)
         opsHwUnlock,
         opsQtimerTicks,
     };
+    qcom_cam_set_bw = opsSetBw;
     qcom_cam_pipeline_init(&gCam.pipe, &ops);
     gCam.pipe.trace_step = opsTraceStep;
     gCam.pipe.trace_ctx  = &gCam;
