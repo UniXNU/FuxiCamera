@@ -211,6 +211,19 @@ static void pipeline_icp_on_frame_done(void *ctx, uint32_t session_idx, uint64_t
                 hw->still_ipe_us = (uint32_t)((p->ops.qtimer_ticks(p->ops.ctx) - hw->inflight_ipe_ticks[slot_idx]) * 10ULL / 192ULL);
             }
         }
+        /* An IPE error ends one frame; the firmware resets the IPE and goes on. The frame and the ones behind it are
+         * taken again, in order, by pipeline_still_retry(). */
+        if (tgt.still_idx != 0U && !is_scratch && tgt.still_gen == hw->still_gen) {
+            if (tgt.still_try == hw->still_try && err != QCOM_CAM_HFI_ERR_NONE && hw->still_try < QCOM_CAM_STILL_TRIES) {
+                hw->still_try++;
+                hw->still_retries++;
+            }
+            if (tgt.still_try != hw->still_try) {
+                __atomic_store_n(&hw->inflight_ipe_valid[slot_idx], QCOM_CAM_IPE_SLOT_RETRY, __ATOMIC_RELEASE);
+                __atomic_or_fetch(&hw->pending_events, QCOM_CAM_HWEVT_ICP_DONE, __ATOMIC_RELEASE);
+                return;
+            }
+        }
         hw->inflight_ipe_scratch[slot_idx]      = 0U;
         hw->inflight_ipe_is_bps_still[slot_idx] = 0U;
         __atomic_store_n(&hw->inflight_ipe_valid[slot_idx], 0U, __ATOMIC_RELEASE);
@@ -530,6 +543,51 @@ static int pipeline_pop_still_target(QcomCamStreamHwState *hw, QcomCamZeroCopyTa
     hw->still_head = (hw->still_head + 1U) % QCOM_CAM_STILL_QUEUE;
     hw->still_count--;
     return 1;
+}
+
+/* Frames of an attempt that ended in an IPE error: when none of them is at the IPE any more, the surfaces go back to the
+ * head of the queue and the exposures start again at the first of them. Returns 1 while frames wait for that. */
+static int pipeline_still_retry(QcomCamPipeline *p, uint32_t idx)
+{
+    QcomCamStreamHwState *hw = &p->streams[idx].hw;
+    uint32_t held = 0U;
+    for (uint32_t k = 0U; k < QCOM_CAM_IPE_INFLIGHT_SLOTS; k++) {
+        if (__atomic_load_n(&hw->inflight_ipe_valid[k], __ATOMIC_ACQUIRE) == QCOM_CAM_IPE_SLOT_RETRY) held |= 1U << k;
+    }
+    if (held == 0U) return 0;
+    for (uint32_t k = 0U; k < QCOM_CAM_IPE_INFLIGHT_SLOTS; k++) {
+        const uint8_t v = __atomic_load_n(&hw->inflight_ipe_valid[k], __ATOMIC_ACQUIRE);
+        if ((v == QCOM_CAM_IPE_SLOT_BUSY || v == QCOM_CAM_IPE_SLOT_DONE) && hw->inflight_ipe[k].still_idx != 0U) return 1;
+    }
+    uint32_t first = 0U;
+    while (held != 0U) {
+        uint32_t last = 0U;
+        for (uint32_t k = 0U; k < QCOM_CAM_IPE_INFLIGHT_SLOTS; k++) {
+            if ((held & (1U << k)) != 0U &&
+                ((held & (1U << last)) == 0U || hw->inflight_ipe[k].still_idx > hw->inflight_ipe[last].still_idx)) last = k;
+        }
+        const QcomCamZeroCopyTarget tgt = hw->inflight_ipe[last];
+        held &= ~(1U << last);
+        hw->inflight_ipe_scratch[last]      = 0U;
+        hw->inflight_ipe_is_bps_still[last] = 0U;
+        __atomic_store_n(&hw->inflight_ipe_valid[last], QCOM_CAM_IPE_SLOT_FREE, __ATOMIC_RELEASE);
+        if (tgt.still_gen != hw->still_gen || hw->still_count >= QCOM_CAM_STILL_QUEUE) {
+            (void)pipeline_done_push(p, idx, &tgt, -5);
+            continue;
+        }
+        hw->still_head = (hw->still_head + QCOM_CAM_STILL_QUEUE - 1U) % QCOM_CAM_STILL_QUEUE;
+        hw->still_queue[hw->still_head] = tgt;
+        hw->still_count++;
+        hw->still_done -= tgt.on_capture;
+        hw->still_redo++;
+        first = tgt.still_idx;
+    }
+    if (first != 0U) {
+        pipe_zero(hw->exp_still, sizeof(hw->exp_still));
+        hw->still_plan_next = first - 1U;
+        hw->still_expect    = first;
+    }
+    return 0;
 }
 
 /* Still index of a finished frame, 0 for a streaming frame. Surfaces are matched to still frames by order, so
@@ -1577,7 +1635,8 @@ static void pipeline_ipe_cfg_record(QcomCamIpeIoCfg *c, const QcomCamIpeMultiOut
 static int pipeline_ipe_has_inflight(const QcomCamStreamHwState *hw)
 {
     for (uint32_t k = 0U; k < QCOM_CAM_IPE_INFLIGHT_SLOTS; k++) {
-        if (__atomic_load_n(&hw->inflight_ipe_valid[k], __ATOMIC_ACQUIRE) != 0U) {
+        const uint8_t v = __atomic_load_n(&hw->inflight_ipe_valid[k], __ATOMIC_ACQUIRE);
+        if (v == QCOM_CAM_IPE_SLOT_BUSY || v == QCOM_CAM_IPE_SLOT_DONE) {
             return 1;
         }
     }
@@ -1587,7 +1646,8 @@ static int pipeline_ipe_has_inflight(const QcomCamStreamHwState *hw)
 static int pipeline_ipe_handle_busy(const QcomCamStreamHwState *hw, int offline)
 {
     for (uint32_t k = 0U; k < QCOM_CAM_IPE_INFLIGHT_SLOTS; k++) {
-        if (__atomic_load_n(&hw->inflight_ipe_valid[k], __ATOMIC_ACQUIRE) != 0U &&
+        const uint8_t v = __atomic_load_n(&hw->inflight_ipe_valid[k], __ATOMIC_ACQUIRE);
+        if ((v == QCOM_CAM_IPE_SLOT_BUSY || v == QCOM_CAM_IPE_SLOT_DONE) &&
             hw->inflight_ipe_offline[k] == (offline ? 1U : 0U)) {
             return 1;
         }
@@ -4025,7 +4085,8 @@ void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx)
     hw->tp10_next_armed  = 0U;
     hw->tp10_submit_mask = 0U;
     for (uint32_t k = 0U; k < 4U; k++) {
-        uint8_t expected = 1U;
+        uint8_t expected = (__atomic_load_n(&hw->inflight_ipe_valid[k], __ATOMIC_ACQUIRE) == QCOM_CAM_IPE_SLOT_RETRY)
+                               ? QCOM_CAM_IPE_SLOT_RETRY : QCOM_CAM_IPE_SLOT_BUSY;
         if (__atomic_compare_exchange_n(&hw->inflight_ipe_valid[k], &expected, 2U,
                                         0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
             const uint8_t is_scratch = hw->inflight_ipe_scratch[k];
@@ -4134,6 +4195,8 @@ int qcom_cam_pipeline_capture_stills(QcomCamPipeline *p, uint32_t idx,
     if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || !frames || count == 0U || count > QCOM_CAM_STILL_FRAMES) return -1;
     QcomCamStreamHwState *hw = &p->streams[idx].hw;
     if (hw->hw_active == 0U || hw->exec_path != QCOM_CAM_HW_PATH_A_IFE_IPE) return -2;
+    hw->still_gen++;
+    hw->still_try = 0U;
     memcpy(hw->still_plan, frames, count * sizeof(frames[0]));
     pipe_zero(hw->exp_still, sizeof(hw->exp_still));
     hw->still_plan_next = 0U;
@@ -4688,6 +4751,8 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
 
     int work_done = 0;
 
+    const int still_wait = pipeline_still_retry(p, idx);
+
     /* 1. Recover RT-CDM if hardware reported an error */
     if ((ev & QCOM_CAM_HWEVT_CDM_ERR) != 0U) {
         const uint32_t cdm_idx = pipeline_cdm_idx_for_region(hw->route.primary.cdm_region);
@@ -4759,7 +4824,7 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
         const uint32_t ipe_max = (hw->bufs.tp10_slots > 3U) ? (hw->bufs.tp10_slots - 2U) : 1U;
         const uint32_t frame   = hw->tp10_frame[slot % QCOM_CAM_TP10_SOF_SLOTS];
         const int busy = (uint32_t)__builtin_popcount(pipeline_ipe_inflight_tp10_mask(hw)) >= ipe_max;
-        const uint32_t still = pipeline_still_index(hw, frame, busy);
+        const uint32_t still = pipeline_still_index(hw, frame, busy || still_wait);
         /* The IFE statistics of a skipped frame still feed exposure, white balance and focus. */
         const uint32_t skip = __atomic_load_n(&hw->frame_skip, __ATOMIC_ACQUIRE);
         if (busy) {
@@ -4774,6 +4839,9 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
             } else {
                 hw->still_done += tgt.on_capture;
                 tgt.tone = (still != 0U && tgt.on_capture != 0U) ? hw->still_plan[still - 1U].tone : 0U;
+                tgt.still_idx = (tgt.on_capture != 0U) ? (uint8_t)still : 0U;
+                tgt.still_gen = hw->still_gen;
+                tgt.still_try = hw->still_try;
                 const int ipe_rc = pipeline_submit_ipe_frame(p, idx, slot, &tgt, 0, QCOM_CAM_IPE_OP_RT, 0);
                 __atomic_store_n(&p->dbg_ipe_sub_rc, (int32_t)ipe_rc, __ATOMIC_RELAXED);
                 if (ipe_rc != 0) (void)pipeline_done_push(p, idx, &tgt, -5);
