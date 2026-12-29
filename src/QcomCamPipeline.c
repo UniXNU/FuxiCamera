@@ -6050,12 +6050,10 @@ int qcom_cam_pipeline_read_motion(QcomCamPipeline *p, uint32_t idx, QcomCamMotio
     uint32_t first = 0U;
     while (first < eis->hist_cnt && eis->hist_ts[first] <= hw->motion_meta_ts_ns) first++;
     if (eis->hist_cnt - first > QCOM_CAM_MOTION_BATCH) first = eis->hist_cnt - QCOM_CAM_MOTION_BATCH;
-    /* An EIS frame shows the view of the virtual camera, so that is the orientation the client gets. */
-    out->stabilized = hw->eis_enabled ? 1U : 0U;
     for (uint32_t i = first; i < eis->hist_cnt; i++) {
         QcomCamMotionSample *o = &out->samples[out->count++];
         o->timestamp_ns = eis->hist_ts[i];
-        o->q = qcom_cam_eis_quat_to_device(m->mount_roll_deg, out->stabilized ? eis->q_smooth : eis->hist_q[i]);
+        o->q = qcom_cam_eis_quat_to_device(m->mount_roll_deg, eis->hist_q[i]);
         for (uint32_t a = 0U; a < 3U; a++) o->w_q16[a] = eis->hist_w_q16[i][a];
     }
     if (out->count != 0U) hw->motion_meta_ts_ns = eis->hist_ts[eis->hist_cnt - 1U];

@@ -1312,10 +1312,10 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
     const uint16_t sdgain_q8  = snap->t3a.sensor_dgain_q8 ? (uint16_t)snap->t3a.sensor_dgain_q8 : 256U;
     const uint32_t idgain_q8  = snap->t3a.isp_dgain_q8 ? snap->t3a.isp_dgain_q8 : 256U;
 
-    /* Mean lens shift in um Q8. An EIS frame already has the lens shift removed. */
+    /* Mean lens shift in um Q8 */
     int32_t mean_ois_x_q8 = 0;
     int32_t mean_ois_y_q8 = 0;
-    if (snap->hall.count > 0U && snap->motion.stabilized == 0U) {
+    if (snap->hall.count > 0U) {
         int64_t sx = 0LL, sy = 0LL;
         for (uint32_t i = 0U; i < snap->hall.count; ++i) {
             int32_t dx = 0, dy = 0;
@@ -1677,10 +1677,8 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         for (uint32_t i = 0U; i < cnt; ++i) {
             uint8_t *ent = s13 + 0x0008U + (size_t)i * FUXI_H16_META_OIS_SAMPLE_STRIDE;
             int32_t xe_q8 = 0, ye_q8 = 0;
-            if (snap->motion.stabilized == 0U) {
-                qcom_cam_ois_hall_to_um_q8(snap->phys_sensor, snap->hall.samples[i].hall_x,
-                                           snap->hall.samples[i].hall_y, &xe_q8, &ye_q8);
-            }
+            qcom_cam_ois_hall_to_um_q8(snap->phys_sensor, snap->hall.samples[i].hall_x,
+                                       snap->hall.samples[i].hall_y, &xe_q8, &ye_q8);
             wr_u64(ent, 0x00U, snap->hall.samples[i].timestamp_ns);
             wr_i32(ent, 0x18U, xe_q8);
             wr_i32(ent, 0x1CU, ye_q8);

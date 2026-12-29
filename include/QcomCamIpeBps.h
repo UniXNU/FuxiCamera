@@ -818,7 +818,6 @@ typedef struct QcomCamMotionSample {
 } QcomCamMotionSample;
 typedef struct QcomCamMotionBatch {
     uint32_t            count;
-    uint32_t            stabilized; /* 1: the frame was warped to the orientation given here */
     QcomCamMotionSample samples[QCOM_CAM_MOTION_BATCH];
 } QcomCamMotionBatch;
 
