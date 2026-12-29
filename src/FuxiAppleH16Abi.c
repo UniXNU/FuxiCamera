@@ -1318,8 +1318,10 @@ static size_t write_linear_slots(uint8_t *buf, size_t cursor, const FuxiH16MetaS
     }
     wr_u16(t19, 0x0218U, FUXI_H16_META_LTM_BINS); /* bins (0x24ebe34e8) */
     wr_u32(t19, 0x0222U, 256U);        /* ispSoftDGain, Q8 (0x24ebe3000) */
-    wr_u16(t19, 0x0226U, cell_w);      /* cell size (0x24ebe353c) */
+    wr_u16(t19, 0x0226U, cell_w);      /* cell size of the table in version 4 (0x24ebe353c) */
     wr_u16(t19, 0x0228U, cell_h);
+    wr_u16(t19, 0x0242U, cell_w);      /* and in version 5, taken from ISP version 18 on (0x24ebe3344, 0x24ebe33c4) */
+    wr_u16(t19, 0x0244U, cell_h);
     return cursor + FUXI_H16_META_SZ_LTM;
 }
 
@@ -1678,13 +1680,15 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u32(s4, 0x0048U, snap->t3a.awb_locked ? 1U : 0U);
         wr_u32(s4, 0x005CU, snap->t3a.lux);
         if (tone != 0U) {
-            /* ColorCorrectionMatrix, Q12, rows R, G, B (H16ISP 0x24ebdfde8), behind the lux value because it starts in
-             * the upper half of that word. NRFV4 applies it to the linear light after the fusion. */
+            /* ColorCorrectionMatrix, Q12, rows R, G, B: +0x506 from ISP version 18 on (H16ISP 0x24ebdfae0), +0x5E
+             * before (0x24ebdfde8), behind the lux value because it starts in the upper half of that word. NRFV4 applies
+             * it to the linear light after the fusion. */
+            const uint32_t ccm_off = (snap->isp_version >= 0x12U) ? 0x0506U : 0x005EU;
             int16_t m13[9];
             qcom_cam_isp_ccm_q13(snap->phys_sensor, (QcomCamGamut)snap->color.gamut, snap->color.lux_idx,
                                  snap->color.cct_k, m13);
             for (uint32_t k = 0U; k < 9U; ++k) {
-                wr_i16(s4, 0x005EU + k * 2U, (int16_t)(((int32_t)m13[k] + ((m13[k] >= 0) ? 1 : -1)) / 2));
+                wr_i16(s4, ccm_off + k * 2U, (int16_t)(((int32_t)m13[k] + ((m13[k] >= 0) ? 1 : -1)) / 2));
             }
         }
         wr_u16(s4, 0x008CU, wb_r);
@@ -4416,6 +4420,7 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
     FuxiH16MetaSnapshot snap;
     memset(&snap, 0, sizeof(snap));
     snap.channel         = ch;
+    snap.isp_version     = ctrl->isp_version;
     snap.apple_sensor_id = fuxi_h16_apple_sensor_id(ch);
     snap.cfg_idx         = (uint8_t)cs->selected_cfg;
     snap.is_still        = (is_still != 0U) ? 1U : 0U;

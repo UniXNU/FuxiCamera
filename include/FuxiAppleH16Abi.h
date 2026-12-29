@@ -395,7 +395,7 @@ enum FuxiH16CispOpcode {
 /* Proven 0x010d metadata pool buffer sizes (H16ISP 0x24ebc46f8..0x24ebc478c):
  *   - META/StillMeta: 'yuvf'/'yuvs' of (size / 16 + 1) x 8 with rows of whole 64 bytes. Streaming frames use
  *     FUXI_H16_META_STREAM_BYTES, still frames in a linear encoding the slots with the tone curves on top (LTM slot:
- *     0x121c0 B). The size is one for both pools (H16ISP 0x24ebb5920).
+ *     0x121d0 B). The size is one for both pools (H16ISP 0x24ebb5920).
  *   - PDE/Aux Meta:   0x4000 B (16,384 B). */
 #define FUXI_H16_META_BUF_SIZE               0x29000U
 #define FUXI_H16_META_STREAM_BYTES           0x16000U
@@ -638,7 +638,7 @@ typedef struct FuxiH16StillColor {
 #define FUXI_H16_META_MOTION_STRIDE        100U
 #define FUXI_H16_META_SZ_ISP               0x0260U /* tone curve, black level; read through +0x258 (0x24ebdf2c8) */
 #define FUXI_H16_META_SZ_TONE              0x0304U /* global tone curve, average LTM through +0x303 (0x24ebe0288) */
-#define FUXI_H16_META_SZ_LTM               0x121C0U /* local curves, global LTM, sizes, read through +0x121b7 (0x24ebe31ec) */
+#define FUXI_H16_META_SZ_LTM               0x121D0U /* local curves, global LTM, sizes, read through +0x121cf (0x24ebe33d4) */
 /* LTM slot: u16 valid, columns, lines, then the curves at +0x0a (bins, columns, lines); the rest behind +0x11f8a */
 #define FUXI_H16_META_LTM_TAIL             0x11F8AU
 #define FUXI_H16_META_LTM_COLS             12U     /* cells of LTM201 over a pass (libipebpsstriping.so) */
@@ -732,6 +732,7 @@ typedef struct FuxiH16SelErrEntry {
 /* Input snapshot used to synthesize an authentic 79-slot V57AP META / STILL_META buffer */
 typedef struct FuxiH16MetaSnapshot {
     uint32_t              channel;
+    uint32_t              isp_version;      /* As reported to H16ISP; it decides where some fields are */
     uint16_t              apple_sensor_id;
     uint8_t               cfg_idx;
     uint8_t               is_still;
