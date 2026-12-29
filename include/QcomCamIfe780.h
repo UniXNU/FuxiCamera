@@ -696,6 +696,7 @@ typedef struct QcomCamIfe780AecBeParsed {
     uint8_t  valid;
     uint8_t  pad[3];
     uint8_t  ae_grid_luma8[QCOM_CAM_AE_GRID_CELLS]; /* 16x16 linear luma */
+    uint16_t ae_grid_luma16[QCOM_CAM_AE_GRID_CELLS]; /* The same with 256 per code */
     uint32_t avg_luma10;
     uint32_t p05_luma8;
     uint32_t p98_luma8;
@@ -910,6 +911,9 @@ int      qcom_cam_ife780_emit_ltm_stats(QcomCamCdmBuf *buf, uint32_t in_w, uint3
 /* Zero-Copy Hardware Stats Parsers (WM11..26) */
 int      qcom_cam_ife780_parse_aec_be(const void *buf, uint32_t h_num, uint32_t v_num,
                                       int extended, QcomCamIfe780AecBeParsed *out);
+/* Cells of an extended BG grid in a region with more than pct percent of saturated pixels */
+uint32_t qcom_cam_ife780_saturated_cells(const void *buf, uint32_t h_num, uint32_t v_num, const QcomCamAfRoi *roi,
+                                         uint32_t pct);
 int      qcom_cam_ife780_parse_awb_bg(const void *buf, uint32_t h_num, uint32_t v_num,
                                       int extended, const QcomCamIspConfig *cfg, QcomCamCompactStats *out_stats);
 uint64_t qcom_cam_ife780_parse_caf10(const QcomCamIfe780CafRoiCell *cells,

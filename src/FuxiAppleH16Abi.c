@@ -1588,11 +1588,7 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         uint8_t *s3 = buf + cursor;
         wr_u32(buf, 0x14U + FUXI_H16_META_SLOT_AF * 4U, (uint32_t)cursor);
 
-        const uint16_t af_moving = (snap->af.phase == QCOM_CAM_AF_COARSE_SWEEP ||
-                                    snap->af.phase == QCOM_CAM_AF_FINE_SWEEP ||
-                                    snap->af.phase == QCOM_CAM_AF_PDAF_JUMP_1 ||
-                                    snap->af.phase == QCOM_CAM_AF_PDAF_JUMP_2 ||
-                                    snap->af.phase == QCOM_CAM_AF_CDAF_FINE_VERIFY) ? 1U : 0U;
+        const uint16_t af_moving = (uint16_t)qcom_cam_af_searching(&snap->af);
         /* focusingState. H16ISP 0x24ebde70c maps 2 -> status 2, 1 -> status 3 and anything else -> status 4.
          * CMCapture treats status 2 as a scan in progress (0x1b08c0404) and starts and completes the focus
          * indicator on its edges (0x1b04df51c, 0x1b04df5f0); status 4 is stable focus (0x1b04bfbf8). */
@@ -1605,9 +1601,10 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
          * 3 CBAF_PEAKTRACKING (H16ISP table 0x269344588). CMCapture reads it without the focus state: a movie
          * recording that starts on a PDAF frame waits until the method is another one (0x1b0673058, limit 10000 s
          * at 0x1b0c090c8), and a frame with a contrast method (CMCaptureCore 0x256d84e0c) belongs to a running scan,
-         * so 0x1b04eba4c keeps it out of the metadata history and 0x1b062bcb8 rejects it as a reference. */
+         * so 0x1b04eba4c keeps it out of the metadata history and 0x1b062bcb8 rejects it as a reference. In the first
+         * phase of the phase search the lens has not moved yet. */
         int32_t focus_method = 0;
-        if (af_moving) focus_method = (contrast_scan || !snap->pdaf_active) ? 2 : 1;
+        if (af_moving && snap->af.phase != QCOM_CAM_AF_PDAF_JUMP_1) focus_method = (contrast_scan || !snap->pdaf_active) ? 2 : 1;
 
         /* FocusPeakSumArray (H16ISP 0x24ebd5be4). CMCapture 0x1b04df95c..0x1b04df9dc keeps limits around each sum
          * after a focus operation and 0x1b04e07f4..0x1b04e0908 asks for a new one (0x8413) when the sums leave

@@ -84,6 +84,21 @@ const QcomCamPdafCal *qcom_cam_pipeline_pdaf_cal(const QcomCamPipeline *p, QcomC
     return NULL;
 }
 
+/* Distance at the lens position of the other running camera, 0 without one. The official AF core receives the same value
+ * from its peer (af_haf_set_peer_focus_info, com.qti.stats.af.so 0x34ef0). */
+static uint32_t pipeline_peer_distance(const QcomCamPipeline *p, uint32_t idx)
+{
+    for (uint32_t i = 0U; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
+        const QcomCamStreamState *o = &p->streams[i];
+        if (i == idx || !o->af.has_vcm || o->sensor_id == p->streams[idx].sensor_id ||
+            !__atomic_load_n(&o->streaming, __ATOMIC_ACQUIRE)) {
+            continue;
+        }
+        return qcom_cam_af_distance_cm_q8(&o->af, o->af.cur_dac);
+    }
+    return 0U;
+}
+
 static int pdaf_cal_usable(const QcomCamPdafCal *cal, const QcomCamPdModeInfo *pm)
 {
     if (!cal || !pm || !pm->pd_enabled) return 0;
@@ -2824,6 +2839,7 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t 
         s->last_metrics.p05_luma8     = aec.p05_luma8;
         s->last_metrics.p98_luma8     = aec.p98_luma8;
         s->last_metrics.sat_ratio_q10 = aec.sat_ratio_q10;
+        qcom_cam_af_scene_luma(&s->af, aec.ae_grid_luma16);
 
         QcomCamAeDecision dec;
         const uint32_t f = hw->stats_be_frame;
@@ -2841,6 +2857,7 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t 
         if (qcom_cam_sensor_read_temperature(&p->ops, s->sensor_id, &temp_c) == 0U) {
             s->sensor_temp_c     = temp_c;
             s->sensor_temp_valid = 1U;
+            qcom_cam_af_set_temperature(&s->af, temp_c, p->ops.qtimer_ticks ? p->ops.qtimer_ticks(p->ops.ctx) : 0ULL);
         }
     }
 
@@ -2848,6 +2865,10 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t 
     if ((groups & (1U << IFE780_COMP_GRP_STATS_BG)) != 0U &&
         qcom_cam_ife780_parse_awb_bg(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AWB_BG,
                                      QCOM_CAM_BG_GRID_W, QCOM_CAM_BG_GRID_H, 1, &s->isp_cfg, &s->last_stats) == 0) {
+        uint32_t sat_pct = 0U, sat_cells = 0U;
+        s->af.spotlight = (qcom_cam_af_spotlight_limits(&s->af, s->ae.lux_idx, &sat_pct, &sat_cells) &&
+                           qcom_cam_ife780_saturated_cells(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AWB_BG, QCOM_CAM_BG_GRID_W,
+                                                           QCOM_CAM_BG_GRID_H, &s->af.roi, sat_pct) >= sat_cells) ? 1U : 0U;
         qcom_cam_isp_awb_step(&s->awb, &s->isp_cfg, &s->last_stats);
         pipeline_update_lsc(p, idx, 0);
         s->last_metrics.est_cct_k       = s->awb.cct_k;
@@ -2954,6 +2975,7 @@ static int pipeline_af_begin(QcomCamPipeline *p, uint32_t idx, QcomCamAfJob *job
     job->dcc_sign  = s->af.dcc_sign;
     job->luma10    = s->last_metrics.avg_luma10;
     job->gain_q8   = pipeline_sensor_gain_q8(&s->ae);
+    qcom_cam_af_set_exposure(&s->af, &s->ae, job->gain_q8);
     job->caf_score = 0ULL;
     if (hw->caf_active) {
         job->caf_score = qcom_cam_ife780_parse_caf10(
@@ -3000,11 +3022,7 @@ static int pipeline_af_finish(QcomCamPipeline *p, uint32_t idx, const QcomCamAfJ
 
     if (s->af.rebaseline) {
         s->af.rebaseline = 0U;
-        if (s->af.phase == QCOM_CAM_AF_LOCKED) {
-            s->af.locked_score  = job->caf_score;
-            s->af.locked_luma10 = job->luma10;
-            s->af.stable_frames = 0U;
-        }
+        if (s->af.phase == QCOM_CAM_AF_LOCKED) s->af.locked_score = job->caf_score;
     }
 
     const uint16_t prev_dac = s->af.cur_dac;
@@ -4004,6 +4022,7 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
 
     if (qcom_cam_sensor_has_vcm(s->sensor_id)) {
         if (qcom_cam_vcm_init(&p->ops, s->sensor_id) == 0U) {
+            qcom_cam_af_stream_start(&s->af, pipeline_peer_distance(p, idx));
             if (s->af.auto_enabled || s->af.continuous) {
                 const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
                 const int use_pdaf = (s->pd_active && pdaf_cal_usable(pcal, &s->pd_mode)) ? 1 : 0;
@@ -5610,6 +5629,7 @@ int qcom_cam_pipeline_start_mode(QcomCamPipeline *p, uint32_t idx, QcomCamModeId
         if (qcom_cam_vcm_init(&p->ops, s->sensor_id) == 0U) {
             const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
             const int use_pdaf = (pd_active && pdaf_cal_usable(pcal, &s->pd_mode)) ? 1 : 0;
+            qcom_cam_af_stream_start(&s->af, pipeline_peer_distance(p, idx));
             if (s->af.auto_enabled || s->af.continuous) {
                 qcom_cam_af_trigger_hybrid(&s->af, use_pdaf);
             }
