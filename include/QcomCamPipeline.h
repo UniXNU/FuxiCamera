@@ -251,6 +251,7 @@ extern "C" {
 #define QCOM_CAM_IQ_STILL_ANR         (1U << 14) /* noise reduction on in linear still frames that ask for none */
 #define QCOM_CAM_IQ_IFE_GAMMA         (1U << 15) /* next stream start: gamma15_ife_v2 in the IFE */
 #define QCOM_CAM_IQ_HNR               (1U << 16) /* HNR111 on the ultra wide and the telephoto */
+#define QCOM_CAM_IQ_STILL_NO_CURVE    (1U << 17) /* linear still frames without the tone curve of TMC141 in the metadata */
 #define QCOM_CAM_IQ_CS_MAIN_ONLY      (1U << 12) /* chroma suppression and skin enhancement on IMX800 only */
 #define QCOM_CAM_IQ_IFE_BPCABF        (1U << 8)  /* BPCABF411: defect pixels, Bayer noise */
 #define QCOM_CAM_IQ_IFE_PDPC          (1U << 9)  /* PDPC311: phase pixels */
@@ -289,6 +290,7 @@ typedef struct QcomCamZeroCopyTarget {
     uint8_t  still_gen;          /* Capture and attempt it belongs to */
     uint8_t  still_try;
     uint8_t  pad_still;
+    uint16_t adrc_q8;            /* Gain of the tone curve left to the client with the matrix, 0 = no curve */
     uint64_t job_cookie;         /* Returned verbatim in completion callback */
     /* Optional simultaneous 2nd (Video) & 3rd (App/FD) outputs for Path A IPE 680 SIMO */
     uint64_t video_y_iova;

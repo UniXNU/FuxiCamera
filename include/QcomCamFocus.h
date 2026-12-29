@@ -402,6 +402,7 @@ typedef struct QcomCamAeState {
     uint32_t               target_luma10;        /* Legacy scalar target (256) */
     uint32_t               target_luma8;         /* Active Chromatix FrameSA/SatPrevSA target (0..255) */
     uint32_t               measured_luma8;       /* Last 16x16 weighted linear luma (0..255) */
+    uint32_t               adrc_q8;              /* Safe over short exposure, left to the tone mapping (256 = 1) */
     uint32_t               lux_idx;              /* Chromatix Lux Index (0..1000) */
     uint32_t               est_lux;              /* Estimated physical illuminance in Lux */
     uint32_t               frame_seq;            /* Monotonic AE step frame sequence */

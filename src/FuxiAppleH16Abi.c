@@ -820,11 +820,6 @@ uint16_t fuxi_h16_fill_ch_info_cmd(uint32_t ch, uint32_t probed, uint32_t chip_i
     return FUXI_H16_CISP_STATUS_OK;
 }
 
-static uint32_t sensor_iso_base(QcomCamSensorId sid)
-{
-    return (sid == QCOM_CAM_REAR_TELE) ? FUXI_H16_ISO_BASE_TELE : FUXI_H16_ISO_BASE_DEFAULT;
-}
-
 int fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConfig *out)
 {
     QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
@@ -861,7 +856,6 @@ int fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConf
         }
     }
 
-    const uint32_t iso_base     = sensor_iso_base(sid);
     const uint16_t max_gain_q8  = (uint16_t)lim.max_gain_q8;
     const uint32_t bit_depth    = (m->raw_dt == 0x2AU)
                                       ? FUXI_H16_RAW_BIT_DEPTH_8
@@ -894,7 +888,7 @@ int fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConf
     wr_u32(b, 0x60U, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_SECONDARY));
     wr_u32(b, 0x64U, max_integ_us);                /* VideoMaxIntegrationTime (us) */
     wr_u32(b, 0x68U, min_integ_us);                /* VideoMinIntegrationTime (us) */
-    wr_u32(b, 0x6CU, iso_base);                    /* ISOBase (plain unsigned int: 50 / 100) */
+    wr_u32(b, 0x6CU, FUXI_H16_ISO_BASE);           /* ISOBase (plain unsigned int) */
     wr_u16(b, 0x70U, max_gain_q8);                 /* DefaultAEMaxGain (Q8.8) */
     wr_u32(b, 0x78U, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_STILL_YCC));
     wr_u8(b,  0x7CU, 0U);                          /* 2x horizontal width doubling disabled */
@@ -1269,8 +1263,8 @@ static uint64_t af_window_sum(const FuxiH16MetaSnapshot *snap, uint32_t win)
 
 /* Slots 7, 8 and 19 of a still frame in a linear encoding. NRFV4 undoes the encoding (0x79590), fuses, and then takes
  * the tone curves from here (LocalToneMapping::LTM): local curve by position, global LTM curve as a gain, global tone
- * curve for each of R, G and B. The IPE has the matrix and one curve per channel without ADRC, so the first two are the
- * identity and the third is the official GAMMA151 curve of the sensor. */
+ * curve for each of R, G and B. The first is the curve of TMC141, which the official pipeline applies in GTM131 and
+ * LTM201, the same in every cell; the second is the identity and the third the official GAMMA151 curve of the sensor. */
 static size_t write_linear_slots(uint8_t *buf, size_t cursor, const FuxiH16MetaSnapshot *snap, uint32_t tone)
 {
     uint8_t *s7 = buf + cursor;
@@ -1293,9 +1287,15 @@ static size_t write_linear_slots(uint8_t *buf, size_t cursor, const FuxiH16MetaS
     for (uint32_t k = 0U; k < 257U; ++k) {
         wr_u16(s8, 0x0024U + k * 2U, (uint16_t)(((uint32_t)knots[k] * 65535U + 511U) / 1023U)); /* GlobalToneCurveLookUpTable */
     }
+    uint16_t curve[FUXI_H16_META_LTM_BINS];
+    if (snap->color.adrc_q8 != 0U) {
+        qcom_cam_isp_tone_curve(snap->phys_sensor, snap->color.lux_idx, snap->color.adrc_q8, curve);
+    } else {
+        for (uint32_t b = 0U; b < FUXI_H16_META_LTM_BINS; ++b) curve[b] = (uint16_t)((b * 65535U + 32U) / 64U);
+    }
     wr_u8(s8, 0x0228U, 1U);            /* LTMEnabled */
     for (uint32_t b = 0U; b < FUXI_H16_META_LTM_BINS; ++b) {
-        wr_u16(s8, 0x0282U + b * 2U, (uint16_t)((b * 65535U + 32U) / 64U)); /* AverageLTM (0x24ebe0248) */
+        wr_u16(s8, 0x0282U + b * 2U, curve[b]); /* AverageLTM (0x24ebe0248) */
     }
     cursor += align16_sz(FUXI_H16_META_SZ_TONE);
 
@@ -1312,7 +1312,7 @@ static size_t write_linear_slots(uint8_t *buf, size_t cursor, const FuxiH16MetaS
     wr_u16(s19, 0x0004U, FUXI_H16_META_LTM_ROWS);
     for (uint32_t c = 0U; c < FUXI_H16_META_LTM_COLS * FUXI_H16_META_LTM_ROWS; ++c) {
         for (uint32_t b = 0U; b < FUXI_H16_META_LTM_BINS; ++b) {
-            wr_u16(s19, 0x000AU + (c * FUXI_H16_META_LTM_BINS + b) * 2U, (uint16_t)((b * 65535U + 32U) / 64U));
+            wr_u16(s19, 0x000AU + (c * FUXI_H16_META_LTM_BINS + b) * 2U, curve[b]);
         }
     }
     wr_u16(t19, 0x000AU, FUXI_H16_META_LTM_BINS); /* bins of a line (0x24ebe34c8) */
@@ -1437,7 +1437,7 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
          *   Slot 0 +0x1F8 = bit31 valid | [27:24] synced_ch_count | [23:0] SynchronizedStreamsCaptureID */
         wr_u8(s0,  0x0153U, snap->sync_is_primary ? 1U : 0U);
         /* ISOBase (0x24ebd91ac). ISOSpeedRating is this times AGC, sensorDGain and ispDGain (0x24ebd5de4, 0x24ebffe6c). */
-        wr_u32(s0, 0x0168U, sensor_iso_base(snap->phys_sensor));
+        wr_u32(s0, 0x0168U, FUXI_H16_ISO_BASE);
         wr_u32(s0, 0x0178U, snap->black_level10);
         wr_u16(s0, 0x017CU, 800U); /* strobeCurrentMax (mA) */
         wr_u16(s0, 0x017EU, snap->flash_fired ? snap->strobe_current_ma : 0U);
