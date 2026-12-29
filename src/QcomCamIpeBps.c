@@ -1177,30 +1177,33 @@ void qcom_cam_ipe_lnr_ellipse(uint32_t w, uint32_t h, uint32_t scale_x, uint32_t
     }
 }
 
-/* Words of the IQ settings that depend on the sensor and the image size */
-void qcom_cam_ipe_iq_blob_sensor(QcomCamSensorId sensor_id, uint32_t w, uint32_t h,
-                                 uint32_t lnr_scale_x, uint32_t lnr_scale_y, QcomCamIpeIqSettingsBlob *blob)
+/* IQ settings, anrParameters.parameters[Full, DS4, DS16].cylpfParameters: lnrXStart, lnrXRelInc, lnrYStart,
+ * lnrYRelInc and lnrRadiusRange */
+void qcom_cam_ipe_iq_blob_lnr(uint32_t w, uint32_t h, uint32_t lnr_scale_x, uint32_t lnr_scale_y,
+                              QcomCamIpeIqSettingsBlob *blob)
 {
-    if (!blob || (uint32_t)sensor_id >= QCOM_CAM_SENSOR_COUNT) return;
-    uint32_t *q = blob->words;
+    if (!blob) return;
     for (uint32_t p = 0U; p < 3U; p++) {
-        const uint32_t base = (0x0498U + p * 0x38U) / 4U; /* anrParameters.parameters[p] */
-        const uint32_t div  = 1U << (2U * p);
+        uint32_t *q = &blob->words[(0x0498U + p * 0x38U) / 4U];
+        const uint32_t div = 1U << (2U * p);
         QcomCamIpeLnrEllipse e;
         qcom_cam_ipe_lnr_ellipse((w + div - 1U) / div, (h + div - 1U) / div, lnr_scale_x, lnr_scale_y, &e);
-        q[base + 1U]  = kIpeAnrBypass[sensor_id][p * 3U];
-        q[base + 2U]  = kIpeAnrBypass[sensor_id][p * 3U + 1U];
-        q[base + 3U]  = kIpeAnrBypass[sensor_id][p * 3U + 2U];
-        q[base + 5U]  = (uint32_t)e.start_x;
-        q[base + 6U]  = (uint32_t)e.step_x;
-        q[base + 7U]  = (uint32_t)e.start_y;
-        q[base + 9U]  = (uint32_t)e.step_y;
-        q[base + 11U] = e.range;
+        q[5]  = (uint32_t)e.start_x;
+        q[6]  = (uint32_t)e.step_x;
+        q[7]  = (uint32_t)e.start_y;
+        q[9]  = (uint32_t)e.step_y;
+        q[11] = e.range;
     }
-    /* Chroma suppression (0x11868) and skin enhancement (0x11a68) run on the main camera only */
-    const uint32_t main_cam = (sensor_id == QCOM_CAM_REAR_MAIN) ? 1U : 0U;
-    q[0x0CC4U / 4U] = main_cam;
-    q[0x0CC8U / 4U] = main_cam;
+}
+
+/* IQ settings, anrParameters.parameters[Full, DS4, DS16]: RNF_BYPASS luma, chroma and CYLPF_FILTER2_BYPASS */
+void qcom_cam_ipe_iq_blob_anr_bypass(QcomCamSensorId sensor_id, QcomCamIpeIqSettingsBlob *blob)
+{
+    if (!blob || (uint32_t)sensor_id >= QCOM_CAM_SENSOR_COUNT) return;
+    for (uint32_t p = 0U; p < 3U; p++) {
+        uint32_t *q = &blob->words[(0x0498U + p * 0x38U) / 4U];
+        for (uint32_t k = 0U; k < 3U; k++) q[1U + k] = kIpeAnrBypass[sensor_id][p * 3U + k];
+    }
 }
 
 /* ============================================================================
@@ -2265,17 +2268,19 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
         *(uint32_t *)(void *)(pp->zoomWindow + 0x0CU) = (pw << 16);
         *(uint32_t *)(void *)(pp->zoomWindow + 0x10U) = ph;
 
-        /* Radius scale (ASF, HNR) and the ANR ellipse of this pass. Without a tuning scale: the values of the
-         * 1920x1440 capture. */
+        /* Radius scale of ASF and the MFHDR blocks, and the ANR ellipse of this pass. The defaults are the values
+         * of the 1920x1440 capture. */
         uint32_t radius_cfg = 0x002E0000U | (p * 4U);
         QcomCamIpeLnrEllipse lnr;
         ipe_memzero(&lnr, sizeof(lnr));
         const int lnr_tuned = (passes == 3U && cfg->lnr_scale[0] != 0U && cfg->lnr_scale[1] != 0U) ? 1 : 0;
-        if (lnr_tuned) {
+        if (passes == 3U && cfg->radius_by_size != 0U) {
             uint32_t r_scale = 0U, r_shift = 0U;
             const uint32_t down = 2U * (full_pass_idx - p) * 2U;
             qcom_cam_ipe_radius_scale(full_w, full_h, &r_scale, &r_shift);
             radius_cfg = (r_scale << 16) | ((r_shift > down) ? (r_shift - down) : 0U);
+        }
+        if (lnr_tuned) {
             qcom_cam_ipe_lnr_ellipse(pw, (full_h + divs[p] - 1U) / divs[p], cfg->lnr_scale[0], cfg->lnr_scale[1], &lnr);
         }
 

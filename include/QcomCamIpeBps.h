@@ -724,6 +724,7 @@ typedef struct QcomCamStripingCfg {
     uint8_t  lightweight_ipe; /* 0 = 48px full halo (240px net), 1 = 32px halo (272px net) */
     uint8_t  ubwc_output;     /* 1 = align bus boundaries to 16 px (UBWC tile safety) */
     uint32_t lnr_scale[2];    /* ANR radial scale x, y (IPE table QCOM_CAM_IPE_IQ_LNR); 0 = the 1920x1440 capture */
+    uint8_t  radius_by_size;  /* ASF radius scale: 1 = from the output size, 0 = the 1920x1440 capture */
 } QcomCamStripingCfg;
 
 /* ============================================================================
@@ -866,9 +867,9 @@ void     qcom_cam_ipe_radius_scale(uint32_t w, uint32_t h, uint32_t *out_scale, 
 void     qcom_cam_ipe_asf_geometry(QcomCamSensorId sensor_id, uint32_t w, uint32_t h, uint32_t *asf_regs);
 void     qcom_cam_ipe_lnr_ellipse(uint32_t w, uint32_t h, uint32_t scale_x, uint32_t scale_y,
                                   QcomCamIpeLnrEllipse *out);
-void     qcom_cam_ipe_iq_blob_sensor(QcomCamSensorId sensor_id, uint32_t w, uint32_t h,
-                                     uint32_t lnr_scale_x, uint32_t lnr_scale_y,
-                                     QcomCamIpeIqSettingsBlob *blob);
+void     qcom_cam_ipe_iq_blob_lnr(uint32_t w, uint32_t h, uint32_t lnr_scale_x, uint32_t lnr_scale_y,
+                                  QcomCamIpeIqSettingsBlob *blob);
+void     qcom_cam_ipe_iq_blob_anr_bypass(QcomCamSensorId sensor_id, QcomCamIpeIqSettingsBlob *blob);
 
 void     qcom_cam_ipe_tnr_ring_init(QcomCamIpeTnrRing *ring, const QcomCamIcpFrameBuffers slots[QCOM_CAM_IPE_TNR_RING_SLOTS]);
 void     qcom_cam_ipe_tnr_ring_bind(const QcomCamIpeTnrRing *ring, QcomCamIpeFrameSet *fs, int *out_invalid_ref);

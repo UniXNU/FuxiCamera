@@ -237,13 +237,14 @@ extern "C" {
 #define QCOM_CAM_DBG2_NO_MOTION_META  (1U << 28) /* publish no motion samples in the metadata */
 
 /* Image quality switches (camdbg iq <hex>). The IFE bits take effect at the next stream start. */
-#define QCOM_CAM_IQ_LEGACY            (1U << 0)  /* ANR, ASF and radial geometry of the 1920x1440 capture */
-#define QCOM_CAM_IQ_ALL_SENSORS       (1U << 6)  /* tuned ANR and ASF registers on OV32C and S5K3K1 too */
-#define QCOM_CAM_IQ_ANR_LUT           (1U << 1)  /* upload the ANR141 LUTs */
-#define QCOM_CAM_IQ_ASF_LUT           (1U << 2)  /* upload the ASF351 LUTs */
+#define QCOM_CAM_IQ_ANR               (1U << 1)  /* ANR141 registers by gain, bypass flags and LUTs of the sensor */
+#define QCOM_CAM_IQ_ASF               (1U << 2)  /* ASF351 registers by gain and LUTs of the sensor */
 #define QCOM_CAM_IQ_LTM_LUT           (1U << 3)  /* upload the LTM201 LUTs */
 #define QCOM_CAM_IQ_2DLUT             (1U << 4)  /* upload the 2DLUT111 LUTs */
 #define QCOM_CAM_IQ_GAMMA10           (1U << 5)  /* 10-bit GAMMA151 curve by illumination */
+#define QCOM_CAM_IQ_LNR_GEOMETRY      (1U << 6)  /* ANR radial start, step and range for the IPE input size */
+#define QCOM_CAM_IQ_ASF_GEOMETRY      (1U << 7)  /* ASF centre, radius scale and anchors for the IPE input size */
+#define QCOM_CAM_IQ_CS_MAIN_ONLY      (1U << 12) /* chroma suppression and skin enhancement on IMX800 only */
 #define QCOM_CAM_IQ_IFE_BPCABF        (1U << 8)  /* BPCABF411: defect pixels, Bayer noise */
 #define QCOM_CAM_IQ_IFE_PDPC          (1U << 9)  /* PDPC311: phase pixels */
 #define QCOM_CAM_IQ_IFE_GIC           (1U << 10) /* GIC311: green imbalance */
