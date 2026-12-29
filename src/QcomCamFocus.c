@@ -1774,6 +1774,16 @@ static uint32_t eeprom_stream_read_raw_blk(const QcomCamOps *ops, const QcomCamS
     return 0U;
 }
 
+/* Quad pixel calibration of the front module, layout of com.qti.eeprom.fuxi_sunny_ov32c_gt24p64e_front_eeprom.so 0x407c */
+uint32_t qcom_cam_eeprom_read_ov32c_qsc(const QcomCamOps *ops, uint8_t out[FUXI_OV32C_QSC_BYTES], uint8_t *out_valid)
+{
+    if (!ops || !out || !out_valid) return CCI2_ERR_BAD_ARG;
+    return eeprom_stream_read_raw_blk(ops, qcom_cam_sensor_desc(QCOM_CAM_FRONT), FUXI_EEPROM_FRONT_ADDR7,
+                                      FUXI_EEPROM_OV32C_QSC_FLAG, FUXI_EEPROM_OV32C_QSC_BLK_BYTES,
+                                      FUXI_EEPROM_OV32C_QSC_DATA - FUXI_EEPROM_OV32C_QSC_FLAG,
+                                      FUXI_OV32C_QSC_BYTES, out, out_valid);
+}
+
 uint32_t qcom_cam_eeprom_read_pdaf(const QcomCamOps *ops, QcomCamSensorId id, QcomCamPdafCal *out_cal)
 {
     if (!out_cal) return CCI2_ERR_BAD_ARG;

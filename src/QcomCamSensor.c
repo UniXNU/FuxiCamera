@@ -973,7 +973,7 @@ static uint32_t sensor_upload_burst_9(const QcomCamOps *ops, const QcomCamSensor
 
 uint32_t qcom_cam_sensor_upload_spc_qsc(const QcomCamOps *ops, QcomCamSensorId id,
                                         const uint8_t *lrc_432, int lrc_valid,
-                                        const uint8_t *qsc_3456, int qsc_valid,
+                                        const uint8_t *qsc, int qsc_valid,
                                         uint32_t *out_bursts)
 {
     if (out_bursts) *out_bursts = 0U;
@@ -996,9 +996,9 @@ uint32_t qcom_cam_sensor_upload_spc_qsc(const QcomCamOps *ops, QcomCamSensorId i
             return err;
         }
     }
-    if (qsc_valid && qsc_3456) {
+    if (qsc_valid && qsc) {
         const uint32_t err = sensor_upload_burst_9(ops, d, FUXI_IMX800_QSC_REG_BASE,
-                                                   qsc_3456, FUXI_IMX800_QSC_BYTES, &bursts);
+                                                   qsc, FUXI_IMX800_QSC_BYTES, &bursts);
         if (err != 0U) {
             if (out_bursts) *out_bursts = bursts;
             return err;
@@ -1008,10 +1008,24 @@ uint32_t qcom_cam_sensor_upload_spc_qsc(const QcomCamOps *ops, QcomCamSensorId i
     return 0U;
 }
 
+/* AON core to standby, initSettings, then the quad pixel calibration of the module, in the order of the captured packets */
+static uint32_t ov32c_init(const QcomCamOps *ops, const QcomCamSensorDesc *d, const uint8_t *qsc, int qsc_valid,
+                           uint32_t *out_ok)
+{
+    wake_aon_core(ops, d);
+    uint32_t err = qcom_cam_sensor_write_table(ops, d, kFuxiOv32cInitRegs,
+                       (uint32_t)(sizeof(kFuxiOv32cInitRegs) / sizeof(kFuxiOv32cInitRegs[0])), out_ok);
+    if (qsc_valid && qsc) {
+        const uint32_t eq = sensor_upload_burst_9(ops, d, FUXI_OV32C_QSC_REG_BASE, qsc, FUXI_OV32C_QSC_BYTES, out_ok);
+        if (err == 0U) err = eq;
+    }
+    return err;
+}
+
 static uint32_t sensor_start_official_mode_cal(const QcomCamOps *ops, QcomCamSensorId id,
                                                uint32_t official_idx, uint32_t vts_override,
                                                const uint8_t *lrc_432, int lrc_valid,
-                                               const uint8_t *qsc_3456, int qsc_valid,
+                                               const uint8_t *qsc, int qsc_valid,
                                                uint32_t *out_ok, uint32_t *out_first_err)
 {
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
@@ -1028,9 +1042,9 @@ static uint32_t sensor_start_official_mode_cal(const QcomCamOps *ops, QcomCamSen
     if (id == QCOM_CAM_REAR_MAIN) {
         first_err = qcom_cam_sensor_write_table(ops, d, kFuxiImx800InitRegs,
                         (uint32_t)(sizeof(kFuxiImx800InitRegs) / sizeof(kFuxiImx800InitRegs[0])), out_ok);
-        if ((lrc_valid && lrc_432) || (qsc_valid && qsc_3456)) {
+        if ((lrc_valid && lrc_432) || (qsc_valid && qsc)) {
             const uint32_t ec = qcom_cam_sensor_upload_spc_qsc(ops, id, lrc_432, lrc_valid,
-                                                               qsc_3456, qsc_valid, NULL);
+                                                               qsc, qsc_valid, NULL);
             if (first_err == 0U) first_err = ec;
         }
         /* Official M08..M12 SHDR/seamless modes have 133 base regs (omit trailing 0x0110/0x3086) */
@@ -1078,9 +1092,7 @@ static uint32_t sensor_start_official_mode_cal(const QcomCamOps *ops, QcomCamSen
                                                        0x1000U, 0x0001U, 1U);
             if (first_err == 0U) first_err = es;
         } else {
-            wake_aon_core(ops, d);
-            first_err = qcom_cam_sensor_write_table(ops, d, kFuxiOv32cInitRegs,
-                            (uint32_t)(sizeof(kFuxiOv32cInitRegs) / sizeof(kFuxiOv32cInitRegs[0])), out_ok);
+            first_err = ov32c_init(ops, d, qsc, qsc_valid, out_ok);
             const uint32_t e2 = qcom_cam_sensor_write_table(ops, d, kFuxiOv32cOfficialM01Base,
                             (uint32_t)(sizeof(kFuxiOv32cOfficialM01Base) / sizeof(kFuxiOv32cOfficialM01Base[0])), out_ok);
             if (first_err == 0U) first_err = e2;
@@ -1162,7 +1174,7 @@ uint32_t qcom_cam_sensor_start_official_mode(const QcomCamOps *ops, QcomCamSenso
 
 uint32_t qcom_cam_sensor_start_stream_mode_cal(const QcomCamOps *ops, QcomCamSensorId id, QcomCamModeId mode,
                                                const uint8_t *lrc_432, int lrc_valid,
-                                               const uint8_t *qsc_3456, int qsc_valid,
+                                               const uint8_t *qsc, int qsc_valid,
                                                uint32_t *out_ok, uint32_t *out_first_err)
 {
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
@@ -1175,7 +1187,7 @@ uint32_t qcom_cam_sensor_start_stream_mode_cal(const QcomCamOps *ops, QcomCamSen
         const uint32_t vts_override = (om && m->frame_length_lines != om->frame_length_lines)
                                           ? m->frame_length_lines : 0U;
         return sensor_start_official_mode_cal(ops, id, m->official_mode_idx, vts_override,
-                                              lrc_432, lrc_valid, qsc_3456, qsc_valid,
+                                              lrc_432, lrc_valid, qsc, qsc_valid,
                                               out_ok, out_first_err);
     }
 
@@ -1186,9 +1198,9 @@ uint32_t qcom_cam_sensor_start_stream_mode_cal(const QcomCamOps *ops, QcomCamSen
     if (id == QCOM_CAM_REAR_MAIN) {
         first_err = qcom_cam_sensor_write_table(ops, d, kFuxiImx800InitRegs,
                         (uint32_t)(sizeof(kFuxiImx800InitRegs) / sizeof(kFuxiImx800InitRegs[0])), out_ok);
-        if ((lrc_valid && lrc_432) || (qsc_valid && qsc_3456)) {
+        if ((lrc_valid && lrc_432) || (qsc_valid && qsc)) {
             const uint32_t ec = qcom_cam_sensor_upload_spc_qsc(ops, id, lrc_432, lrc_valid,
-                                                               qsc_3456, qsc_valid, NULL);
+                                                               qsc, qsc_valid, NULL);
             if (first_err == 0U) first_err = ec;
         }
         const QcomCamSensorIdxPatch *patch = NULL;
@@ -1212,9 +1224,7 @@ uint32_t qcom_cam_sensor_start_stream_mode_cal(const QcomCamOps *ops, QcomCamSen
                                                    0x0100U, 0x0001U, 1U);
         if (first_err == 0U) first_err = es;
     } else if (id == QCOM_CAM_FRONT) {
-        wake_aon_core(ops, d);
-        first_err = qcom_cam_sensor_write_table(ops, d, kFuxiOv32cInitRegs,
-                        (uint32_t)(sizeof(kFuxiOv32cInitRegs) / sizeof(kFuxiOv32cInitRegs[0])), out_ok);
+        first_err = ov32c_init(ops, d, qsc, qsc_valid, out_ok);
         uint32_t e2;
         if (mode == QCOM_CAM_MODE_VIDEO_16_9_60) {
             e2 = qcom_cam_sensor_write_table(ops, d, kFuxiOv32cMode720pRegs,

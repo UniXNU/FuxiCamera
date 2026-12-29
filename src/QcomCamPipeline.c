@@ -3320,6 +3320,7 @@ int qcom_cam_pipeline_bringup(QcomCamPipeline *p, const uint8_t *cmd_db, uint32_
                 (void)qcom_cam_eeprom_read_lsc(&p->ops, QCOM_CAM_FRONT, &p->lsc[QCOM_CAM_FRONT],
                                                &p->lsc_cal[QCOM_CAM_FRONT]);
             }
+            (void)qcom_cam_eeprom_read_ov32c_qsc(&p->ops, p->front_qsc, &p->front_qsc_valid);
         }
 
         p->tele_err             = qcom_cam_sensor_probe(&p->ops, QCOM_CAM_REAR_TELE, &p->tele_chip_id);
@@ -4109,6 +4110,9 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
     if (s->sensor_id == QCOM_CAM_REAR_MAIN && !p->power.imx800_sram_valid && p->pdaf_cal[0].spc_available) {
         if (p->pdaf_cal[0].lrc_valid) { lrc_ptr = p->pdaf_cal[0].lrc; lrc_ok = 1; }
         if (p->pdaf_cal[0].qsc_valid) { qsc_ptr = p->pdaf_cal[0].qsc; qsc_ok = 1; }
+    } else if (s->sensor_id == QCOM_CAM_FRONT && p->front_qsc_valid) {
+        qsc_ptr = p->front_qsc;
+        qsc_ok  = 1;
     }
     (void)qcom_cam_sensor_start_stream_mode_cal(&p->ops, s->sensor_id, s->mode_id,
                                                 lrc_ptr, lrc_ok, qsc_ptr, qsc_ok,
@@ -5753,6 +5757,9 @@ int qcom_cam_pipeline_start_mode(QcomCamPipeline *p, uint32_t idx, QcomCamModeId
     if (s->sensor_id == QCOM_CAM_REAR_MAIN && !p->power.imx800_sram_valid && p->pdaf_cal[0].spc_available) {
         if (p->pdaf_cal[0].lrc_valid) { lrc_ptr = p->pdaf_cal[0].lrc; lrc_ok = 1; }
         if (p->pdaf_cal[0].qsc_valid) { qsc_ptr = p->pdaf_cal[0].qsc; qsc_ok = 1; }
+    } else if (s->sensor_id == QCOM_CAM_FRONT && p->front_qsc_valid) {
+        qsc_ptr = p->front_qsc;
+        qsc_ok  = 1;
     }
     (void)qcom_cam_sensor_start_stream_mode_cal(&p->ops, s->sensor_id, s->mode_id,
                                                 lrc_ptr, lrc_ok, qsc_ptr, qsc_ok,

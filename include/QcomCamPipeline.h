@@ -1018,6 +1018,8 @@ typedef struct QcomCamPipeline {
     volatile uint32_t      done_tail;
 
     QcomCamEepromCal       eeprom[QCOM_CAM_SENSOR_COUNT];
+    uint8_t                front_qsc[FUXI_OV32C_QSC_BYTES];
+    uint8_t                front_qsc_valid;
     QcomCamLscTable        lsc[QCOM_CAM_SENSOR_COUNT];
     QcomCamLscCal          lsc_cal[QCOM_CAM_SENSOR_COUNT];
     QcomCamOisInfo         ois[QCOM_CAM_SENSOR_COUNT];

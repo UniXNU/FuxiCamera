@@ -133,6 +133,8 @@ typedef struct QcomCamPdModeInfo {
 #define FUXI_IMX800_LRC_BYTES    432U
 #define FUXI_IMX800_QSC_REG_BASE 0x1000U /* 3,456 B Quad Sub-Pixel Crosstalk */
 #define FUXI_IMX800_QSC_BYTES    3456U
+#define FUXI_OV32C_QSC_REG_BASE  0x6AD0U /* QSCSettings of the OV32C sensormodule */
+#define FUXI_OV32C_QSC_BYTES     288U
 
 typedef struct QcomCamSensorDesc {
     QcomCamSensorId id;
@@ -257,12 +259,12 @@ int                          qcom_cam_sensor_mode_is_still(QcomCamModeId mode);
  * Strictly guarded: S5K3K1 has SPCSettings.isAvailable=0 and is ALWAYS a safe no-op! */
 uint32_t                     qcom_cam_sensor_upload_spc_qsc(const QcomCamOps *ops, QcomCamSensorId id,
                                                             const uint8_t *lrc_432, int lrc_valid,
-                                                            const uint8_t *qsc_3456, int qsc_valid,
+                                                            const uint8_t *qsc, int qsc_valid,
                                                             uint32_t *out_bursts);
 uint32_t                     qcom_cam_sensor_start_stream_mode_cal(const QcomCamOps *ops, QcomCamSensorId id,
                                                                    QcomCamModeId mode,
                                                                    const uint8_t *lrc_432, int lrc_valid,
-                                                                   const uint8_t *qsc_3456, int qsc_valid,
+                                                                   const uint8_t *qsc, int qsc_valid,
                                                                    uint32_t *out_ok, uint32_t *out_first_err);
 
 /* Complete 27-mode official Xiaomi OS3.0.310.0 sensormodule API (IMX800:14, OV13B10:4, S5K3K1:4, OV32C:5) */

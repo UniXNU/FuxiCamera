@@ -121,6 +121,10 @@ extern "C" {
 #define FUXI_EEPROM_IMX800_QSC_CSUM       0x49CEU
 #define FUXI_EEPROM_IMX800_QSC_BLK_BYTES  (FUXI_EEPROM_IMX800_QSC_CSUM - FUXI_EEPROM_IMX800_QSC_FLAG + 1U) /* 3,459 B */
 
+#define FUXI_EEPROM_OV32C_QSC_FLAG        0x1334U /* OV32C QSC: flag, checksum over 0x1335..0x1455, checksum at 0x1456 */
+#define FUXI_EEPROM_OV32C_QSC_DATA        0x1336U
+#define FUXI_EEPROM_OV32C_QSC_BLK_BYTES   0x123U
+
 #define FUXI_EEPROM_S5K3K1_PDAF_BASE      0x0760U /* S5K3K1 PDAF2D: 0x0760..0x0B42 (995 B), SPC isAvailable=0! */
 #define FUXI_EEPROM_S5K3K1_PDAF_CSUM      0x0B42U
 #define FUXI_EEPROM_S5K3K1_PDAF_BYTES     (FUXI_EEPROM_S5K3K1_PDAF_CSUM - FUXI_EEPROM_S5K3K1_PDAF_BASE + 1U) /* 995 B */
@@ -673,6 +677,7 @@ int      qcom_cam_eeprom_parse_pdaf(QcomCamSensorId id, const uint8_t *blk, uint
                                     QcomCamPdafMap *out_map);
 int      qcom_cam_eeprom_parse_imx800_lrc(const uint8_t *lrc_blk, uint32_t len, uint8_t out_lrc[FUXI_IMX800_LRC_BYTES]);
 int      qcom_cam_eeprom_parse_imx800_qsc(const uint8_t *qsc_blk, uint32_t len, uint8_t out_qsc[FUXI_IMX800_QSC_BYTES]);
+uint32_t qcom_cam_eeprom_read_ov32c_qsc(const QcomCamOps *ops, uint8_t out[FUXI_OV32C_QSC_BYTES], uint8_t *out_valid);
 uint32_t qcom_cam_eeprom_read_pdaf(const QcomCamOps *ops, QcomCamSensorId id, QcomCamPdafCal *out_cal);
 
 /* ---- Unified Single-Master N+2 Hardware AE + 50Hz/60Hz Anti-Banding Controller ---- */
