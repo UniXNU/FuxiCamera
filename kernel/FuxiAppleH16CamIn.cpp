@@ -1427,6 +1427,14 @@ class AppleH16CamIn : public IOService {
                 gH16DbgLastMeta.px_h     = paired_h;
                 gH16DbgLastMeta.is_still = is_still ? 1U : 0U;
                 gH16DbgLastMeta.snap_len = static_cast<uint16_t>(snap);
+                if (is_still && wrote > 0x1900U) {
+                    uint32_t so[3] = { 0U, 0U, 0U };
+                    memcpy(so, va + 0x14U, sizeof(so));
+                    uint32_t w[4] = { 0U, 0U, 0U, 0U };
+                    memcpy(w, va + so[2], sizeof(w));
+                    IOLog("[fuxi-h16] still meta ch=%u seq=%u wrote=%lu slots=%#x/%#x/%#x ae=%08x %08x %08x %08x va=%p\n", ch, frame_seq,
+                          static_cast<unsigned long>(wrote), so[0], so[1], so[2], w[0], w[1], w[2], w[3], va);
+                }
                 flushMetaForClient(va, static_cast<uint64_t>(wrote));
             }
         }
