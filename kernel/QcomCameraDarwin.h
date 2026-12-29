@@ -213,6 +213,7 @@ int  qcom_camera_set_manual_ae(uint32_t idx, uint64_t shutter_ns, uint32_t again
 int  qcom_camera_set_awb_lock(uint32_t idx, int lock);
 int  qcom_camera_set_manual_awb(uint32_t idx, uint32_t r_gain_q12, uint32_t g_gain_q12, uint32_t b_gain_q12);
 int  qcom_camera_set_frame_skip(uint32_t idx, uint32_t ratio);
+void qcom_camera_set_three_rear(int on);
 int  qcom_camera_set_isp_quality(uint32_t idx, QcomCamIspQuality quality);
 int  qcom_camera_set_orientation_compensate(uint32_t idx, int enable, int allow_front_mirror);
 int  qcom_camera_get_3a_telemetry(uint32_t idx, QcomCamera3ATelemetry *out);

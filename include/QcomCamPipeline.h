@@ -122,7 +122,7 @@ extern "C" {
 
 /* Disjoint per-slot IPE descriptor slices (4 x 0x40000 = 0x100000) so frame N+1 never overwrites
  * frame N's live descriptors (FP, IQ, striping, ICA DMI, CDM arrays). */
-#define QCOM_CAM_ICPW_IPE_SLOTS_BASE    0x4080000U
+#define QCOM_CAM_ICPW_IPE_SLOTS_BASE    0x2300000U /* One unused CDM slice after the four in use */
 #define QCOM_CAM_ICPW_IPE_SLOT_STRIDE   0x40000U /* 256 KiB per in-flight slot (16 KiB aligned) */
 #define QCOM_CAM_ICPW_SLOT_IPE_FP       0x00000U /* QcomCamIpeFrameProcess (0xA108 B -> 0xB000) */
 #define QCOM_CAM_ICPW_SLOT_IPE_IQ       0x0B000U /* QcomCamIpeIqSettingsBlob (0x18DC B -> 0x2000) */
@@ -152,10 +152,10 @@ extern "C" {
 #define QCOM_CAM_ICPW_OFF_IPE_CDM_ICA   (QCOM_CAM_ICPW_SLOT_BASE(0U) + QCOM_CAM_ICPW_SLOT_IPE_CDM_ICA)
 
 /* Dedicated 1 MiB OUT_VIDEO (slot 9) NV12 scratch target (covers 320x240 and 640x480 aux streams). */
-#define QCOM_CAM_ICPW_OFF_IPE_AUX_VID   0x4180000U
+#define QCOM_CAM_ICPW_OFF_IPE_AUX_VID   0x2400000U
 #define QCOM_CAM_ICPW_CAP_IPE_AUX_VID   0x0100000U
 
-#define QCOM_CAM_ICP_WORK_SLAB_BYTES    0x4280000U /* 66.5 MiB (16 KiB aligned; 0x4180000 + 0x100000) */
+#define QCOM_CAM_ICP_WORK_SLAB_BYTES    0x2500000U /* 37 MiB */
 
 /* Hardware event bits posted by hard ISRs (lock-free atomic OR) for RT worker processing */
 #define QCOM_CAM_HWEVT_CSID_SOF       (1U << 0)
@@ -539,7 +539,7 @@ typedef struct QcomCamStreamHwBuffers {
     uint64_t  tp10_iova[QCOM_CAM_TP10_RING_SLOTS];
     uint32_t  tp10_slot_bytes;
     uint32_t  tp10_slots;
-    uint64_t  tnr_iova[QCOM_CAM_IPE_TNR_RING_SLOTS]; /* Dedicated TF22 TNR ring (never aliases tp10!) */
+    uint64_t  tnr_iova[QCOM_CAM_IPE_TNR_RING_SLOTS]; /* [0]: scratch buffer of the still handle. Two slots enable the TNR ring */
     uint32_t  tnr_slots;
     uint32_t  tnr_slot_bytes;
     uint64_t  bps_tp10_iova;                         /* Dedicated Path C BPS -> IPE STILL_OUT TP10 buffer */
@@ -930,6 +930,7 @@ typedef struct QcomCamPipeline {
     uint8_t                qsc_uploaded;
     uint8_t                pad[2];
     int32_t                icp_boot_rc;
+    uint8_t                three_rear;    /* Three full IFE streams run at once: the IPE boots at its nominal clock */
     uint32_t               icp_gp3_last;
     uint32_t               csid_sof_cnt;
     uint32_t               ife_disp_cnt;
