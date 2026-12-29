@@ -927,6 +927,11 @@ uint32_t qcom_cam_ife780_parse_ltm_dc_mean(const QcomCamIfe780LtmDcStats *stats)
  * mask uses QCOM_CAM_IQ_IFE_* >> 8. The LUTs do not depend on the gain: pass lut_iova (IFE780_IQ_LUT_BYTES,
  * filled by qcom_cam_ife780_pack_iq_luts) once at stream start and 0 for the later frames. */
 #define IFE780_IQ_LUT_BYTES   0x0600U
+
+/* GTM131 with a gain of 1.0; the table goes to bank 0 */
+#define IFE780_GTM131_DMI_BYTES 2048U
+void qcom_cam_ife780_pack_gtm131_unity(uint32_t out[IFE780_GTM131_DMI_BYTES / 4U]);
+int  qcom_cam_ife780_emit_gtm131(QcomCamCdmBuf *buf, uint32_t lut_iova);
 void     qcom_cam_ife780_pack_iq_luts(QcomCamSensorId sensor_id, uint8_t *dst);
 int      qcom_cam_ife780_emit_iq_modules(QcomCamCdmBuf *buf, QcomCamSensorId sensor_id,
                                          uint32_t in_w, uint32_t in_h, uint32_t mask, uint32_t gain_node,

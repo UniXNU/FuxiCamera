@@ -547,6 +547,7 @@ static void pipeline_pack_stream_luts(QcomCamPipeline *p, uint32_t idx)
     qcom_cam_ife780_pack_dsx_luts(dsx_y, dsx_c);
     uint32_t *uvg = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_UVGAMMA / 4U);
     qcom_cam_ife780_pack_uvgamma101_lut(uvg);
+    qcom_cam_ife780_pack_gtm131_unity(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GTM131 / 4U));
     qcom_cam_ife780_pack_iq_luts(s->sensor_id, (uint8_t *)(void *)(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_IFE_IQ / 4U)));
 }
 
@@ -1150,6 +1151,12 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         } else {
             /* Keep CHANGE_BASE on IFEk until all BUS_WR WMs & stats are emitted! */
             rc = qcom_cam_ife780_emit_pipeline_cdm(&cbuf, &hw->route, &pcfg, is_sec, 0, 0, 0U);
+            if (rc != 0) return rc;
+        }
+
+        if (is_initial && !minimal_ife && hw->bufs.lut_iova != 0U && hw->bufs.lut_bytes >= QCOM_CAM_LUT_SLAB_BYTES &&
+            (__atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE) & QCOM_CAM_IQ_IFE_GTM) != 0U) {
+            rc = qcom_cam_ife780_emit_gtm131(&cbuf, hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GTM131);
             if (rc != 0) return rc;
         }
 
