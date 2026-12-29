@@ -246,15 +246,15 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_AE_MAX_INTEGRATION_SET    = 0x020EU,
     FUXI_CISP_CMD_AE_LOCK_NOW               = 0x0226U,
     FUXI_CISP_CMD_AE_UNLOCK_NOW             = 0x0227U,
-    FUXI_CISP_CMD_FLASH_PREFLASH_CONFIG     = 0x0234U,
+    FUXI_CISP_CMD_EXPOSURE_BRACKET_MODE     = 0x0234U, /* +0x0c u16: 0 auto, 1 HDR, 2 SIS, 15 unified */
     FUXI_CISP_CMD_AE_LIMIT_RANGE_LO         = 0x0235U,
     FUXI_CISP_CMD_AE_LIMIT_RANGE_HI         = 0x0237U,
     FUXI_CISP_CMD_AE_MANUAL_NOW             = 0x023CU,
     FUXI_CISP_CMD_STILL_BRACKET_TRIGGER     = 0x023DU,
-    FUXI_CISP_CMD_FLASH_AE_METERING         = 0x024AU,
+    FUXI_CISP_CMD_FOCUS_DELTA_PARAMS        = 0x024AU,
     FUXI_CISP_CMD_STILL_BRACKET_TRIGGER_EXT = 0x024DU,
     FUXI_CISP_CMD_GROUP_STILL_UNIFIED       = 0x025DU, /* 4628 B: per-channel frame records */
-    FUXI_CISP_CMD_GROUP_STILL_BRACKET       = 0x021CU, /* 48 B: +0x0c u16 frame count */
+    FUXI_CISP_CMD_GROUP_STILL_FLASH         = 0x021CU, /* 48 B: +0x0c u16 frame count */
     FUXI_CISP_CMD_GROUP_STILL               = 0x012AU, /* 48 B: +0x0e u16 frame count */
     FUXI_CISP_CMD_AE_WINDOW_PARAMS          = 0x8200U,
     FUXI_CISP_CMD_AE_METERING_MODE          = 0x8206U,
@@ -298,8 +298,8 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_TORCH_CURRENTS_GET        = 0x0607U,
     FUXI_CISP_CMD_TORCH_LEVEL_OVERRIDE      = 0x0612U,
     FUXI_CISP_CMD_PEARL_AUTH_061D           = 0x061DU,
-    FUXI_CISP_CMD_STROBE_STATE_SET          = 0x0629U,
-    FUXI_CISP_CMD_STROBE_STATE_GET          = 0x062AU,
+    FUXI_CISP_CMD_STROBE_SOURCE_SET         = 0x0629U, /* +0x0c u8 own LEDs, +0x0d u8 accessory */
+    FUXI_CISP_CMD_STROBE_SOURCE_GET         = 0x062AU,
     FUXI_CISP_CMD_ISP_VERSION_REV_GET       = 0x0632U,
 
     /* Focus Actuator & OIS / Sphere (0x07xx) */
@@ -357,7 +357,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_PREPOST_LTM_MAX_DIMS_GET  = 0x200FU, /* 16 B: +0x08 u32 ch -> +0x0c u16 max_w, +0x0e u16 max_h */
     FUXI_CISP_CMD_WSEG_THUMB_CFG_SET        = 0x2010U, /* 24 B: WSegThumbnail config */
     FUXI_CISP_CMD_WSEG_THUMB_MAX_DIMS_GET   = 0x2011U, /* 16 B: +0x08 u32 ch -> +0x0c u16 max_w, +0x0e u16 max_h */
-    FUXI_CISP_CMD_STILL_FLASH_TRIGGER       = 0x3003U,
+    FUXI_CISP_CMD_STILL_DOUBLET_TRIGGER     = 0x3003U, /* NumDoublets, Randomize */
     FUXI_CISP_CMD_IPC_ENDPOINT_SET2         = 0x300CU,
     FUXI_CISP_CMD_MULTICAM_SESSION_CREATE   = 0x3400U,
     FUXI_CISP_CMD_MULTICAM_SESSION_DESTROY  = 0x3401U, /* Exact V57AP SEL 69 opcode! */
@@ -799,8 +799,6 @@ typedef struct FuxiH16MetaSnapshot {
     uint64_t              capture_ts;
     uint64_t              torch_on_ts;
     uint64_t              torch_off_ts;
-    uint64_t              preflash_on_ts;
-    uint64_t              preflash_off_ts;
     QcomCamSensorId       phys_sensor;
     QcomCamera3ATelemetry t3a;
     QcomCamAfState        af;
@@ -941,22 +939,18 @@ typedef struct FuxiH16ChState {
     int32_t          ois_pos[2];         /* 0x0740 */
 
     /* Flash / Strobe / Torch state */
-    uint8_t          strobe_flags[2];    /* 0x0629 / 0x062a */
-    uint8_t          strobe_armed;       /* 0x0629 */
-    uint8_t          flash_armed;        /* 0x0234 / 0x024a */
+    uint8_t          strobe_source[2];   /* 0x0629 / 0x062a */
     uint32_t         torch_level_milli;  /* 0x0603 / 0x0612 */
     uint32_t         torch_warm_permille;/* 0x0606 (default 500) */
     uint16_t         torch_cool_current; /* 0x0607 reply +0x0c */
     uint16_t         torch_warm_current; /* 0x0607 reply +0x0e */
     uint64_t         torch_on_ts;
     uint64_t         torch_off_ts;
-    uint64_t         preflash_on_ts;
-    uint64_t         preflash_off_ts;
 
     /* Still / Bracket state */
     uint16_t         still_pending_frames;
     uint16_t         still_capture_tag;
-    uint8_t          still_use_flash;
+    uint8_t          still_use_flash;    /* The frames were asked for with 0x021c */
     uint8_t          still_pools_active;
     uint8_t          still_params_loaded;
     uint8_t          bracketing_total;

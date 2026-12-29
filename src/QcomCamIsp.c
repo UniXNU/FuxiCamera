@@ -636,13 +636,6 @@ uint32_t qcom_cam_chromatix_ae_sat_min_q8(QcomCamSensorId id, uint32_t lux_idx)
     return trig_lerp_u32(p[t.i0].min_q8, p[t.i1].min_q8, t.w1_q16);
 }
 
-uint8_t qcom_cam_chromatix_ae_flash_needed(QcomCamSensorId id, uint32_t lux_idx, uint8_t needed)
-{
-    const QcomCamAeFlashPt *t = &kChromatixAeFlash[sensor_idx(id)];
-    if (needed) return (lux_idx < t->off_below) ? 0U : 1U;
-    return (lux_idx > t->on_above) ? 1U : 0U;
-}
-
 void qcom_cam_chromatix_ae_dark_floor(QcomCamSensorId id, uint32_t lux_idx,
                                       uint16_t *out_floor_q4, uint8_t *out_ceil)
 {
@@ -892,11 +885,25 @@ static int64_t tone_slope(int64_t h0, int64_t d0, int64_t h1, int64_t d1)
     return (3 * (h0 + h1) << 20) / ((w0 << 20) / d0 + (w1 << 20) / d1);
 }
 
-/* Output over input light of the whole tone mapping, 65 points in 16 bits: the ADRC gain and the lift of the shadows, which
- * the official pipeline shares between GTM131 and LTM201. Below the first knot it is a gain; the last knots do not move. */
-void qcom_cam_isp_tone_curve(QcomCamSensorId id, uint32_t lux_idx, uint32_t adrc_q8, uint16_t out[65])
+/* Curve of TMC141 between its knots, Q20 */
+typedef struct ToneCurve {
+    int64_t x[7], y[7], h[6], d[6], m[7];
+} ToneCurve;
+
+static void tone_curve_slopes(ToneCurve *c)
 {
-    if (!out) return;
+    for (uint32_t k = 0U; k < 6U; k++) {
+        c->h[k] = (c->x[k + 1U] > c->x[k]) ? (c->x[k + 1U] - c->x[k]) : 1;
+        c->d[k] = ((c->y[k + 1U] - c->y[k]) << 20) / c->h[k];
+    }
+    c->m[0] = 0;
+    for (uint32_t k = 1U; k < 6U; k++) c->m[k] = tone_slope(c->h[k - 1U], c->d[k - 1U], c->h[k], c->d[k]);
+    c->m[6] = ((2 * c->h[5] + c->h[4]) * c->d[5] - c->h[5] * c->d[4]) / (c->h[4] + c->h[5]);
+    if (c->m[6] < 0) c->m[6] = 0;
+}
+
+static void tone_curve_init(ToneCurve *c, QcomCamSensorId id, uint32_t lux_idx, uint32_t adrc_q8)
+{
     const uint32_t sid = sensor_idx(id), n = kToneCount[sid];
     const QcomCamToneKnots *t = kToneKnots[sid];
     uint32_t i = 0U;
@@ -904,37 +911,70 @@ void qcom_cam_isp_tone_curve(QcomCamSensorId id, uint32_t lux_idx, uint32_t adrc
     const int64_t span = (int64_t)t[i + 1U].lux - t[i].lux;
     const int64_t w = (lux_idx >= t[i + 1U].lux) ? span : (int64_t)lux_idx - t[i].lux;
     #define TONE_AT(f) ((((int64_t)t[i].f * (span - w) + (int64_t)t[i + 1U].f * w) << 8) / span) /* Q12 to Q20 */
-    int64_t x[7], y[7], h[6], d[6], m[7];
     const int64_t gain = (adrc_q8 < 256U) ? 256 : (int64_t)adrc_q8;
-    x[0] = 0; y[0] = 0;
-    for (uint32_t k = 0U; k < 5U; k++) x[k + 1U] = y[k + 1U] = TONE_AT(y_q12[k]);
-    x[6] = y[6] = 1 << 20;
-    x[1] = (((y[1] << 20) / TONE_AT(dark_q12)) << 8) / gain;
-    x[2] = (y[2] << 8) / gain;
+    c->x[0] = 0; c->y[0] = 0;
+    for (uint32_t k = 0U; k < 5U; k++) c->x[k + 1U] = c->y[k + 1U] = TONE_AT(y_q12[k]);
+    c->x[6] = c->y[6] = 1 << 20;
+    c->x[1] = (((c->y[1] << 20) / TONE_AT(dark_q12)) << 8) / gain;
+    c->x[2] = (c->y[2] << 8) / gain;
     #undef TONE_AT
-    for (uint32_t k = 0U; k < 6U; k++) {
-        h[k] = (x[k + 1U] > x[k]) ? (x[k + 1U] - x[k]) : 1;
-        d[k] = ((y[k + 1U] - y[k]) << 20) / h[k];
-    }
-    for (uint32_t k = 1U; k < 6U; k++) m[k] = tone_slope(h[k - 1U], d[k - 1U], h[k], d[k]);
-    m[6] = ((2 * h[5] + h[4]) * d[5] - h[5] * d[4]) / (h[4] + h[5]);
-    if (m[6] < 0) m[6] = 0;
+    tone_curve_slopes(c);
+}
+
+static int64_t tone_curve_at(const ToneCurve *c, int64_t p)
+{
     uint32_t k = 0U;
-    for (uint32_t b = 0U; b <= 64U; b++) {
-        const int64_t p = (int64_t)b << 14;
-        while (k < 5U && p > x[k + 1U]) k++;
-        int64_t v;
-        if (k == 0U) {
-            v = (p * y[1]) / ((x[1] > 0) ? x[1] : 1);
-        } else {
-            const int64_t u  = ((p - x[k]) << 20) / h[k]; /* Position in the segment */
-            const int64_t a0 = (m[k] * h[k]) >> 20, a1 = (m[k + 1U] * h[k]) >> 20, dy = y[k + 1U] - y[k];
-            const int64_t c  = 3 * dy - 2 * a0 - a1, e = a0 + a1 - 2 * dy;
-            v = y[k] + ((u * (a0 + ((u * (c + ((u * e) >> 20))) >> 20))) >> 20);
-        }
-        if (v < 0) v = 0;
-        if (v > (1 << 20)) v = 1 << 20;
-        out[b] = (uint16_t)((v * 65535 + (1 << 19)) >> 20);
+    while (k < 5U && p > c->x[k + 1U]) k++;
+    int64_t v;
+    if (k == 0U) {
+        v = (p * c->y[1]) / ((c->x[1] > 0) ? c->x[1] : 1);
+    } else {
+        const int64_t u  = ((p - c->x[k]) << 20) / c->h[k]; /* Position in the segment */
+        const int64_t a0 = (c->m[k] * c->h[k]) >> 20, a1 = (c->m[k + 1U] * c->h[k]) >> 20, dy = c->y[k + 1U] - c->y[k];
+        const int64_t q  = 3 * dy - 2 * a0 - a1, e = a0 + a1 - 2 * dy;
+        v = c->y[k] + ((u * (a0 + ((u * (q + ((u * e) >> 20))) >> 20))) >> 20);
+    }
+    return (v < 0) ? 0 : (v > (1 << 20)) ? (1 << 20) : v;
+}
+
+/* Output over input light of the whole tone mapping, 65 points in 16 bits: the ADRC gain and the lift of the shadows, which
+ * the official pipeline shares between GTM131 and LTM201. Below the first knot it is a gain; the last knots do not move. */
+void qcom_cam_isp_tone_curve(QcomCamSensorId id, uint32_t lux_idx, uint32_t adrc_q8, uint16_t out[65])
+{
+    if (!out) return;
+    ToneCurve c;
+    tone_curve_init(&c, id, lux_idx, adrc_q8);
+    for (uint32_t b = 0U; b <= 64U; b++) out[b] = (uint16_t)((tone_curve_at(&c, (int64_t)b << 14) * 65535 + (1 << 19)) >> 20);
+}
+
+/* Fifth root in Q20 of a gain in Q20 from 1.0 to 64 */
+static int64_t tone_root5(int64_t g)
+{
+    int64_t lo = 1 << 20, hi = 5 << 19;
+    while (hi - lo > 1) {
+        const int64_t r = (lo + hi) / 2, r2 = (r * r) >> 20, r4 = (r2 * r2) >> 20;
+        if (((r4 * r) >> 20) > g) hi = r;
+        else lo = r;
+    }
+    return lo;
+}
+
+/* Gain of GTM131 at the 14-bit levels x, Q20. Its share of the gain at the two moving knots is 0.2 in the exponent
+ * (tmc14_sw_v2, all sensors), and the curve through the new knots is interpolated like the whole one; the gain is never
+ * below 1. Within 1/4096 of GTM131Setting::CalculateHWSetting 0x1037fb0 at the light levels and gains compared. */
+void qcom_cam_isp_gtm_gains(QcomCamSensorId id, uint32_t lux_idx, uint32_t adrc_q8, const uint16_t x[256], uint32_t out_q20[256])
+{
+    if (!x || !out_q20) return;
+    ToneCurve c;
+    tone_curve_init(&c, id, lux_idx, adrc_q8);
+    for (uint32_t k = 1U; k <= 2U; k++) {
+        if (c.x[k] > 0 && c.y[k] > c.x[k]) c.y[k] = (c.x[k] * tone_root5((c.y[k] << 20) / c.x[k])) >> 20;
+    }
+    tone_curve_slopes(&c);
+    for (uint32_t i = 0U; i < 256U; i++) {
+        const int64_t p = (int64_t)((x[i] != 0U) ? x[i] : 1U) << 6;
+        const int64_t g = (p <= c.x[1]) ? (c.y[1] << 20) / ((c.x[1] > 0) ? c.x[1] : 1) : (tone_curve_at(&c, p) << 20) / p;
+        out_q20[i] = (g < (1 << 20)) ? (1U << 20) : (uint32_t)g;
     }
 }
 

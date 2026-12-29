@@ -562,7 +562,7 @@ static void pipeline_pack_stream_luts(QcomCamPipeline *p, uint32_t idx)
     qcom_cam_ife780_pack_dsx_luts(dsx_y, dsx_c);
     uint32_t *uvg = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_UVGAMMA / 4U);
     qcom_cam_ife780_pack_uvgamma101_lut(uvg);
-    qcom_cam_ife780_pack_gtm131_unity(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GTM131 / 4U));
+    qcom_cam_ife780_pack_gtm131(s->sensor_id, 0U, 256U, 1, hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GTM131 / 4U));
     qcom_cam_ife780_pack_iq_luts(s->sensor_id, (uint8_t *)(void *)(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_IFE_IQ / 4U)));
 }
 
@@ -1012,6 +1012,24 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         lsc_upload = 1U;
     }
 
+    /* GTM131 has 0.2 of the tone gain in the exponent, LTM201 of the IPE the rest (tmc14_sw_v2). A new table goes to the
+     * idle bank. The frames of a photo get a gain of 1.0: iOS wants them linear, and a gain by the luma cannot be taken
+     * out again by a curve per channel. */
+    uint8_t gtm_upload = 0U;
+    if (is_initial == 0 && hw->gtm_on != 0U) {
+        const uint32_t f     = __atomic_load_n(&hw->sof_id, __ATOMIC_ACQUIRE) + 1U;
+        const uint32_t still = hw->exp_still[f % QCOM_CAM_EXP_HIST];
+        const uint32_t adrc  = s->ae.adrc_q8 ? s->ae.adrc_q8 : 256U;
+        const uint32_t key   = (still != 0U) ? 0U : ((s->ae.lux_idx << 16) | (adrc & 0xFFFFU));
+        if (key != hw->gtm_key) {
+            hw->gtm_key   = key;
+            hw->gtm_bank ^= 1U;
+            qcom_cam_ife780_pack_gtm131(s->sensor_id, s->ae.lux_idx, adrc, still != 0U, hw->bufs.lut_va +
+                                        (QCOM_CAM_LUT_OFF_GTM131 + hw->gtm_bank * IFE780_GTM131_DMI_BYTES) / 4U);
+            gtm_upload = 1U;
+        }
+    }
+
     /* Official Xiaomi 13 Dual-IFE CDM order: submit Secondary (Right/Slave) BEFORE Primary (Left/Master)
      * so Primary's final atomic CSID_RUP_AUP_CMD latches both master & slave IFEs at the exact same VSYNC! */
     for (uint32_t step = 0U; step < stripe_cnt; step++) {
@@ -1111,6 +1129,10 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             const uint32_t iq_on = (minimal_ife || hw->bufs.lut_iova == 0U || hw->bufs.lut_bytes < QCOM_CAM_LUT_SLAB_BYTES)
                                        ? 0U : __atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE);
             hw->ife_iq_mask = iq_on & QCOM_CAM_IQ_IFE_MASK;
+            /* Off for the front camera, as in its official packets */
+            hw->gtm_on      = ((iq_on & QCOM_CAM_IQ_IFE_GTM) != 0U && s->sensor_id != QCOM_CAM_FRONT) ? 1U : 0U;
+            hw->gtm_bank    = 0U;
+            hw->gtm_key     = 0U;
         }
         const int staged_init = (is_initial && !is_sec && p->trace_step != NULL &&
                                  (dbgf & QCOM_CAM_DBG_SINGLE_BL) == 0U) ? 1 : 0;
@@ -1169,9 +1191,9 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             if (rc != 0) return rc;
         }
 
-        if (is_initial && !minimal_ife && hw->bufs.lut_iova != 0U && hw->bufs.lut_bytes >= QCOM_CAM_LUT_SLAB_BYTES &&
-            (__atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE) & QCOM_CAM_IQ_IFE_GTM) != 0U) {
-            rc = qcom_cam_ife780_emit_gtm131(&cbuf, hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GTM131);
+        if ((is_initial && hw->gtm_on != 0U) || gtm_upload != 0U) {
+            rc = qcom_cam_ife780_emit_gtm131(&cbuf, hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GTM131 +
+                                             hw->gtm_bank * IFE780_GTM131_DMI_BYTES, hw->gtm_bank);
             if (rc != 0) return rc;
         }
 

@@ -942,8 +942,10 @@ uint32_t qcom_cam_ife780_parse_ltm_dc_mean(const QcomCamIfe780LtmDcStats *stats)
 
 /* GTM131 with a gain of 1.0; the table goes to bank 0 */
 #define IFE780_GTM131_DMI_BYTES 2048U
-void qcom_cam_ife780_pack_gtm131_unity(uint32_t out[IFE780_GTM131_DMI_BYTES / 4U]);
-int  qcom_cam_ife780_emit_gtm131(QcomCamCdmBuf *buf, uint32_t lut_iova);
+/* unity: a gain of 1.0 at every level */
+void qcom_cam_ife780_pack_gtm131(QcomCamSensorId id, uint32_t lux_idx, uint32_t adrc_q8, int unity,
+                                 uint32_t out[IFE780_GTM131_DMI_BYTES / 4U]);
+int  qcom_cam_ife780_emit_gtm131(QcomCamCdmBuf *buf, uint32_t lut_iova, uint32_t lut_bank);
 void     qcom_cam_ife780_pack_iq_luts(QcomCamSensorId sensor_id, uint8_t *dst);
 int      qcom_cam_ife780_emit_iq_modules(QcomCamCdmBuf *buf, QcomCamSensorId sensor_id,
                                          uint32_t in_w, uint32_t in_h, uint32_t mask, uint32_t gain_node,

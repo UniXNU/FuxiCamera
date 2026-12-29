@@ -302,16 +302,13 @@ int main()
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_PROPERTY_WRITE, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
     assert(ctrl->ch[0].eis_enabled == 0U && gLastEisEn[0] == 0);
 
-    /* 5e. Torch (0x0603) & Flash/Strobe (0x0629) via 0x0122 */
+    /* 5e. Torch (0x0603) via 0x0122 */
     mockPutLe32(cmd + 0x0CU, 0x0603U); mockPutLe32(cmd + 0x10U, 500U);
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_PROPERTY_WRITE, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
     assert(gTorchLastCh0Ma == 500U && gStrobeProp == 1);
     mockPutLe32(cmd + 0x0CU, 0x0603U); mockPutLe32(cmd + 0x10U, 0U);
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_PROPERTY_WRITE, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
     assert(gTorchLastCh0Ma == 0U && gStrobeProp == 0);
-    mockPutLe32(cmd + 0x0CU, 0x0629U); mockPutLe32(cmd + 0x10U, 2U); /* FLASH_ON */
-    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_CH_PROPERTY_WRITE, 0U, cmd, 20U) == FUXI_H16_RC_SUCCESS);
-    assert(ctrl->ch[0].strobe_armed == 1U);
 
     /* 5f. Torch kill regression + exact V57AP 0x0612 4x u8 LED packing & 0x0607 currents reply */
     const uint32_t offBeforeTorch = gFlashOffCalls;
@@ -427,8 +424,8 @@ int main()
     mockPutLe16(cmd + 0x0CU, 70U); /* 70% warm -> 700 permille */
     assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_TORCH_COLOR_SET, 0U, cmd, 16U) == FUXI_H16_RC_SUCCESS);
     memset(cmd, 0, 100U);
-    mockPutLe16(cmd + 0x0CU, 1U); mockPutLe16(cmd + 0x0EU, 1U); mockPutLe16(cmd + 0x10U, 0x77U);
-    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_STILL_FLASH_TRIGGER, 0U, cmd, 100U) == FUXI_H16_RC_SUCCESS);
+    mockPutLe16(cmd + 0x0CU, 1U);
+    assert(sendCmd(ctrl, 2U, epoch, FUXI_CISP_CMD_GROUP_STILL_FLASH, 0U, cmd, 48U) == FUXI_H16_RC_SUCCESS);
     assert(gLastOisMode[0] == QCOM_CAM_OIS_MODE_STILL);
 
     int useFlash = 0;
