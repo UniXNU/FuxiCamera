@@ -1215,6 +1215,30 @@ static size_t align16_sz(size_t n)
     return (n + 15U) & ~(size_t)15U;
 }
 
+/* 100-byte motion samples. Layout from the H16ISP dump at 0x24eccbc24: +0x00 Tisp, +0x08 Tmot, +0x10 type,
+ * +0x16 convergence, +0x18 Wq Xq Yq Zq (Q30), +0x28 gravity, +0x34 Wp Xp Yp Zp (Q30), +0x44 acceleration,
+ * +0x54 gyro bias, +0x58 yaw, pitch and roll rate (Q16). H16ISP publishes the time, convergence, Wq..Zq and
+ * gravity (0x24ebedb70..0x24ebedbc0). Gravity has no source yet. */
+static uint16_t write_motion_samples(uint8_t *dst, size_t bytes, const QcomCamMotionBatch *motion)
+{
+    uint32_t cnt = motion->count;
+    if (cnt > bytes / FUXI_H16_META_MOTION_STRIDE) cnt = (uint32_t)(bytes / FUXI_H16_META_MOTION_STRIDE);
+    for (uint32_t i = 0U; i < cnt; ++i) {
+        const QcomCamMotionSample *ms = &motion->samples[i];
+        uint8_t *ent = dst + (size_t)i * FUXI_H16_META_MOTION_STRIDE;
+        wr_u64(ent, 0x00U, ms->timestamp_ns);
+        wr_u64(ent, 0x08U, ms->timestamp_ns);
+        wr_i32(ent, 0x18U, ms->q.w);
+        wr_i32(ent, 0x1CU, ms->q.x);
+        wr_i32(ent, 0x20U, ms->q.y);
+        wr_i32(ent, 0x24U, ms->q.z);
+        wr_i32(ent, 0x58U, ms->w_q16[1]);
+        wr_i32(ent, 0x5CU, ms->w_q16[0]);
+        wr_i32(ent, 0x60U, ms->w_q16[2]);
+    }
+    return (uint16_t)cnt;
+}
+
 size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16MetaSnapshot *snap)
 {
     if (buf == NULL || snap == NULL || buf_len < sizeof(FuxiH16MetaHeader)) {
@@ -1583,29 +1607,8 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
     if (cursor + FUXI_H16_META_SZ_MOTION <= buf_len) {
         uint8_t *s21 = buf + cursor;
         wr_u32(buf, 0x14U + FUXI_H16_META_SLOT_MOTION_INFO * 4U, (uint32_t)cursor);
-        wr_u16(s21, 0x0000U, 0U); /* version = 0 */
-        /* 100-byte samples at +0x08. Layout from the H16ISP dump at 0x24eccbc24: +0x00 Tisp, +0x08 Tmot,
-         * +0x10 type, +0x16 convergence, +0x18 Wq Xq Yq Zq (Q30), +0x28 gravity, +0x34 Wp Xp Yp Zp (Q30),
-         * +0x44 acceleration, +0x54 gyro bias, +0x58 yaw, pitch and roll rate (Q16). H16ISP publishes the
-         * time, convergence, Wq..Zq and gravity (0x24ebedb70..0x24ebedbc0). Gravity has no source yet. */
-        uint32_t mcnt = snap->motion.count;
-        if (mcnt > (FUXI_H16_META_SZ_MOTION - 8U) / FUXI_H16_META_MOTION_STRIDE) {
-            mcnt = (FUXI_H16_META_SZ_MOTION - 8U) / FUXI_H16_META_MOTION_STRIDE;
-        }
-        wr_u16(s21, 0x0002U, (uint16_t)mcnt); /* motionSampleCount */
-        for (uint32_t i = 0U; i < mcnt; ++i) {
-            const QcomCamMotionSample *ms = &snap->motion.samples[i];
-            uint8_t *ent = s21 + 0x0008U + (size_t)i * FUXI_H16_META_MOTION_STRIDE;
-            wr_u64(ent, 0x00U, ms->timestamp_ns);
-            wr_u64(ent, 0x08U, ms->timestamp_ns);
-            wr_i32(ent, 0x18U, ms->q.w);
-            wr_i32(ent, 0x1CU, ms->q.x);
-            wr_i32(ent, 0x20U, ms->q.y);
-            wr_i32(ent, 0x24U, ms->q.z);
-            wr_i32(ent, 0x58U, ms->w_q16[1]);
-            wr_i32(ent, 0x5CU, ms->w_q16[0]);
-            wr_i32(ent, 0x60U, ms->w_q16[2]);
-        }
+        wr_u16(s21, 0x0000U, 0U); /* motionMetaVersion = 0 */
+        wr_u16(s21, 0x0002U, write_motion_samples(s21 + 0x0008U, FUXI_H16_META_SZ_MOTION - 8U, &snap->motion));
         cursor += align16_sz(FUXI_H16_META_SZ_MOTION);
     }
 
@@ -1619,7 +1622,10 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
 
         wr_u16(s13, 0x0000U, 1U);            /* oisMetaVersion = 1 */
         wr_u16(s13, 0x0002U, (uint16_t)cnt); /* oisSampleCount */
-        wr_u16(s13, 0x0004U, 0U);            /* motionSampleCount */
+        /* With this section present H16ISP takes the motion samples from it and not from slot 21
+         * (0x24ebed604..0x24ebedb60). */
+        wr_u16(s13, 0x0004U, write_motion_samples(s13 + FUXI_H16_META_OIS_MOTION_OFF,
+                                                  FUXI_H16_META_SZ_OIS - FUXI_H16_META_OIS_MOTION_OFF, &snap->motion));
         for (uint32_t i = 0U; i < cnt; ++i) {
             uint8_t *ent = s13 + 0x0008U + (size_t)i * FUXI_H16_META_OIS_SAMPLE_STRIDE;
             int32_t xe_q8 = 0, ye_q8 = 0;

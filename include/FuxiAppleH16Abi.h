@@ -623,6 +623,7 @@ typedef struct __attribute__((packed)) FuxiH16CispMultiCamCreate {
 #define FUXI_H16_META_SZ_GDC               0x00A0U /* 160 B (optical centers through +0x97) */
 #define FUXI_H16_META_OIS_SAMPLE_STRIDE    0x5CU   /* 92 B */
 #define FUXI_H16_META_OIS_MAX_SAMPLES      510U
+#define FUXI_H16_META_OIS_MOTION_OFF       0xB750U /* 141 motion samples behind the Hall samples */
 
 /* Slot 1 (Shared Output) internal offsets (verified against H16ISP.mediacapture 0x24ebe19e8 / 0x24ebee504) */
 #define FUXI_H16_META_OUT_OFF_WIDTH        0x0004U
