@@ -221,7 +221,7 @@ static void test_dynamic_4sensor_router(void)
 
     assert(rt.is_dual_ife == 0U && rt.is_lite == 0U && rt.primary.ife_idx == 1U);
     assert(rt.phy_sel == 2U); /* S5K3K1 CSIPHY1 -> phy_sel 2 */
-    assert(rt.bayer_hw_phase == IFE780_BAYER_HW_GBRG);
+    assert(rt.bayer_hw_phase == IFE780_BAYER_HW_GRBG);
 
     assert(ru.is_dual_ife == 0U && ru.is_lite == 0U && ru.primary.ife_idx == 2U);
     assert(ru.phy_sel == 1U); /* OV13B10 CSIPHY0 -> phy_sel 1 */

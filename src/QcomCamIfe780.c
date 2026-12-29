@@ -1908,10 +1908,10 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
 
             /* Exact live Xiaomi 13 SM8550 IFEDemuxBLS141 (0x3B60..0x3B94) across all 4 cameras:
              *   0x3B60 = 0x00100001 (fixed; NEVER shift bayer_hw into bits[22:20]!)
-             *   0x3B68/0x3B6C = 0xCA/0x9C on the BGGR sensors, 0x9C/0xCA on S5K3K1 (GBRG)
+             *   0x3B68/0x3B6C = 0xCA/0x9C on the BGGR sensors, 0x9C/0xCA on S5K3K1 (GRBG)
              *   0x3B70..0x3B74 = 0x04040404 (0x04000400 on OV32C)
              *   0x3B78..0x3B84 = 14-bit black level << 18. Channel order Gb, Gr, B, R on BGGR and Gr, Gb, B, R
-             *     on GBRG (Demux141Setting 0x10204a4 / 0x102059c, matched on the captures of OV13B10, S5K3K1)
+             *     on GRBG (Demux141Setting 0x10204a4 / 0x102059c, matched on the captures of OV13B10, S5K3K1)
              *   0x3B88..0x3B94 = bls.regs[0] (0x0F000000 / 0x0FF80000 — 14-bit clamp max; 0 clamps all pixels to black!) */
             uint32_t dbls_cfg = 0x00100001U;
             rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_DEMUXBLS14_CFG, &dbls_cfg, 1U);
@@ -1919,13 +1919,13 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
 
             const uint32_t dbls_gain = (cfg->sensor_id == QCOM_CAM_FRONT) ? 0x04000400U : 0x04040404U;
             uint32_t dbls_regs[12];
-            const int is_gbrg = (cfg->bayer_fmt == QCOM_CAM_BAYER_GBRG) ? 1 : 0;
-            dbls_regs[0]  = is_gbrg ? 0x0000009CU : 0x000000CAU;
-            dbls_regs[1]  = is_gbrg ? 0x000000CAU : 0x0000009CU;
+            const int is_grbg = (cfg->bayer_fmt == QCOM_CAM_BAYER_GRBG) ? 1 : 0;
+            dbls_regs[0]  = is_grbg ? 0x0000009CU : 0x000000CAU;
+            dbls_regs[1]  = is_grbg ? 0x000000CAU : 0x0000009CU;
             dbls_regs[2]  = dbls_gain;
             dbls_regs[3]  = dbls_gain;
-            dbls_regs[4]  = ((uint32_t)bls.bl14[is_gbrg ? 1 : 2] & 0x3FFFU) << 18;
-            dbls_regs[5]  = ((uint32_t)bls.bl14[is_gbrg ? 2 : 1] & 0x3FFFU) << 18;
+            dbls_regs[4]  = ((uint32_t)bls.bl14[is_grbg ? 1 : 2] & 0x3FFFU) << 18;
+            dbls_regs[5]  = ((uint32_t)bls.bl14[is_grbg ? 2 : 1] & 0x3FFFU) << 18;
             dbls_regs[6]  = ((uint32_t)bls.bl14[3] & 0x3FFFU) << 18;
             dbls_regs[7]  = ((uint32_t)bls.bl14[0] & 0x3FFFU) << 18;
             dbls_regs[8]  = bls.regs[0];
