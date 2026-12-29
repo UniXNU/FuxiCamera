@@ -4020,6 +4020,19 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
     return 0;
 }
 
+/* camera.ko cam_hw_cdm_deinit (0x6c7e8..0x6ca10) at the end of a stream: pause the core, reset it and its FIFO, wait for
+ * the reset. No command buffer is fetched afterwards, so the buffers may be unmapped and the IFE may lose its power.
+ * An error not handled yet keeps its registers. */
+static void pipeline_cdm_quiesce(QcomCamPipeline *p, const QcomCamStreamHwState *hw)
+{
+    if (!p->cdm_ready || hw->route.is_lite) return;
+    for (uint32_t c = 0U; c < (hw->route.is_dual_ife ? 2U : 1U); c++) {
+        QcomCamCdmEngine *eng = &p->cdm[pipeline_cdm_idx_for_region(c == 0U ? hw->route.primary.cdm_region
+                                                                             : hw->route.secondary.cdm_region)];
+        if (!qcom_cam_cdm_recover_error(eng)) (void)qcom_cam_cdm_pause_and_recover(eng, NULL);
+    }
+}
+
 void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx)
 {
     if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return;
@@ -4071,6 +4084,7 @@ void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx)
         qcom_cam_vfe_wm_stop_ex(&p->ops, hw->route.primary.vfe_region, 1, 0U);
         qcom_cam_csid_stop_multi(&p->ops, hw->route.primary.csid_region, 0x01U);
     }
+    pipeline_cdm_quiesce(p, hw);
     if (d) qcom_cam_csiphy_disable(&p->ops, d->csiphy_region);
 
     /* Drain all in-flight IPE frames BEFORE destroying ICP handles or unmapping icp_work/tp10/scratch!
@@ -4795,8 +4809,10 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
 
     /* 1. Recover RT-CDM if hardware reported an error */
     if ((ev & QCOM_CAM_HWEVT_CDM_ERR) != 0U) {
-        const uint32_t cdm_idx = pipeline_cdm_idx_for_region(hw->route.primary.cdm_region);
-        (void)qcom_cam_cdm_pause_and_recover(&p->cdm[cdm_idx], NULL);
+        (void)qcom_cam_cdm_recover_error(&p->cdm[pipeline_cdm_idx_for_region(hw->route.primary.cdm_region)]);
+        if (hw->route.is_dual_ife) {
+            (void)qcom_cam_cdm_recover_error(&p->cdm[pipeline_cdm_idx_for_region(hw->route.secondary.cdm_region)]);
+        }
         work_done = 1;
     }
 

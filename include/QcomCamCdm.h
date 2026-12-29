@@ -231,6 +231,9 @@ typedef struct QcomCamCdmEngine {
     uint32_t          rst_timeouts;
     uint32_t          err_cnt;
     uint32_t          err_status;   /* IRQ_STATUS of the last error */
+    uint32_t          err_handled;  /* err_cnt at the last recovery */
+    uint32_t          err_pending;  /* Command buffers in FIFO 0 at the last recovery from an error */
+    QcomCamCdmDiag    err_diag;     /* Registers at that point, before the reset clears them */
 } QcomCamCdmEngine;
 
 /* ---- Hardware Engine Lifecycle, Submission, IRQ & Recovery ---- */
@@ -241,6 +244,7 @@ int      qcom_cam_cdm_reset(QcomCamCdmEngine *eng, int full_fifo_reset);
 int      qcom_cam_cdm_reset_embedded(const QcomCamOps *ops, uint32_t region);
 void     qcom_cam_cdm_dump_diag(const QcomCamCdmEngine *eng, QcomCamCdmDiag *out);
 int      qcom_cam_cdm_pause_and_recover(QcomCamCdmEngine *eng, QcomCamCdmDiag *diag_out);
+int      qcom_cam_cdm_recover_error(QcomCamCdmEngine *eng);
 uint32_t qcom_cam_cdm_fifo_pending(const QcomCamCdmEngine *eng, uint32_t fifo_idx);
 int      qcom_cam_cdm_submit_bl(QcomCamCdmEngine *eng, uint32_t fifo_idx,
                                 const QcomCamCdmBlEntry *bls, uint32_t bl_cnt);

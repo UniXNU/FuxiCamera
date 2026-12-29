@@ -181,6 +181,18 @@ int qcom_cam_cdm_pause_and_recover(QcomCamCdmEngine *eng, QcomCamCdmDiag *diag_o
     return qcom_cam_cdm_reset(eng, 1);
 }
 
+/* Recover when the interrupt handler counted an error since the last call. Returns 1 when it did. */
+int qcom_cam_cdm_recover_error(QcomCamCdmEngine *eng)
+{
+    if (!eng || !eng->ops) return 0;
+    const uint32_t cnt = __atomic_load_n(&eng->err_cnt, __ATOMIC_ACQUIRE);
+    if (cnt == eng->err_handled) return 0;
+    eng->err_handled = cnt;
+    eng->err_pending = qcom_cam_cdm_fifo_pending(eng, 0U);
+    (void)qcom_cam_cdm_pause_and_recover(eng, &eng->err_diag);
+    return 1;
+}
+
 uint32_t qcom_cam_cdm_fifo_pending(const QcomCamCdmEngine *eng, uint32_t fifo_idx)
 {
     if (!eng || !eng->ops || fifo_idx >= QCOM_CAM_CDM_FIFO_COUNT) return 0U;
@@ -278,7 +290,7 @@ int qcom_cam_cdm_handle_irq(QcomCamCdmEngine *eng, QcomCamCdmIrqEvent *ev)
         if ((st & QCOM_CAM_CDM_IRQ_ERR_MASK) != 0U) {
             ev->err_mask |= (uint8_t)(1U << k);
             eng->err_status = st;
-            eng->err_cnt++;
+            __atomic_add_fetch(&eng->err_cnt, 1U, __ATOMIC_RELEASE);
         }
     }
     return ev->handled;
