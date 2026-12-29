@@ -3242,6 +3242,53 @@ int dbgLookupRegion(const char *name)
 
 } // namespace
 
+/* State of a PMIC regulator over the SPMI arbiter (version 7, spmi-pmic-arb.c). Only the observer channel is used, which reads.
+ * Peripheral numbers: regulator-ocp-notifier of the fuxi device tree. Registers of an LDO: 0x08 status (bit 7 ready, bit 5
+ * overcurrent), 0x40 and 0x41 voltage in mV, 0x45 mode, 0x46 enable (qcom_pm8008-regulator.c). */
+namespace {
+constexpr uint64_t kSpmiCorePa = 0x0C400000ull, kSpmiObsPa = 0x0C440000ull;
+constexpr uint32_t kSpmiApidMap = 0x2000u, kSpmiObsStride = 0x20u;
+MmioRegion gSpmiCore, gSpmiObs;
+
+uint32_t pmicRailPpid(const char *name)
+{
+    static const struct { const char *name; uint32_t ppid; } kRails[] = {
+        { "ldom1", 0xC40u }, { "ldom2", 0xC41u }, { "ldom3", 0xC42u }, { "ldom4", 0xC43u }, { "ldom5", 0xC44u },
+        { "ldom7", 0xC46u }, { "ldob11", 0x1CBu }, { "ldob14", 0x1CEu }, { "ldob16", 0x1D0u }, { "ldoc1", 0x2C1u },
+        { "ldoe1", 0x4C1u }, { "ldoe3", 0x4C3u },
+    };
+    for (const auto &r : kRails) {
+        if (strcmp(r.name, name) == 0) return r.ppid;
+    }
+    return 0u;
+}
+
+bool pmicRead8(uint32_t ppid, uint8_t reg, uint8_t *val)
+{
+    if (gSpmiCore.va == 0u && !mapRegion(gSpmiCore, kSpmiCorePa, 0x3000u)) return false;
+    const auto rd = [](const MmioRegion &r, uint32_t off) { return *reinterpret_cast<volatile uint32_t *>(r.va + off); };
+    const uint32_t apids = rd(gSpmiCore, 0x04u) & 0x7FFu;
+    if ((rd(gSpmiCore, 0u) >> 28) != 7u || apids == 0u || apids > 1024u) return false;
+    if (gSpmiObs.va == 0u && !mapRegion(gSpmiObs, kSpmiObsPa, align4k(apids * kSpmiObsStride))) return false;
+    for (uint32_t i = 0u; i < apids; i++) {
+        const uint32_t map = rd(gSpmiCore, kSpmiApidMap + 4u * i);
+        if (map == 0u || ((map >> 8) & 0xFFFu) != ppid) continue;
+        const uint32_t ch = i * kSpmiObsStride;
+        *reinterpret_cast<volatile uint32_t *>(gSpmiObs.va + ch) = (1u << 27) | (static_cast<uint32_t>(reg) << 4);
+        for (uint32_t t = 0u; t < 1000u; t++) {
+            const uint32_t s = rd(gSpmiObs, ch + 0x08u);
+            if ((s & 1u) != 0u) {
+                *val = static_cast<uint8_t>(rd(gSpmiObs, ch + 0x18u));
+                return (s & 0xEu) == 0u;
+            }
+            IODelay(1);
+        }
+        return false;
+    }
+    return false;
+}
+} // namespace
+
 extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
 {
     if (!out || cap < 32u) return -1;
@@ -3327,13 +3374,20 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
                  st.hw.still_out[1], st.hw.still_tone_why);
         return 0;
     }
-    /* ifeov [clr | <offset> <value>]: registers of the pixel path, 0x3900 to 0x63fc, written after the driver's own in every
-     * frame of stream 0. clr ends it: registers the driver writes per frame are right again with the next frame, others
+    /* ifeov [clr | st <stream> | <offset> <value>]: registers of the pixel path, 0x3900 to 0x63fc, written after the driver's
+     * own in every frame of one stream, 0 by default. clr ends it: registers the driver writes per frame are right again with the next frame, others
      * with the next stream start. */
     if (strcmp(tok[0], "ifeov") == 0) {
         uint32_t n = __atomic_load_n(&gCam.pipe.dbg_ife_ov_cnt, __ATOMIC_ACQUIRE);
         if (nt >= 2 && strcmp(tok[1], "clr") == 0) {
             n = 0u;
+        } else if (nt >= 3 && strcmp(tok[1], "st") == 0) {
+            bool ok = false;
+            const uint32_t st = dbgParseU32(tok[2], &ok);
+            if (!ok || st >= QCOM_CAM_ACTIVE_STREAMS) { snprintf(out, cap, "usage: ifeov st [0..3]\n"); return 0; }
+            n = 0u;
+            __atomic_store_n(&gCam.pipe.dbg_ife_ov_cnt, n, __ATOMIC_RELEASE);
+            __atomic_store_n(&gCam.pipe.dbg_ife_ov_stream, st, __ATOMIC_RELAXED);
         } else if (nt >= 3) {
             bool ok1 = false, ok2 = false;
             const uint32_t off = dbgParseU32(tok[1], &ok1), val = dbgParseU32(tok[2], &ok2);
@@ -3348,7 +3402,8 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             if (i == n) n++;
         }
         __atomic_store_n(&gCam.pipe.dbg_ife_ov_cnt, n, __ATOMIC_RELEASE);
-        uint32_t pos = static_cast<uint32_t>(snprintf(out, cap, "ifeov=%u", n));
+        uint32_t pos = static_cast<uint32_t>(snprintf(out, cap, "st=%u ifeov=%u",
+                                                      __atomic_load_n(&gCam.pipe.dbg_ife_ov_stream, __ATOMIC_RELAXED), n));
         for (uint32_t i = 0u; i < n && pos + 24u < cap; i++) {
             pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, " %#x=%#x", gCam.pipe.dbg_ife_ov[i][0],
                                                   gCam.pipe.dbg_ife_ov[i][1]));
@@ -3423,6 +3478,7 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         const DmaBuf *db = nullptr;
         if (strcmp(tok[1], "stats") == 0) db = &gCam.hwWork[0].stats;
         else if (strcmp(tok[1], "tp10") == 0) db = &gCam.hwWork[0].tp10[0];
+        else if (strcmp(tok[1], "fstats") == 0) db = &gCam.hwWork[1].stats;
         else if (strcmp(tok[1], "tstats") == 0) db = &gCam.hwWork[3].stats;
         else if (strcmp(tok[1], "pd") == 0) db = &gCam.streamDma[0].pd[0];
         else if (strcmp(tok[1], "tpd") == 0) db = &gCam.streamDma[3].pd[0];
@@ -3587,6 +3643,72 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
                                   : 0xFFFFu;
         IOLockUnlock(gCam.streamLock[st]);
         snprintf(out, cap, "st=%u live=%u err=%#x found=%u at=%#x\n", st, live ? 1u : 0u, err, off != 0xFFFFFFFFu ? 1u : 0u, off);
+        return 0;
+    }
+
+    /* i2c <stream> [aon] <register> [value | n <count>]: a register of the sensor of a running stream, or up to 16 in a row. aon is
+     * the second address of the front sensor. */
+    if (strcmp(tok[0], "i2c") == 0) {
+        const int a = (nt >= 3 && strcmp(tok[2], "aon") == 0) ? 3 : 2;
+        bool ok = nt > a;
+        const uint32_t st = ok ? dbgParseU32(tok[1], &ok) : 0u;
+        uint32_t reg = 0u, val = 0u, n = 1u;
+        const bool many = nt > a + 2 && strcmp(tok[a + 1], "n") == 0, write = nt > a + 1 && !many;
+        if (ok) reg = dbgParseU32(tok[a], &ok);
+        if (ok && many) n = dbgParseU32(tok[a + 2], &ok);
+        if (ok && write) val = dbgParseU32(tok[a + 1], &ok);
+        const QcomCamSensorDesc *d = (ok && st < QCOM_CAM_ACTIVE_STREAMS) ? qcom_cam_sensor_desc(gCam.pipe.streams[st].sensor_id) : nullptr;
+        const uint8_t addr = d ? ((a == 3) ? d->aon_i2c_addr7 : d->i2c_addr7) : uint8_t{0};
+        const uint8_t width = (d && d->id == QCOM_CAM_REAR_TELE) ? 2u : 1u; /* S5K3K1 has 16-bit registers */
+        if (addr == 0u || n < 1u || n > 16u || reg + n * width > 0x10000u || val > ((width == 2u) ? 0xFFFFu : 0xFFu)) {
+            snprintf(out, cap, "usage: i2c [0..3] [aon] <register> [value | n 1..16]\n");
+            return 0;
+        }
+        IOLockLock(gCam.streamLock[st]);
+        if (__atomic_load_n(&gCam.pipe.streams[st].streaming, __ATOMIC_ACQUIRE) == 0) {
+            IOLockUnlock(gCam.streamLock[st]);
+            snprintf(out, cap, "err: stream %u is off\n", st);
+            return 0;
+        }
+        uint32_t werr = 0u, pos = 0u;
+        if (write) {
+            werr = qcom_cam_cci_write_reg(&gCam.pipe.ops, d->cci_region, d->cci_master, addr, static_cast<uint16_t>(reg),
+                                          static_cast<uint16_t>(val), width);
+            pos += static_cast<uint32_t>(snprintf(out, cap, "write err=%#x\n", werr));
+        }
+        for (uint32_t i = 0u; i < n && pos + 32u < cap; i++) {
+            const uint32_t r = reg + i * width;
+            uint8_t b[2]{};
+            const uint32_t err = qcom_cam_cci_read_reg(&gCam.pipe.ops, d->cci_region, d->cci_master, addr,
+                                                       static_cast<uint16_t>(r), 2u, b, width);
+            const uint32_t v = (width == 2u) ? (static_cast<uint32_t>(b[0]) << 8 | b[1]) : b[0];
+            pos += static_cast<uint32_t>(err != 0u ? snprintf(out + pos, cap - pos, "%#06x err=%#x\n", r, err)
+                                                   : snprintf(out + pos, cap - pos, "%#06x=%#x\n", r, v));
+        }
+        IOLockUnlock(gCam.streamLock[st]);
+        return 0;
+    }
+
+    /* rail: supplies of the cameras, whether RPMh answered, and what the regulator itself reports (read only) */
+    if (strcmp(tok[0], "rail") == 0) {
+        uint32_t cnt = 0u, pos = 0u;
+        const QcomCamRailSpec *r = qcom_cam_hw_rail_specs(&cnt);
+        const uint32_t on = gCam.pipe.power.rail_on;
+        for (uint32_t i = 0u; i < cnt && pos + 96u < cap; i++) {
+            pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%s want=%u ack=%u", r[i].name, r[i].mv, (on >> i) & 1u));
+            uint8_t v[5]{};
+            static const uint8_t regs[5] QCOM_CAM_RO_DATA = { 0x08u, 0x40u, 0x41u, 0x45u, 0x46u };
+            const uint32_t ppid = pmicRailPpid(r[i].name);
+            bool good = ppid != 0u;
+            for (uint32_t k = 0u; k < 5u && good; k++) good = pmicRead8(ppid, regs[k], &v[k]);
+            if (good) {
+                pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, " ready=%u ocp=%u mv=%u mode=%u en=%u st=%#x",
+                    (v[0] >> 7) & 1u, (v[0] >> 5) & 1u, static_cast<uint32_t>(v[2]) << 8 | v[1], v[3], (v[4] >> 7) & 1u, v[0]));
+            } else if (ppid != 0u) {
+                pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, " pmic: no answer"));
+            }
+            if (pos + 2u < cap) { out[pos++] = '\n'; out[pos] = '\0'; }
+        }
         return 0;
     }
 

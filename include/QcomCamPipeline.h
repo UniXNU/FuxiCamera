@@ -1031,7 +1031,8 @@ typedef struct QcomCamPipeline {
     uint32_t               dbg_flags;
     uint32_t               dbg_flags2;
     uint32_t               dbg_iq;
-    uint32_t               dbg_ife_ov_cnt;                         /* camdbg ifeov: pixel path registers of stream 0 */
+    uint32_t               dbg_ife_ov_cnt;                         /* camdbg ifeov: pixel path registers of one stream */
+    uint32_t               dbg_ife_ov_stream;
     uint32_t               dbg_ife_ov[QCOM_CAM_DBG_IFE_OV_MAX][2]; /* offset and value, written last in every frame */
     /* Submission to completion of IPE frames, 19.2 MHz ticks, since the last camdbg iq <hex> */
     uint32_t               dbg_ipe_time_cnt;

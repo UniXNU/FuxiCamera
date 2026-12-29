@@ -1206,7 +1206,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             if (rc != 0) return rc;
         }
 
-        const uint32_t ov = (idx == 0U) ? __atomic_load_n(&p->dbg_ife_ov_cnt, __ATOMIC_ACQUIRE) : 0U;
+        const uint32_t ov = (idx == __atomic_load_n(&p->dbg_ife_ov_stream, __ATOMIC_RELAXED)) ? __atomic_load_n(&p->dbg_ife_ov_cnt, __ATOMIC_ACQUIRE) : 0U;
         for (uint32_t i = 0U; i < ov && i < QCOM_CAM_DBG_IFE_OV_MAX; i++) {
             rc = qcom_cam_cdm_emit_reg_cont(&cbuf, p->dbg_ife_ov[i][0], &p->dbg_ife_ov[i][1], 1U);
             if (rc != 0) return rc;
