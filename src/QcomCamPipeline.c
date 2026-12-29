@@ -4925,7 +4925,7 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
                 tgt.still_try = hw->still_try;
                 const int ipe_rc = pipeline_submit_ipe_frame(p, idx, slot, &tgt, 0, QCOM_CAM_IPE_OP_RT, 0);
                 __atomic_store_n(&p->dbg_ipe_sub_rc, (int32_t)ipe_rc, __ATOMIC_RELAXED);
-                if (ipe_rc != 0) (void)pipeline_done_push(p, idx, &tgt, -5);
+                if (ipe_rc != 0) (void)pipeline_done_push(p, idx, &tgt, ipe_rc);
             }
         }
         __atomic_store_n(&hw->tp10_submit_mask, 0U, __ATOMIC_RELEASE);
