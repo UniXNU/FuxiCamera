@@ -371,7 +371,7 @@ enum FuxiH16CispOpcode {
 };
 
 /* Authentic V57AP H16ISP.mediacapture 0x0116 poolType enum (0x269339dd0) & FrameReceiver pools */
-#define FUXI_H16_POOL_TYPE_META              0x00U /* META (0x010d +0x64, size +0x68 = 0x16000) */
+#define FUXI_H16_POOL_TYPE_META              0x00U /* META (0x010d +0x64, size +0x68) */
 #define FUXI_H16_POOL_TYPE_PRIMARY           0x01U /* RENDERED / PrimaryScaler (0x0106 +0x14) */
 #define FUXI_H16_POOL_TYPE_FD                0x02U /* FD */
 #define FUXI_H16_POOL_TYPE_RAW               0x03U /* RAW (0x0106 +0x3c) */
@@ -397,10 +397,15 @@ enum FuxiH16CispOpcode {
 #define FUXI_H16_POOL_TYPE_WSEG_THUMB        0x2DU
 
 /* Proven 0x010d metadata pool buffer sizes (H16ISP 0x24ebc46f8..0x24ebc478c):
- *   - META/StillMeta: 0x16000 B (90,112 B -> 'yuvf'/'yuvs' 5633x8, bpr=11328 -> 90,624 B;
- *     fits all 7 populated slots through Slot 13 OIS ending at 0x149E0 B with 5,664 B margin).
+ *   - META/StillMeta: 'yuvf'/'yuvs' of (size / 16 + 1) x 8 with rows of whole 64 bytes. Streaming frames use
+ *     FUXI_H16_META_STREAM_BYTES, still frames in a linear encoding the slots with the tone curves on top (LTM slot:
+ *     0x121c0 B). The size is one for both pools (H16ISP 0x24ebb5920).
  *   - PDE/Aux Meta:   0x4000 B (16,384 B). */
-#define FUXI_H16_META_BUF_SIZE               0x16000U
+#define FUXI_H16_META_BUF_SIZE               0x29000U
+#define FUXI_H16_META_STREAM_BYTES           0x16000U
+#define FUXI_H16_META_POOL_W                 (FUXI_H16_META_BUF_SIZE / 16U + 1U)
+#define FUXI_H16_META_POOL_H                 8U
+#define FUXI_H16_META_POOL_STRIDE            ((FUXI_H16_META_POOL_W * 2U + 63U) & ~63U)
 #define FUXI_H16_AUX_META_BUF_SIZE           0x04000U
 
 /* Stable pool IDs assigned per channel ((ch << 8) | ptype) so pool_type 0x00..0xFF never collides */
@@ -596,6 +601,17 @@ typedef struct __attribute__((packed)) FuxiH16CispMultiCamCreate {
     } groups[3];                /* +0x28..+0x4b */
 } FuxiH16CispMultiCamCreate;
 
+/* 0x0a3f: 0x40-byte records from +0x10 up to the word at +0x790 (H16ISP 0x24ec22384) */
+#define FUXI_H16_STILL_PARAM_RECS          30U
+
+/* Encoding of a still surface and what its colour metadata depends on, from the QcomCamZeroCopyTarget */
+typedef struct FuxiH16StillColor {
+    uint8_t  tone;              /* QCOM_CAM_STILL_TONE_CURVE_MASK part; 0 = tone mapped */
+    uint8_t  gamut;             /* QcomCamGamut */
+    uint16_t lux_idx;
+    uint16_t cct_k;
+} FuxiH16StillColor;
+
 /* Authentic V57AP 79-slot META / STILL_META header (336 bytes = 0x150) */
 #define FUXI_H16_META_MAX_SLOTS            79U
 #define FUXI_H16_META_SLOT_INPUT           0U
@@ -603,7 +619,10 @@ typedef struct __attribute__((packed)) FuxiH16CispMultiCamCreate {
 #define FUXI_H16_META_SLOT_AE              2U
 #define FUXI_H16_META_SLOT_AF              3U
 #define FUXI_H16_META_SLOT_AWB             4U
+#define FUXI_H16_META_SLOT_ISP             7U
+#define FUXI_H16_META_SLOT_TONE            8U
 #define FUXI_H16_META_SLOT_OIS             13U
+#define FUXI_H16_META_SLOT_LTM             19U
 #define FUXI_H16_META_SLOT_MOTION_INFO     21U
 #define FUXI_H16_META_SLOT_GDC             30U
 
@@ -611,7 +630,8 @@ typedef struct __attribute__((packed)) FuxiH16CispMultiCamCreate {
  *   - Slot 0 (Shared Input):  reads through +0x3b0 (0x24ebe8088) -> 0x0400 B
  *   - Slot 1 (Shared Output): 4x1024 B RGBY histograms at +0x00c..+0x100b (0x24ebee53c..0x24ebee6b0),
  *     plus lux/rects/laKnobStatus through +0x1304 (0x24ebe19e8..0x24ebe2b54) -> 0x1320 B
- * Total active layout: 0x150 + 0x400 + 0x1320 + 0x1710 + 0xec0 + 0x550 + 0x2b00 + 0xee70 = 0x15d00 <= 0x16000. */
+ * Total active layout: 0x150 + 0x400 + 0x1320 + 0x1710 + 0xec0 + 0x550 + 0x2b00 + 0xee70 = 0x15d00 <= 0x16000.
+ * The ISP, tone and LTM slots follow in still frames with a linear encoding. */
 #define FUXI_H16_META_SZ_INPUT             0x0400U /* 1,024 B (through +0x3b4) */
 #define FUXI_H16_META_SZ_OUTPUT            0x1320U /* 4,896 B (4 KiB hist + output meta through +0x1308) */
 #define FUXI_H16_META_SZ_AE                0x1704U /* 5,892 B (ispDGain at +0x1484) */
@@ -620,6 +640,14 @@ typedef struct __attribute__((packed)) FuxiH16CispMultiCamCreate {
 #define FUXI_H16_META_SZ_OIS               0xEE70U /* 61,040 B (510 x 0x5c Hall samples at +0x08) */
 #define FUXI_H16_META_SZ_MOTION            0x2B00U /* 11,008 B */
 #define FUXI_H16_META_MOTION_STRIDE        100U
+#define FUXI_H16_META_SZ_ISP               0x0260U /* tone curve, black level; read through +0x258 (0x24ebdf2c8) */
+#define FUXI_H16_META_SZ_TONE              0x0304U /* global tone curve, average LTM through +0x303 (0x24ebe0288) */
+#define FUXI_H16_META_SZ_LTM               0x121C0U /* local curves, global LTM, sizes, read through +0x121b7 (0x24ebe31ec) */
+/* LTM slot: u16 valid, columns, lines, then the curves at +0x0a (bins, columns, lines); the rest behind +0x11f8a */
+#define FUXI_H16_META_LTM_TAIL             0x11F8AU
+#define FUXI_H16_META_LTM_COLS             12U     /* cells of LTM201 over a pass (libipebpsstriping.so) */
+#define FUXI_H16_META_LTM_ROWS             9U
+#define FUXI_H16_META_LTM_BINS             65U     /* as AverageLTM (0x24ebe0214); NRFV4 0x7a380 takes 33, 65 or 129 */
 #define FUXI_H16_META_SZ_GDC               0x00A0U /* 160 B (optical centers through +0x97) */
 #define FUXI_H16_META_OIS_SAMPLE_STRIDE    0x5CU   /* 92 B */
 #define FUXI_H16_META_OIS_MAX_SAMPLES      510U
@@ -762,6 +790,7 @@ typedef struct FuxiH16MetaSnapshot {
     uint8_t               sync_is_primary;  /* Slot 0 +0x153: SynchronizedStreamsIsPrimaryStream */
     uint32_t              sync_word;        /* Slot 0 +0x1F8: bit31=valid | [27:24]=cnt | [23:0]=CaptureID */
     uint8_t               sync_primary_ch;  /* Sync group primary channel index */
+    FuxiH16StillColor     color;            /* Encoding of a still frame */
     uint8_t               pad_sync[3];
     uint64_t              capture_ts;
     uint64_t              torch_on_ts;
@@ -927,6 +956,9 @@ typedef struct FuxiH16ChState {
     uint8_t          bracketing_total;
     uint8_t          bracketing_idx;
     uint8_t          prebracket;         /* 0x0a3f lists an EV0 frame that precedes the bracket */
+    uint8_t          still_rec_cnt;      /* Records of 0x0a3f, index of the first bracketed frame in them */
+    uint8_t          still_rec_first;
+    uint8_t          still_rec_tone[FUXI_H16_STILL_PARAM_RECS]; /* QCOM_CAM_STILL_TONE_* of every record */
     uint8_t          last_flash_fired;
     uint16_t         last_strobe_ma;
     uint16_t         last_strobe_cct;
@@ -1148,7 +1180,8 @@ void     fuxi_h16_ctrl_record_still_result(FuxiH16Controller *ctrl, uint32_t ch,
                                            uint32_t strobe_cct);
 size_t   fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t frame_seq,
                                  uint8_t is_still, uint16_t out_w, uint16_t out_h, uint16_t sec_w, uint16_t sec_h,
-                                 uint64_t sof_qtimer, uint8_t *meta_buf, size_t meta_len);
+                                 uint64_t sof_qtimer, const FuxiH16StillColor *color,
+                                 uint8_t *meta_buf, size_t meta_len);
 
 #ifdef __cplusplus
 }

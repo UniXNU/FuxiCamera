@@ -770,7 +770,7 @@ uint16_t fuxi_h16_fill_ch_info_cmd_plat(uint32_t plat_id, uint32_t ch, uint32_t 
     wr_u32(buf, 0x60U, ncfg);
     /* Authentic 0x010d ChannelInfo metadata pool IDs & sizes (H16ISP 0x24ebc9108..0x24ebc9138,
      * 0x24ebfda64..0x24ebfda68, 0x24ebfcae4, 0x24ec07bcc, 0x24ebc46f8..0x24ebc478c):
-     *   +0x064: META poolID (pt = 0x00), +0x068: 0x16000 B (90,112 B -> 'yuvf'/'yuvs' 5633x8, bpr=11328)
+     *   +0x064: META poolID (pt = 0x00), +0x068: size in bytes
      *   +0x074: 0xFFFFFFFFU (cleanly skips unused poolType=3 at 0x24ebc4788: cmn w2, #1; b.eq skip)
      *   +0x0c4: StillMeta poolID (pt = 0x08) */
     wr_u32(buf, 0x64U, (uint32_t)FUXI_H16_MAKE_POOL_ID(ch, FUXI_H16_POOL_TYPE_META));
@@ -958,10 +958,10 @@ uint32_t fuxi_h16_build_pool_reply(uint32_t ch, FuxiH16PoolEntry *entries, uint3
         uint32_t flags_18 = 4U;
 
         if (pt == FUXI_H16_POOL_TYPE_META || pt == FUXI_H16_POOL_TYPE_STILL_META) {
-            /* Matches 0x010d +0x068 = 0x16000 B (90,112 B): 'yuvf'/'yuvs' 5633x8, bpr=11328 -> 90,624 B. */
-            w = 5633U;
-            h = 8U;
-            stride = 11328U;
+            /* Matches the size of 0x010d +0x068 */
+            w = FUXI_H16_META_POOL_W;
+            h = FUXI_H16_META_POOL_H;
+            stride = FUXI_H16_META_POOL_STRIDE;
         } else if (pt == FUXI_H16_POOL_TYPE_PDE_META || pt == FUXI_H16_POOL_TYPE_AUX_META) {
             /* Matches 0x010d +0x10c/+0x144 = 0x4000 B (16,384 B). */
             w = 1024U;
@@ -1276,6 +1276,63 @@ static uint64_t af_window_sum(const FuxiH16MetaSnapshot *snap, uint32_t win)
     return sum;
 }
 
+/* Slots 7, 8 and 19 of a still frame in a linear encoding. NRFV4 undoes the encoding (0x79590), fuses, and then takes
+ * the tone curves from here (LocalToneMapping::LTM): local curve by position, global LTM curve as a gain, global tone
+ * curve for each of R, G and B. The IPE has the matrix and one curve per channel without ADRC, so the first two are the
+ * identity and the third is the official GAMMA151 curve of the sensor. */
+static size_t write_linear_slots(uint8_t *buf, size_t cursor, const FuxiH16MetaSnapshot *snap, uint32_t tone)
+{
+    uint8_t *s7 = buf + cursor;
+    wr_u32(buf, 0x14U + FUXI_H16_META_SLOT_ISP * 4U, (uint32_t)cursor);
+    for (uint32_t k = 0U; k < 3U; ++k) {
+        /* AWBRGain, AWBGGain, AWBBGain (0x24ebdf548, 0x24ebdf5cc, 0x24ebdf124) */
+        wr_u16(s7, 0x0058U + k * 2U, snap->t3a.wb_gains_q12[k] ? (uint16_t)snap->t3a.wb_gains_q12[k] : 4096U);
+    }
+    wr_u8(s7, 0x0082U, 1U);            /* ToneCurve and BlackLevel are valid (0x24ebdf010, 0x24ebdf910) */
+    wr_u8(s7, 0x0083U, (uint8_t)tone); /* ToneCurve */
+    wr_u16(s7, 0x00A8U, 0U);           /* BlackLevel of 65535: the IFE subtracts the pedestal of the sensor */
+    cursor += align16_sz(FUXI_H16_META_SZ_ISP);
+
+    uint8_t *s8 = buf + cursor;
+    wr_u32(buf, 0x14U + FUXI_H16_META_SLOT_TONE * 4U, (uint32_t)cursor);
+    uint16_t knots[257];
+    qcom_cam_isp_gamma_knots(snap->phys_sensor, QCOM_CAM_TRANSFER_SDR, snap->color.lux_idx, knots);
+    for (uint32_t k = 0U; k < 257U; ++k) {
+        wr_u16(s8, 0x0024U + k * 2U, (uint16_t)(((uint32_t)knots[k] * 65535U + 511U) / 1023U)); /* GlobalToneCurveLookUpTable */
+    }
+    wr_u8(s8, 0x0228U, 1U);            /* LTMEnabled */
+    for (uint32_t b = 0U; b < FUXI_H16_META_LTM_BINS; ++b) {
+        wr_u16(s8, 0x0282U + b * 2U, (uint16_t)((b * 65535U + 32U) / 64U)); /* AverageLTM (0x24ebe0248) */
+    }
+    cursor += align16_sz(FUXI_H16_META_SZ_TONE);
+
+    uint8_t *s19 = buf + cursor;
+    uint8_t *t19 = s19 + FUXI_H16_META_LTM_TAIL;
+    wr_u32(buf, 0x14U + FUXI_H16_META_SLOT_LTM * 4U, (uint32_t)cursor);
+    /* Cells of whole pixel pairs that cover the picture; NRFV4 0x76390 centres the grid on it. */
+    const uint16_t cell_w = (uint16_t)(((snap->out_width + 2U * FUXI_H16_META_LTM_COLS - 1U) /
+                                        (2U * FUXI_H16_META_LTM_COLS)) * 2U);
+    const uint16_t cell_h = (uint16_t)(((snap->out_height + 2U * FUXI_H16_META_LTM_ROWS - 1U) /
+                                        (2U * FUXI_H16_META_LTM_ROWS)) * 2U);
+    wr_u16(s19, 0x0000U, 1U);          /* valid (0x24ebe2fc8) */
+    wr_u16(s19, 0x0002U, FUXI_H16_META_LTM_COLS);
+    wr_u16(s19, 0x0004U, FUXI_H16_META_LTM_ROWS);
+    for (uint32_t c = 0U; c < FUXI_H16_META_LTM_COLS * FUXI_H16_META_LTM_ROWS; ++c) {
+        for (uint32_t b = 0U; b < FUXI_H16_META_LTM_BINS; ++b) {
+            wr_u16(s19, 0x000AU + (c * FUXI_H16_META_LTM_BINS + b) * 2U, (uint16_t)((b * 65535U + 32U) / 64U));
+        }
+    }
+    wr_u16(t19, 0x000AU, FUXI_H16_META_LTM_BINS); /* bins of a line (0x24ebe34c8) */
+    for (uint32_t k = 0U; k < 257U; ++k) {
+        wr_u16(t19, 0x0016U + k * 2U, (uint16_t)((k * 65535U + 128U) / 256U)); /* GlobalLTMLookUpTable (0x24ebe3168) */
+    }
+    wr_u16(t19, 0x0218U, FUXI_H16_META_LTM_BINS); /* bins (0x24ebe34e8) */
+    wr_u32(t19, 0x0222U, 256U);        /* ispSoftDGain, Q8 (0x24ebe3000) */
+    wr_u16(t19, 0x0226U, cell_w);      /* cell size (0x24ebe353c) */
+    wr_u16(t19, 0x0228U, cell_h);
+    return cursor + FUXI_H16_META_SZ_LTM;
+}
+
 size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16MetaSnapshot *snap)
 {
     if (buf == NULL || snap == NULL || buf_len < sizeof(FuxiH16MetaHeader)) {
@@ -1283,7 +1340,8 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
     }
 
     /* Zero header + reachable metadata footprint (capped at buf_len). */
-    const size_t max_used_est = FUXI_H16_META_BUF_SIZE;
+    const uint32_t tone = snap->color.tone & QCOM_CAM_STILL_TONE_CURVE_MASK;
+    const size_t max_used_est = (tone != 0U) ? FUXI_H16_META_BUF_SIZE : FUXI_H16_META_STREAM_BYTES;
     const size_t zero_len = (buf_len < max_used_est) ? buf_len : max_used_est;
     memset(buf, 0, zero_len);
 
@@ -1623,6 +1681,16 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u32(s4, 0x0038U, snap->t3a.lux);
         wr_u32(s4, 0x0048U, snap->t3a.awb_locked ? 1U : 0U);
         wr_u32(s4, 0x005CU, snap->t3a.lux);
+        if (tone != 0U) {
+            /* ColorCorrectionMatrix, Q12, rows R, G, B (H16ISP 0x24ebdfde8), behind the lux value because it starts in
+             * the upper half of that word. NRFV4 applies it to the linear light after the fusion. */
+            int16_t m13[9];
+            qcom_cam_isp_ccm_q13(snap->phys_sensor, (QcomCamGamut)snap->color.gamut, snap->color.lux_idx,
+                                 snap->color.cct_k, m13);
+            for (uint32_t k = 0U; k < 9U; ++k) {
+                wr_i16(s4, 0x005EU + k * 2U, (int16_t)(((int32_t)m13[k] + ((m13[k] >= 0) ? 1 : -1)) / 2));
+            }
+        }
         wr_u16(s4, 0x008CU, wb_r);
         wr_u16(s4, 0x008EU, wb_g);
         wr_u16(s4, 0x0090U, wb_b);
@@ -1688,6 +1756,11 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
             wr_i32(ent, 0x54U, ye_q8);
         }
         cursor += align16_sz(FUXI_H16_META_SZ_OIS);
+    }
+
+    if (tone != 0U && cursor + align16_sz(FUXI_H16_META_SZ_ISP) + align16_sz(FUXI_H16_META_SZ_TONE) +
+                      FUXI_H16_META_SZ_LTM <= buf_len) {
+        cursor = write_linear_slots(buf, cursor, snap, tone);
     }
 
     return (cursor <= buf_len) ? cursor : buf_len;
@@ -2395,6 +2468,10 @@ static void ctrl_begin_stills(FuxiH16Controller *ctrl, uint32_t ch, const uint8_
         f->time_us = rd_u32(r, 0x0CU);
     }
     count += pre;
+    for (uint32_t i = 0U; i < count; i++) {
+        const uint32_t rec = (i < pre) ? 0U : ((uint32_t)cs->still_rec_first + i - pre);
+        frames[i].tone = (rec < cs->still_rec_cnt) ? cs->still_rec_tone[rec] : 0U;
+    }
     cs->still_pending_frames = (uint16_t)count;
     cs->still_use_flash      = (cs->strobe_armed || cs->flash_armed) ? 1U : 0U;
     cs->bracketing_total     = (uint8_t)count;
@@ -4084,6 +4161,16 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
          * the bracket), +0x790 u32: that frame goes to the streaming outputs instead (H16ISP 0x24ec22318). */
         if (cs != NULL) {
             cs->still_params_loaded = 1U;
+            /* +0x04 ToneCurve, +0x18 state of the multi-band noise reduction (H16ISP 0x24ec241b4). A bracket starts at
+             * the second record when the first is the frame ahead of it or empty (0x24ec22318, 0x24ec223b0). */
+            const uint32_t recs = (size >= 0x790U) ? buf[0x0CU] : 0U;
+            cs->still_rec_cnt   = (uint8_t)((recs < FUXI_H16_STILL_PARAM_RECS) ? recs : FUXI_H16_STILL_PARAM_RECS);
+            cs->still_rec_first = (cs->still_rec_cnt > 1U && rd_u32(buf, 0x24U) != 1U) ? 1U : 0U;
+            for (uint32_t i = 0U; i < cs->still_rec_cnt; ++i) {
+                const uint32_t r = 0x10U + i * 0x40U;
+                cs->still_rec_tone[i] = (uint8_t)((rd_u32(buf, r + 0x04U) & QCOM_CAM_STILL_TONE_CURVE_MASK) |
+                                                  ((rd_u32(buf, r + 0x18U) == 2U) ? QCOM_CAM_STILL_TONE_NR_OFF : 0U));
+            }
             cs->prebracket = (size >= 0x794U && buf[0x0CU] != 0U && rd_u32(buf, 0x24U) == 2U &&
                               rd_u32(buf, 0x790U) != 1U) ? 1U : 0U;
         }
@@ -4384,7 +4471,8 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
 
 size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t frame_seq,
                                uint8_t is_still, uint16_t out_w, uint16_t out_h, uint16_t sec_w, uint16_t sec_h,
-                               uint64_t sof_qtimer, uint8_t *meta_buf, size_t meta_len)
+                               uint64_t sof_qtimer, const FuxiH16StillColor *color,
+                               uint8_t *meta_buf, size_t meta_len)
 {
     if (ctrl == NULL || meta_buf == NULL || ch >= FUXI_H16_MAX_CHANNELS) {
         return 0U;
@@ -4402,6 +4490,7 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
     snap.cfg_idx         = (uint8_t)cs->selected_cfg;
     snap.is_still        = (is_still != 0U) ? 1U : 0U;
     snap.capture_path    = snap.is_still ? (uint8_t)FUXI_H16_PATH_STILL : cs->capture_path;
+    if (snap.is_still && color != NULL) snap.color = *color;
     snap.bayer_phase     = sd ? kQcomToAppleBayer[(uint32_t)sd->bayer_fmt & 3U] : 3U;
     snap.has_vcm         = (qcom_cam_sensor_has_vcm(phys) != 0) ? 1U : 0U;
     snap.has_ois         = (qcom_cam_sensor_has_ois(phys) != 0) ? 1U : 0U;
