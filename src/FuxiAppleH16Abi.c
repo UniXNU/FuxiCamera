@@ -2734,15 +2734,38 @@ static void ctrl_fill_abs_color_cal(const FuxiH16Controller *ctrl, uint32_t ch, 
     buf[0x17U] = 0U;
 }
 
-static int ctrl_is_group_3a(uint16_t opcode)
+/* Commands that use bits 31..16 of the channel word for something else than the session flag. */
+static int ctrl_own_channel_word(uint16_t opcode)
 {
-    if (opcode == FUXI_CISP_CMD_STILL_BRACKET_TRIGGER || opcode == FUXI_CISP_CMD_STILL_BRACKET_TRIGGER_EXT ||
-        opcode == FUXI_CISP_CMD_GROUP_STILL_UNIFIED || opcode == FUXI_CISP_CMD_GROUP_STILL_BRACKET ||
-        opcode == FUXI_CISP_CMD_AF_GROUP_WINDOW_PARAMS) {
+    switch (opcode) {
+    case FUXI_CISP_CMD_CH_START:
+    case FUXI_CISP_CMD_CH_STOP:
+    case FUXI_CISP_CMD_CH_RECT_SET_0815:
+    case FUXI_CISP_CMD_CH_MANUAL_AWB_GAINS:
+    case FUXI_CISP_CMD_CH_FLASH_AUX_AWB_GAINS:
+    case FUXI_CISP_CMD_COLOR_MATRIX_SET_0A3B:
+    case FUXI_CISP_CMD_CH_CFG_0904:
+    case FUXI_CISP_CMD_STILL_BRACKET_TRIGGER:
+    case FUXI_CISP_CMD_STILL_BRACKET_TRIGGER_EXT:
+    case FUXI_CISP_CMD_CH_STILL_AUX_014F:
+    case FUXI_CISP_CMD_GDC_CALIBRATION_GET:
+    case FUXI_CISP_CMD_GROUP_STILL_UNIFIED:
+    case FUXI_CISP_CMD_GROUP_STILL_BRACKET:
+    case FUXI_CISP_CMD_AF_GROUP_WINDOW_PARAMS:
+        return 1;
+    default:
         return 0;
     }
-    const uint32_t grp = (uint32_t)opcode & 0x7F00U;
-    return grp == 0x0200U || grp == 0x0400U || grp == 0x0A00U;
+}
+
+/* Members of the multi-camera session that channel ch belongs to, or ch alone. */
+static uint32_t ctrl_session_members(const FuxiH16Controller *ctrl, uint32_t ch)
+{
+    for (uint32_t g = 0U; ctrl->multicam_active != 0U && g < 3U; ++g) {
+        const uint32_t m = (uint32_t)ctrl->multicam_group_masks[g];
+        if ((m & (1U << ch)) != 0U) return m;
+    }
+    return 1U << ch;
 }
 
 int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type,
@@ -2799,14 +2822,19 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
         return FUXI_H16_RC_NO_POWER;
     }
 
-    /* Channel word 0x80000000: an exposure, focus or color setting for a group. Bits 30..16 select the
-     * channels; none selected means every channel that streams (0x0204 from the capture session). */
-    if ((raw_w0 & 0x80000000U) != 0U && ctrl_is_group_3a(opcode)) {
+    /* Channel word: bits 15..0 the channel, bit 31 the whole session the channel belongs to (H16ISP
+     * 0x24ec1ca3c..0x24ec1ca80: set when the channel is in a session, +0x1120, and not controlled on its own,
+     * +0x1134). A session is configured before its channels start, and the request must reach them then: the
+     * first focus request (0x8415) precedes 0x0105. The named channel comes last, so a reply is its own. */
+    const uint32_t named = raw_w0 & 0xFFFFU;
+    if ((raw_w0 & 0x80000000U) != 0U && !no_ch_op && named < FUXI_H16_MAX_CHANNELS && !ctrl_own_channel_word(opcode)) {
         const uint32_t sel = (raw_w0 >> 16) & 0x7FFFU;
+        const uint32_t members = ((sel != 0U) ? sel : ctrl_session_members(ctrl, named)) & ~(1U << named);
         int32_t rc = FUXI_H16_RC_SUCCESS;
-        for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; c++) {
-            if (sel != 0U ? ((sel & (1U << c)) == 0U) : ((ctrl->streaming_mask & (1U << c)) == 0U)) continue;
-            wr_u32(buf, 8U, c);
+        for (uint32_t c = 0U; c <= FUXI_H16_MAX_CHANNELS; c++) {
+            const uint32_t to = (c < FUXI_H16_MAX_CHANNELS) ? c : named;
+            if (c < FUXI_H16_MAX_CHANNELS && (members & (1U << c)) == 0U) continue;
+            wr_u32(buf, 8U, to);
             const int32_t r = fuxi_h16_ctrl_send_command(ctrl, client_type, client_sync_epoch, buf, size, out_cisp_status);
             if (rc == FUXI_H16_RC_SUCCESS) rc = r;
         }
