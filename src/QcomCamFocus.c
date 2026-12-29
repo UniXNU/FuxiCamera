@@ -2303,7 +2303,9 @@ static int ae_step_frame(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256],
     ae->lux_idx = (uint32_t)lux_idx;
 
     const uint64_t exp_us_q8 = ((app_ns / 1000ULL) ? (app_ns / 1000ULL) : 1ULL) * (uint64_t)app_gain;
-    int32_t ev40 = ((((int32_t)ae_log2_q8(exp_us_q8) - l_luma) * 40) >> 8) - 430;
+    /* The constant belongs to a luma scale two stops above that of the statistics. */
+    const int32_t l_est = l_luma + (2 - (int32_t)ae->luma_shift) * 256;
+    int32_t ev40 = ((((int32_t)ae_log2_q8(exp_us_q8) - l_est) * 40) >> 8) - 430;
     if (ev40 < 0)    ev40 = 0;
     if (ev40 > 1000) ev40 = 1000;
     ae->est_lux = ae_ev40_to_lux((uint32_t)ev40);

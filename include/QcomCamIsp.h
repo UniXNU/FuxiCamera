@@ -374,7 +374,7 @@ uint32_t qcom_cam_chromatix_ev_bias_mult_q10(int32_t ev_bias_q8);
 /* AWB statistics of one frame. Sums are 16-bit samples after black level; region_px is the cell size in pixels, or 0. */
 void qcom_cam_awb_frame_begin(QcomCamAwbState *awb, const QcomCamIspConfig *cfg, uint32_t cells);
 int  qcom_cam_awb_frame_cell(QcomCamAwbState *awb, uint64_t r_sum, uint64_t g_sum, uint64_t b_sum,
-                             uint32_t r_cnt, uint32_t g_cnt, uint32_t b_cnt);
+                             uint32_t r_cnt, uint32_t g_cnt, uint32_t b_cnt, uint32_t shift);
 
 /* Multi-zone 64x48 Chromatix AWB & single-pass 3A stats collection */
 void qcom_cam_awb_init(QcomCamAwbState *awb, QcomCamSensorId id);

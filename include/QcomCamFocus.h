@@ -410,6 +410,7 @@ typedef struct QcomCamAeState {
     uint32_t               adrc_q8;              /* Safe over short exposure, left to the tone mapping (256 = 1) */
     uint32_t               lux_idx;              /* Chromatix Lux Index (0..1000) */
     uint32_t               est_lux;              /* Estimated physical illuminance in Lux */
+    uint8_t                luma_shift;           /* Bits by which the luma is above its 18-bit scale */
     uint32_t               frame_seq;            /* Monotonic AE step frame sequence */
     QcomCamAeRoi           roi;
     QcomCamAePending       pending[4];           /* N+2 pipeline delay ring indexed by seq & 3 */

@@ -642,6 +642,18 @@ typedef struct __attribute__((packed)) QcomCamIfe780LtmDcStats {
     uint32_t dc_grid[IFE780_LTM_DC_H][IFE780_LTM_DC_W]; /* 13 x 15 x 4 = 780 B */
 } QcomCamIfe780LtmDcStats;
 
+/* The BG statistics add up 18-bit pixels above the pedestal of 15360 (+0x04): 1023 << 8 in the raw data is 245504, and a
+ * white field reads 262143 - 15360 = 246783, the threshold of the first request in the captured packets. The AEC
+ * library takes them as 18 bits as well (aecxhwstatsconfig). */
+#define IFE780_BG_SHIFT_10BIT          8U
+#define IFE780_BG_SAT_FIRST            246783U
+/* Thresholds of the captured packets from the second request on: AEC_BE 0.97656 and AWB_BG 0.94141 of the range above
+ * the pedestal, 15360 on the rear cameras and 16352 on OV32C */
+#define IFE780_AEC_SAT_REAR            240999U /* 0xEB59C000 >> 14 */
+#define IFE780_AEC_SAT_FRONT           240030U /* 0xEA678000 >> 14 */
+#define IFE780_AWB_SAT_REAR            232322U /* 0xE2E08000 >> 14 */
+#define IFE780_AWB_SAT_FRONT           231388U /* 0xE1F70000 >> 14 */
+
 typedef struct QcomCamIfe780BgCfg {
     uint32_t mod_base;      /* IFE780_STATS_AEC_BE_CFG / TINTLESS_BG_CFG / AWB_BG_CFG */
     uint8_t  wm_id;         /* WM11 / WM13 / WM14 */
@@ -652,7 +664,7 @@ typedef struct QcomCamIfe780BgCfg {
     uint16_t v_num;         /* 1..48 */
     uint16_t rgn_width;
     uint16_t rgn_height;
-    uint16_t sat_thresh_14b;/* e.g., 964 << 4 = 15424 */
+    uint32_t sat_thresh_18b;/* Pixels from here on count as saturated; 0 = the first request of the captured packets */
     uint64_t dma_iova;
 } QcomCamIfe780BgCfg;
 
@@ -910,12 +922,12 @@ int      qcom_cam_ife780_emit_ltm_stats(QcomCamCdmBuf *buf, uint32_t in_w, uint3
 
 /* Zero-Copy Hardware Stats Parsers (WM11..26) */
 int      qcom_cam_ife780_parse_aec_be(const void *buf, uint32_t h_num, uint32_t v_num,
-                                      int extended, QcomCamIfe780AecBeParsed *out);
+                                      int extended, uint32_t shift, QcomCamIfe780AecBeParsed *out);
 /* Cells of an extended BG grid in a region with more than pct percent of saturated pixels */
 uint32_t qcom_cam_ife780_saturated_cells(const void *buf, uint32_t h_num, uint32_t v_num, const QcomCamAfRoi *roi,
                                          uint32_t pct);
 int      qcom_cam_ife780_parse_awb_bg(const void *buf, uint32_t h_num, uint32_t v_num,
-                                      int extended, const QcomCamIspConfig *cfg, QcomCamCompactStats *out_stats);
+                                      int extended, uint32_t shift, const QcomCamIspConfig *cfg, QcomCamCompactStats *out_stats);
 uint64_t qcom_cam_ife780_parse_caf10(const QcomCamIfe780CafRoiCell *cells,
                                      uint32_t h_num, uint32_t v_num, const QcomCamAfRoi *opt_roi);
 void     qcom_cam_ife780_merge_ihist(const QcomCamIfe780IHistOutput *left,
