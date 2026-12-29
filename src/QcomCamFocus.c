@@ -1854,8 +1854,12 @@ static uint32_t ae_log2_q8(uint64_t v)
     return (msb << 8) + frac_q8 + corr;
 }
 
-/* Illuminance of the scene for the LuxLevel of iOS, in lux: E = C N^2 / (t S) of ISO 2720 with C = 250 for a flat
- * receptor. t S is the exposure that brings the frame to LuxSA_Target, the one the lux index is made of, at the ISO 50 of
+/* Illuminance of the scene for the LuxLevel of iOS, in lux: E = C N^2 / (t S), the equation of incident light meters.
+ * C = 250 is what Sekonic states for its flat receptor. For ISO 2720 a range of 240 to 400 is quoted, which would make the
+ * result up to 1.6 times as large; the text of the standard has not been read. No lux constant was found in the official libraries.
+ * aecxstartup of IMX800 pairs a light sensor with exposures for the start: 0..10 lux 2.147e10 ns x gain, 11..1999 lux 8e7,
+ * 2000..20000 lux 5e6. This gives 0.75, 202 and 3240 lux for them; C between 154 and 1543 fits those ranges.
+ * t S is the exposure that brings the frame to LuxSA_Target, the one the lux index is made of, at the ISO 50 of
  * gain 1 (aecxarbitration 0x160). The f-number is that of the sensor module. exp_q8: ns x gain in Q8. */
 static uint32_t ae_lux(QcomCamSensorId id, uint64_t exp_q8, uint32_t luma8)
 {
