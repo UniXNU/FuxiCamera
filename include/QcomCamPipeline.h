@@ -259,6 +259,7 @@ extern "C" {
 #define QCOM_CAM_IQ_IFE_PDPC          (1U << 9)  /* PDPC311: phase pixels */
 #define QCOM_CAM_IQ_IFE_GIC           (1U << 10) /* GIC311: green imbalance */
 #define QCOM_CAM_IQ_IFE_LCAC          (1U << 11) /* LCAC111: lateral colour */
+#define QCOM_CAM_DBG_IFE_OV_MAX       16U
 #define QCOM_CAM_IQ_IFE_MASK          0x00000F00U
 
 typedef enum QcomCamHwExecPath {
@@ -1004,6 +1005,8 @@ typedef struct QcomCamPipeline {
     uint32_t               dbg_flags;
     uint32_t               dbg_flags2;
     uint32_t               dbg_iq;
+    uint32_t               dbg_ife_ov_cnt;                         /* camdbg ifeov: pixel path registers of stream 0 */
+    uint32_t               dbg_ife_ov[QCOM_CAM_DBG_IFE_OV_MAX][2]; /* offset and value, written last in every frame */
     /* Submission to completion of IPE frames, 19.2 MHz ticks, since the last camdbg iq <hex> */
     uint32_t               dbg_ipe_time_cnt;
     uint32_t               dbg_ipe_time_max;
