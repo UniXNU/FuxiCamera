@@ -1218,7 +1218,9 @@ static size_t align16_sz(size_t n)
 /* 100-byte motion samples. Layout from the H16ISP dump at 0x24eccbc24: +0x00 Tisp, +0x08 Tmot, +0x10 type,
  * +0x16 convergence, +0x18 Wq Xq Yq Zq (Q30), +0x28 gravity, +0x34 Wp Xp Yp Zp (Q30), +0x44 acceleration,
  * +0x54 gyro bias, +0x58 yaw, pitch and roll rate (Q16). H16ISP publishes the time, convergence, Wq..Zq and
- * gravity (0x24ebedb70..0x24ebedbc0). Gravity has no source yet. */
+ * gravity (0x24ebedb70..0x24ebedbc0). Gravity has no source yet. Tisp is in 24 MHz ticks and Tmot in
+ * microseconds: H16ISP multiplies Tmot by the ticks per microsecond (0x24ebd5fe8..0x24ebd6020). */
+#define FUXI_H16_TICKS_PER_US 24U
 static uint16_t write_motion_samples(uint8_t *dst, size_t bytes, const QcomCamMotionBatch *motion)
 {
     uint32_t cnt = motion->count;
@@ -1227,7 +1229,7 @@ static uint16_t write_motion_samples(uint8_t *dst, size_t bytes, const QcomCamMo
         const QcomCamMotionSample *ms = &motion->samples[i];
         uint8_t *ent = dst + (size_t)i * FUXI_H16_META_MOTION_STRIDE;
         wr_u64(ent, 0x00U, ms->timestamp_ns);
-        wr_u64(ent, 0x08U, ms->timestamp_ns);
+        wr_u64(ent, 0x08U, (ms->timestamp_ns + FUXI_H16_TICKS_PER_US / 2U) / FUXI_H16_TICKS_PER_US);
         wr_i32(ent, 0x18U, ms->q.w);
         wr_i32(ent, 0x1CU, ms->q.x);
         wr_i32(ent, 0x20U, ms->q.y);
