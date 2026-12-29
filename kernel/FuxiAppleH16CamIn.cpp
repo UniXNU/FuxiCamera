@@ -605,10 +605,18 @@ struct H16DbgMetaRec {
 };
 constexpr uint32_t kH16DbgMaxPokes = 16U;
 constexpr uint32_t kH16DbgCispCap  = 48U;
-constexpr uint32_t kH16DbgSnapMax  = 0x1900U;
+constexpr uint32_t kH16DbgSnapMax  = 0x3E00U;
 H16DbgMetaPoke gH16DbgPokes[kH16DbgMaxPokes];
 H16DbgCispRec  gH16DbgCisp[kH16DbgCispCap];
 uint32_t       gH16DbgCispWr = 0U;
+struct H16DbgOpRec {
+    uint32_t key;   /* op << 8 | ch, 0 = free */
+    uint32_t count;
+    uint32_t last;  /* gH16DbgCispWr at the last use */
+    uint32_t w[10];
+};
+constexpr uint32_t kH16DbgOpCap = 192U;
+H16DbgOpRec    gH16DbgOps[kH16DbgOpCap];
 H16DbgMetaRec  gH16DbgLastMeta;
 uint8_t        gH16DbgMetaSnap[kH16DbgSnapMax];
 uint32_t       gH16DbgPokeLock = 0U;
@@ -2845,6 +2853,20 @@ public:
             for (uint32_t i = 0U; i < 4U && (8U + (i + 1U) * 4U) <= size; ++i) {
                 memcpy(&dr.r[i], buf + 8U + i * 4U, 4U);
             }
+            const uint32_t okey = (static_cast<uint32_t>(opcode) << 8) | static_cast<uint32_t>(unhandled_ch);
+            for (uint32_t k = 0U; k < kH16DbgOpCap; ++k) {
+                H16DbgOpRec &o = gH16DbgOps[k];
+                uint32_t expect = 0U;
+                if (o.key != okey &&
+                    !__atomic_compare_exchange_n(&o.key, &expect, okey, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) &&
+                    expect != okey) continue;
+                __atomic_fetch_add(&o.count, 1U, __ATOMIC_RELAXED);
+                o.last = gH16DbgCispWr;
+                for (uint32_t i = 0U; i < 10U && (8U + (i + 1U) * 4U) <= size; ++i) {
+                    memcpy(&o.w[i], buf + 8U + i * 4U, 4U);
+                }
+                break;
+            }
         }
         if (log_unhandled) {
             uint32_t uw[4] = { 0U, 0U, 0U, 0U };
@@ -4435,6 +4457,25 @@ extern "C" int fuxi_apple_h16_dbg_cmd(const char *cmd, char *out, uint32_t cap) 
         if (pos + 2 < static_cast<int>(cap)) {
             out[pos++] = '\n';
             out[pos] = '\0';
+        }
+        return 0;
+    }
+
+    /* ops [op]: every command since boot as op/ch=count@last, or the last arguments of one op */
+    if (strncmp(cmd, "ops", 3) == 0) {
+        const char *p = cmd + 3;
+        uint32_t want = 0U;
+        const bool one = parse_u32(&p, &want);
+        int pos = snprintf(out, cap, "wr=%u\n", __atomic_load_n(&gH16DbgCispWr, __ATOMIC_ACQUIRE));
+        for (uint32_t k = 0U; k < kH16DbgOpCap && pos + 150 < static_cast<int>(cap); ++k) {
+            const H16DbgOpRec &o = gH16DbgOps[k];
+            if (o.key == 0U || (one && (o.key >> 8) != want)) continue;
+            pos += snprintf(out + pos, cap - static_cast<uint32_t>(pos), "%x/%x=%u@%u%s", o.key >> 8, o.key & 0xFFU,
+                            o.count, o.last, one ? ":" : " ");
+            for (uint32_t i = 0U; one && i < 10U; ++i) {
+                pos += snprintf(out + pos, cap - static_cast<uint32_t>(pos), " %x", o.w[i]);
+            }
+            if (one) pos += snprintf(out + pos, cap - static_cast<uint32_t>(pos), "\n");
         }
         return 0;
     }
