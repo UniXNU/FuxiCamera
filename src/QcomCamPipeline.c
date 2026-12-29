@@ -1953,16 +1953,24 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
      * curves of NRFV4 0x79590. The client applies the matrix and the tone curve of the metadata after its fusion, so
      * matrix, LTM, 2D LUT, CS, SCE and sharpening stay out of the picture. */
     const uint32_t curve = target->tone & QCOM_CAM_STILL_TONE_CURVE_MASK;
-    const int linear = (target->is_still != 0U && !use_bps_tp10 && !min_iq &&
-                        curve != 0U &&
-                        target->pixel_format == 0x34323066U /* '420f' */ && target->video_y_iova == 0ULL &&
-                        (__atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE) & QCOM_CAM_IQ_STILL_TONE_MAPPED) == 0U &&
-                        qcom_cam_ipe_linear_supported(hw->tp10_layout.width, hw->tp10_layout.height, target->width,
-                                                      target->height, QCOM_CAM_ICP_FMT_LINEAR_NV12)) ? 1 : 0;
+    const uint32_t still_fmt = qcom_cam_px_is_tp10(target->pixel_format) ? QCOM_CAM_ICP_FMT_LINEAR_TP_10
+                               : qcom_cam_px_is_p010(target->pixel_format) ? QCOM_CAM_ICP_FMT_LINEAR_P010
+                               : qcom_cam_px_is_nv12(target->pixel_format) ? QCOM_CAM_ICP_FMT_LINEAR_NV12 : 0U;
+    uint8_t why = QCOM_CAM_TONE_WHY_LINEAR;
+    if (target->is_still == 0U || curve == 0U) why = QCOM_CAM_TONE_WHY_NONE;
+    else if (use_bps_tp10) why = QCOM_CAM_TONE_WHY_BPS;
+    else if (min_iq) why = QCOM_CAM_TONE_WHY_MIN_IQ;
+    else if (still_fmt == 0U) why = QCOM_CAM_TONE_WHY_FORMAT;
+    else if (target->video_y_iova != 0ULL) why = QCOM_CAM_TONE_WHY_SECOND;
+    else if ((__atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE) & QCOM_CAM_IQ_STILL_TONE_MAPPED) != 0U) why = QCOM_CAM_TONE_WHY_SWITCH;
+    else if (!qcom_cam_ipe_linear_supported(hw->tp10_layout.width, hw->tp10_layout.height, target->width,
+                                            target->height, still_fmt)) why = QCOM_CAM_TONE_WHY_SIZE;
+    const int linear = (why == QCOM_CAM_TONE_WHY_LINEAR) ? 1 : 0;
     const int anr_off = (linear && (target->tone & QCOM_CAM_STILL_TONE_NR_OFF) != 0U &&
                          (__atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE) & QCOM_CAM_IQ_STILL_ANR) == 0U) ? 1 : 0;
     if (linear) {
         iqp.linear     = 1U;
+        iqp.color_std  = QCOM_CAM_CST_BT601_FULL; /* NRFV4 0x79590 decodes every format as full range */
         iqp.ltm_enable = 0U;
         iqp.asf_enable = 0U;
         iqp.anr_enable = anr_off ? 0U : 1U;
@@ -2602,10 +2610,19 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     hw->inflight_ipe[if_slot].gamut       = (uint8_t)s->isp_cfg.color.gamut;
     hw->inflight_ipe[if_slot].lux_idx     = (uint16_t)s->ae.lux_idx;
     hw->inflight_ipe[if_slot].cct_k       = (uint16_t)(s->awb.cct_k ? s->awb.cct_k : 5000U);
+    hw->inflight_ipe[if_slot].tone_reason = why;
+    hw->inflight_ipe[if_slot].ipe_in_w    = (uint16_t)hw->tp10_layout.width;
+    hw->inflight_ipe[if_slot].ipe_in_h    = (uint16_t)hw->tp10_layout.height;
     if (target->is_still != 0U) {
         hw->still_tone_req = target->tone;
         hw->still_tone_out = linear ? (uint8_t)(curve | (anr_off ? QCOM_CAM_STILL_TONE_NR_OFF : 0U)) : 0U;
         hw->still_linear  += linear ? 1U : 0U;
+        hw->still_tone_why = why;
+        hw->still_fmt      = target->pixel_format;
+        hw->still_in[0]    = (uint16_t)hw->tp10_layout.width;
+        hw->still_in[1]    = (uint16_t)hw->tp10_layout.height;
+        hw->still_out[0]   = (uint16_t)target->width;
+        hw->still_out[1]   = (uint16_t)target->height;
     }
     hw->inflight_ipe_scratch[if_slot]     = is_scratch ? 1U : 0U;
     hw->inflight_ipe_tp10_slot[if_slot]   = (uint8_t)tp10_slot;
