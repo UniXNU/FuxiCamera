@@ -357,7 +357,9 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_IPC_ENDPOINT_SET2         = 0x300CU,
     FUXI_CISP_CMD_MULTICAM_SESSION_CREATE   = 0x3400U,
     FUXI_CISP_CMD_MULTICAM_SESSION_DESTROY  = 0x3401U, /* Exact V57AP SEL 69 opcode! */
-    FUXI_CISP_CMD_MULTICAM_GROUP_MASTER_CFG = 0x3406U, /* 88 B: SetGroupMasterConfiguration (+0x0c u8 primary_ch) */
+    /* 88 B: SetGroupMasterConfiguration (H16ISP 0x24ec0a504): +0x0c u8 primary_ch, +0x14 u8 count of secondary cameras,
+     * +0x18 records of 16 B: +0x00 u8 ch, +0x04 u32 outputs off, +0x08 u32 frame rate ratio, +0x0c u8 time machine */
+    FUXI_CISP_CMD_MULTICAM_GROUP_MASTER_CFG = 0x3406U,
     FUXI_CISP_CMD_MULTICAM_POOL_CFG_3408    = 0x3408U, /* 20 B: +0x08 u16 grp, +0x0a u16 mask */
     FUXI_CISP_CMD_MULTICAM_SHARED_POOL_GET  = 0x3409U, /* 52 B (0x34): GetSharedRawBufferPoolInfo */
     FUXI_CISP_CMD_GDC_CALIBRATION_GET       = 0x7002U, /* GetGeometricDistortionCalibration (0x1118 B) */
@@ -879,6 +881,8 @@ typedef struct FuxiH16ChState {
     uint32_t         max_fps_q8;         /* Last 0x0208 max FPS (Q24.8) */
     uint32_t         min_fps_q8;         /* Last 0x020a min FPS (Q24.8) */
     uint32_t         frame_skip;         /* Last 0x013c ratio */
+    uint32_t         secondary_ratio;    /* 0x3406 PrimaryToSecondaryFrameRateRatio; 0 for the primary camera */
+    uint8_t          outputs_off;        /* 0x3406 StreamingOutputsEnabled = false: statistics only */
 
     /* AF state */
     uint16_t         af_mode;            /* 0x8409: 0=WeightedSum, 1=Matrix */

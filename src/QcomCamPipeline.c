@@ -4802,7 +4802,7 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
         const uint32_t skip = __atomic_load_n(&hw->frame_skip, __ATOMIC_ACQUIRE);
         if (busy) {
             hw->ipe_busy_drops++;
-        } else if (skip > 1U && still == 0U && (frame % skip) != 0U) {
+        } else if (skip > 1U && still == 0U && (skip == QCOM_CAM_FRAME_SKIP_ALL || (frame % skip) != 0U)) {
             hw->skipped_frames++;
         } else {
             QcomCamZeroCopyTarget tgt;

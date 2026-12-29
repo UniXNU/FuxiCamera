@@ -1833,6 +1833,43 @@ static void ctrl_store_prop(FuxiH16ChState *cs, uint32_t prop_id, uint32_t val)
     cs->props[idx].valid   = 1U;
 }
 
+/* Frames of the channel that are delivered. In a group with the telephoto CMCapture pairs the primary camera with the first
+ * other camera that has the same capture ID (0x1b04da780), so a camera whose outputs iOS turned off must stay silent. */
+static void ctrl_apply_frame_skip(FuxiH16Controller *ctrl, uint32_t ch, uint32_t stream_idx)
+{
+    const FuxiH16ChState *cs = &ctrl->ch[ch];
+    uint32_t skip = cs->frame_skip;
+    if (cs->secondary_ratio > skip) skip = cs->secondary_ratio;
+    if (cs->outputs_off != 0U) skip = QCOM_CAM_FRAME_SKIP_ALL;
+    if (ctrl->ops.set_frame_skip != NULL) (void)ctrl->ops.set_frame_skip(ctrl->ops.ctx, stream_idx, skip);
+}
+
+static void ctrl_clear_secondary_config(FuxiH16Controller *ctrl, uint32_t ch_mask)
+{
+    for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; ++c) {
+        if ((ch_mask & (1U << c)) == 0U) continue;
+        ctrl->ch[c].secondary_ratio = 0U;
+        ctrl->ch[c].outputs_off     = 0U;
+    }
+}
+
+/* 0x3406: SynchronizedStreamsSecondaryStreamConfiguration of the cameras beside the primary one */
+static void ctrl_apply_group_config(FuxiH16Controller *ctrl, uint32_t gmask, uint32_t pri_ch, const uint8_t *buf, uint32_t size)
+{
+    if ((gmask & (1U << FUXI_H16_CH_REAR_TELE)) == 0U || size < 0x18U) return;
+    ctrl_clear_secondary_config(ctrl, gmask);
+    for (uint32_t i = 0U; i < (uint32_t)buf[0x14U] && 0x18U + (i + 1U) * 16U <= size; ++i) {
+        const uint8_t *rec = buf + 0x18U + i * 16U;
+        const uint32_t c   = rec[0];
+        if (c >= FUXI_H16_MAX_CHANNELS || c == pri_ch || (gmask & (1U << c)) == 0U) continue;
+        ctrl->ch[c].outputs_off     = (rd_u32(rec, 0x04U) != 0U) ? 1U : 0U;
+        ctrl->ch[c].secondary_ratio = rd_u32(rec, 0x08U);
+    }
+    for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; ++c) {
+        if ((gmask & (1U << c)) != 0U) ctrl_apply_frame_skip(ctrl, c, ctrl->ch[c].backing_stream);
+    }
+}
+
 static void ctrl_sync_state_to_stream(FuxiH16Controller *ctrl, uint32_t ch, uint32_t stream_idx)
 {
     const FuxiH16ChState *cs = &ctrl->ch[ch];
@@ -1842,9 +1879,7 @@ static void ctrl_sync_state_to_stream(FuxiH16Controller *ctrl, uint32_t ch, uint
     if (ctrl->ops.set_eis_enable != NULL) {
         (void)ctrl->ops.set_eis_enable(ctrl->ops.ctx, stream_idx, cs->eis_enabled ? 1 : 0);
     }
-    if (ctrl->ops.set_frame_skip != NULL) {
-        (void)ctrl->ops.set_frame_skip(ctrl->ops.ctx, stream_idx, cs->frame_skip);
-    }
+    ctrl_apply_frame_skip(ctrl, ch, stream_idx);
     if (ctrl->ops.set_ae_auto != NULL) {
         (void)ctrl->ops.set_ae_auto(ctrl->ops.ctx, stream_idx, cs->ae_enabled ? 1 : 0);
     }
@@ -2134,6 +2169,7 @@ int32_t fuxi_h16_ctrl_create_multicam(FuxiH16Controller *ctrl, const FuxiH16Mult
     if (!fuxi_h16_build_multicam_create(in, &cmd)) {
         return FUXI_H16_RC_BAD_ARGUMENT;
     }
+    ctrl_clear_secondary_config(ctrl, 0xFFFFFFFFU);
     ctrl->multicam_active     = 1U;
     ctrl->multicam_union_mask = cmd.union_mask;
     ctrl->multicam_num_groups = cmd.num_groups;
@@ -2169,6 +2205,7 @@ int32_t fuxi_h16_ctrl_destroy_multicam(FuxiH16Controller *ctrl)
     if (ctrl == NULL) return FUXI_H16_RC_BAD_ARGUMENT;
     if (!ctrl->powered_on) return FUXI_H16_RC_NO_POWER;
     if (ctrl->streaming_mask != 0U) return FUXI_H16_RC_NO_RESOURCES;
+    ctrl_clear_secondary_config(ctrl, 0xFFFFFFFFU);
     ctrl->multicam_active     = 0U;
     ctrl->multicam_union_mask = 0U;
     ctrl->multicam_num_groups = 0U;
@@ -4190,7 +4227,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
          * three rear cameras the IPE depends on it: a full frame takes about 11 ms of the 33 ms. */
         if (cs != NULL && size >= 16U && ctrl->tele_enabled != 0U) {
             cs->frame_skip = rd_u32(buf, 0x0CU);
-            if (ctrl->ops.set_frame_skip != NULL) (void)ctrl->ops.set_frame_skip(ctrl->ops.ctx, st, cs->frame_skip);
+            ctrl_apply_frame_skip(ctrl, ch, st);
         }
         break;
     case FUXI_CISP_CMD_SYNC_PRIMARY_013A: /* 0x013a (16 B: +0x08 u32 primary_ch, +0x0c u32 primary_ch) */
@@ -4222,6 +4259,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
                 for (uint32_t g = 0U; g < 3U; ++g) {
                     if ((ctrl->multicam_group_masks[g] & (1U << pri_ch)) != 0U) {
                         ctrl->multicam_group_primary[g] = (uint8_t)pri_ch;
+                        ctrl_apply_group_config(ctrl, ctrl->multicam_group_masks[g], pri_ch, buf, size);
                         matched = 1;
                     }
                 }
@@ -4445,7 +4483,7 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
             int lowest_set = 0;
             for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; ++c) {
                 if ((active_mask & (1U << c)) != 0U) {
-                    sync_cnt++;
+                    if (c == ch || ctrl->ch[c].outputs_off == 0U) sync_cnt++;
                     if (!lowest_set) { lowest_ch = c; lowest_set = 1; }
                 }
             }
@@ -4462,7 +4500,7 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
                 uint32_t next_seq = (gseq >= 0x00FFFFFEU) ? 1U : (gseq + 1U);
                 uint32_t max_peer = 0U;
                 for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; ++c) {
-                    if (c != ch && (active_mask & (1U << c)) != 0U) {
+                    if (c != ch && (active_mask & (1U << c)) != 0U && ctrl->ch[c].outputs_off == 0U) {
                         if (ctrl->ch[c].last_sync_seq > max_peer) {
                             max_peer = ctrl->ch[c].last_sync_seq;
                         }
