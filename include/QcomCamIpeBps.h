@@ -593,6 +593,7 @@ typedef struct QcomCamIpeIqParams {
     uint8_t         ica_enable;
     uint8_t         ica_rotation_en; /* 1 when roll_deg == 90 or 270 */
     uint8_t         ica_grid_geom;   /* HW enum 0=35x27, 1=67x51 */
+    uint8_t         linear;          /* Still frame for a client that does colour and tone itself: no 2D LUT, CS, SCE */
     uint16_t        asf_raw_l1_gain_q8; /* Raw Chromatix L1 gain before 0.45x Wide/Ultra override */
     uint16_t        asf_coring_thr;
     int16_t         asf_clamp_pos;
@@ -726,6 +727,8 @@ typedef struct QcomCamStripingCfg {
     uint8_t  ubwc_output;     /* 1 = align bus boundaries to 16 px (UBWC tile safety) */
     uint32_t lnr_scale[2];    /* ANR radial scale x, y (IPE table QCOM_CAM_IPE_IQ_LNR); 0 = the 1920x1440 capture */
     uint8_t  radius_by_size;  /* ASF radius scale: 1 = from the output size, 0 = the 1920x1440 capture */
+    uint8_t  linear;          /* Stripes with LTM and ASF off (QcomCamIpeLinearStripes.h) */
+    uint8_t  anr_off;         /* with linear: noise reduction off as well */
 } QcomCamStripingCfg;
 
 /* ============================================================================
@@ -879,6 +882,10 @@ int      qcom_cam_ipe_build_config_io(const QcomCamIpeMultiOutCfg *cfg, QcomCamI
 /* 1 when the IPE can fill an out_w x out_h surface from an in_w x in_h input. Reduction always works; a larger
  * surface needs the stripes of the official library (QcomCamIpeStillStripes.h). */
 int      qcom_cam_ipe_output_supported(uint32_t in_w, uint32_t in_h, uint32_t out_w, uint32_t out_h, uint32_t format);
+/* 1 when the same surface can be filled with LTM and ASF off, which linear still frames need */
+int      qcom_cam_ipe_linear_supported(uint32_t in_w, uint32_t in_h, uint32_t out_w, uint32_t out_h, uint32_t format);
+/* GAMMA151 knots from the curve of the IFE (qcom_cam_ife780_pack_gamma151_lut) to the square root of the linear light */
+void     qcom_cam_ipe_gamma_sqrt_knots(QcomCamSensorId sensor_id, uint16_t out_knots[257]);
 int      qcom_cam_ipe_build_iq_blob(const QcomCamIpeIqParams *params, const QcomCamIpeMultiOutCfg *mo,
                                     QcomCamIpeIqSettingsBlob *out_blob);
 int      qcom_cam_ipe_build_frame_process(const QcomCamIpeMultiOutCfg *mo,
