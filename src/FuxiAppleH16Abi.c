@@ -4399,9 +4399,7 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
         ctrl_output_rect(frame, part, snap.out_width, snap.out_height, snap.crop);
         ctrl_output_rect(frame, part, sec_w, sec_h, snap.sec_crop);
     }
-    /* The zoom contained in the image. CMCapture crops the rest itself (0x1b04dac04 multiplies this value by
-     * BaseZoomFactor). Only the 2x readout of the wide sensor enlarges; the outputs cover the whole frame. */
-    snap.zoom_q8           = (cs->active_mode == QCOM_CAM_MODE_STILL_2X_ISZ) ? FUXI_H16_ZOOM_2X_ISZ_Q8 : FUXI_H16_ZOOM_1X_Q8;
+    snap.zoom_q8           = cs->zoom_q8;
     snap.af_mode           = cs->af_mode;
     snap.ae_metering_mode  = (uint16_t)cs->ae_metering_mode;
     snap.color_bias[0]     = cs->color_bias[0];
