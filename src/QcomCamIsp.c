@@ -629,6 +629,13 @@ uint8_t qcom_cam_chromatix_ae_sat_upper8(QcomCamSensorId id, uint32_t lux_idx, u
     return (uint8_t)clamp_u32(uhi - (((uhi - ulo) * s) >> 8), 80U, 240U);
 }
 
+uint32_t qcom_cam_chromatix_ae_sat_min_q8(QcomCamSensorId id, uint32_t lux_idx)
+{
+    const QcomCamAeSatMinPt *p = kChromatixAeSatMin[sensor_idx(id)];
+    const TrigSel t = trig_select(p, sizeof(p[0]), 4U, (int32_t)lux_idx, 0);
+    return trig_lerp_u32(p[t.i0].min_q8, p[t.i1].min_q8, t.w1_q16);
+}
+
 void qcom_cam_chromatix_ae_dark_floor(QcomCamSensorId id, uint32_t lux_idx,
                                       uint16_t *out_floor_q4, uint8_t *out_ceil)
 {

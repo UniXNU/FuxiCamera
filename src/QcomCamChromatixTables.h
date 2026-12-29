@@ -936,6 +936,20 @@ static const QcomCamAeSatPrevTable kChromatixAeSatPrev[QCOM_CAM_SENSOR_COUNT] QC
     } },
 };
 
+/* Smallest highlight ratio to the frame target (AdjRatioStart of SatPrevSA) */
+typedef struct QcomCamAeSatMinPt {
+    uint16_t lux_lo;
+    uint16_t lux_hi;
+    uint16_t min_q8;
+} QcomCamAeSatMinPt;
+
+static const QcomCamAeSatMinPt kChromatixAeSatMin[QCOM_CAM_SENSOR_COUNT][4] QCOM_CAM_RO_DATA = {
+    [QCOM_CAM_REAR_MAIN]  = { { 0U, 75U, 77U }, { 85U, 415U, 77U }, { 435U, 515U, 141U }, { 535U, 1000U, 115U } },
+    [QCOM_CAM_FRONT]      = { { 0U, 220U, 205U }, { 240U, 460U, 166U }, { 480U, 560U, 141U }, { 580U, 1000U, 115U } },
+    [QCOM_CAM_REAR_ULTRA] = { { 0U, 80U, 77U }, { 90U, 420U, 77U }, { 440U, 520U, 141U }, { 540U, 1000U, 115U } },
+    [QCOM_CAM_REAR_TELE]  = { { 0U, 83U, 77U }, { 93U, 423U, 77U }, { 443U, 523U, 141U }, { 543U, 1000U, 115U } },
+};
+
 /* 22. Dark-region shadow floor guard (DarkPrevSA, floor in Q4 linear 0..255) */
 static const QcomCamAeDarkPrevTable kChromatixAeDarkPrev[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
     /* QCOM_CAM_REAR_MAIN: IMX800 */

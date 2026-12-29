@@ -2353,8 +2353,12 @@ int qcom_cam_ae_step_unified(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256
     const uint32_t y_safe   = y_tgt;
     const uint32_t adrc_max = qcom_cam_isp_adrc_max_q8(ae->sensor_id, ae->lux_idx);
     const uint32_t sat_upper = qcom_cam_chromatix_ae_sat_upper8(ae->sensor_id, ae->lux_idx, sat_ratio_q10);
-    if (ae->ev_bias_q8 <= 0 && p98_eff > sat_upper && p98_eff > 0U) {
-        uint32_t sat_tgt = (y_tgt * sat_upper) / p98_eff;
+    if (ae->ev_bias_q8 <= 0 && p98_eff > 0U) {
+        /* Frame luma at which the highlights reach their bound (AdjRatioFrameSATarget: bound over measured highlights
+         * times measured frame luma over target). Both measurements follow the exposure, the result does not. */
+        uint32_t sat_tgt = (y_w * sat_upper + p98_eff / 2U) / p98_eff;
+        const uint32_t sat_min = (y_safe * qcom_cam_chromatix_ae_sat_min_q8(ae->sensor_id, ae->lux_idx) + 128U) >> 8;
+        if (sat_tgt < sat_min) sat_tgt = sat_min;
         uint16_t dark_floor_q4 = 104U;
         uint8_t  dark_ceil = 70U;
         qcom_cam_chromatix_ae_dark_floor(ae->sensor_id, ae->lux_idx, &dark_floor_q4, &dark_ceil);
