@@ -3168,11 +3168,12 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         const uint32_t herr = live ? qcom_cam_vcm_read_hall_ex(&gCam.pipe.ops, s.sensor_id, s.af.vcm_data_bits, &hall)
                                    : 0xFFFFu;
         uint32_t pos = static_cast<uint32_t>(snprintf(out, cap,
-            "st=%u live=%d phase=%u auto=%u cont=%u now=%u dac=%u hall=%u(err=%#x) inf=%u macro=%u best=%u\n"
+            "st=%u live=%d phase=%u auto=%u cont=%u now=%u dac=%u hall=%u(err=%#x) inf=%u macro=%u best=%u cm=%u\n"
             "roi src=%u %u,%u %ux%u score=%llu best_score=%llu locked=%llu luma=%u frames=%u\n"
             "caf=%u pd=%u ring=%u pd_frames=%u valid=%u conf=%u/%u raw=%d corr=%d dcc=%d delta=%d ref=%d sign=%d/%u us=%u\n",
             st, live ? 1 : 0, static_cast<unsigned>(s.af.phase), s.af.auto_enabled, s.af.continuous, s.af.now_active,
             s.af.cur_dac, hall, herr, s.af.inf_dac, s.af.macro_dac, s.af.best_dac,
+            qcom_cam_af_distance_cm_q8(&s.af, s.af.cur_dac) / 256u,
             static_cast<unsigned>(s.af.roi.source), s.af.roi.x_q16, s.af.roi.y_q16, s.af.roi.w_q16, s.af.roi.h_q16,
             static_cast<unsigned long long>(s.af.last_score), static_cast<unsigned long long>(s.af.best_score),
             static_cast<unsigned long long>(s.af.locked_score), s.last_metrics.avg_luma10, s.hw.ife_frames,
