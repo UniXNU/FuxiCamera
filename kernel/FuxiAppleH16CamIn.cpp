@@ -1555,6 +1555,11 @@ class AppleH16CamIn : public IOService {
                                    : 0U;
 
         /* Fill paired 79-slot META/STILL_META (small CPU struct ONLY — ZERO pixel touches!). */
+        if (job.is_still) {
+            IOLog("[fuxi-h16] still done status=%d seq=%u meta=%d surf=%d va=%d len=%llu id=%u pool=%#x px=%ux%u pool=%#x\n", status, seq,
+                  job.has_meta, job.meta_surface != nullptr, job.meta_va != nullptr, static_cast<unsigned long long>(job.meta_len),
+                  job.meta_surface_id, job.meta_pool_id, job.px_w, job.px_h, job.px_pool_id);
+        }
         if (job.has_meta && job.meta_surface) {
             if (status == 0) {
                 fillMetaSurface(job.channel, seq, job.is_still, job.px_w, job.px_h,
