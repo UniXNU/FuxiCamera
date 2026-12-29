@@ -886,6 +886,15 @@ static int pipeline_emit_golden_replay_cdm(QcomCamPipeline *p, uint32_t idx,
     return 0;
 }
 
+/* The next command buffer of a start goes behind the submitted one, as the official driver gives every BL its own memory
+ * (cam_hw_cdm_submit_bl): the engine may still read the earlier one. */
+static void pipeline_cdm_advance(const QcomCamCdmBuf *buf, uint32_t **words, uint32_t *iova, uint32_t *cap)
+{
+    *words += buf->len_words;
+    *iova  += buf->len_words * 4U;
+    *cap   -= buf->len_words;
+}
+
 static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
                                             int is_initial,
                                             const QcomCamZeroCopyTarget *disp_target,
@@ -1010,8 +1019,9 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
                                                         ? (is_sec ? &fd_plan.right : &fd_plan.left)
                                                         : NULL;
 
+        uint32_t  cap   = hw->bufs.cdm_cap_words;
         QcomCamCdmBuf cbuf;
-        qcom_cam_cdm_buf_init(&cbuf, words, hw->bufs.cdm_cap_words);
+        qcom_cam_cdm_buf_init(&cbuf, words, cap);
 
         QcomCamIfe780PipeCfg pcfg;
         pipe_zero(&pcfg, sizeof(pcfg));
@@ -1102,7 +1112,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             for (uint32_t stg = 0U; stg < 3U; stg++) {
                 const uint32_t stage_bit = (1U << stg);
                 const uint8_t cookie = (uint8_t)(0xB1U + stg);
-                qcom_cam_cdm_buf_init(&cbuf, words, hw->bufs.cdm_cap_words);
+                qcom_cam_cdm_buf_init(&cbuf, words, cap);
                 rc = qcom_cam_ife780_emit_pipeline_cdm_stages(&cbuf, &hw->route, &pcfg,
                                                               stage_bit, is_sec, 0, 1, cookie);
                 if (rc != 0) return rc;
@@ -1130,10 +1140,11 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
                            cusr);
                 if (rc != 0) return rc;
                 hw->cdm_submits++;
+                pipeline_cdm_advance(&cbuf, &words, &iova, &cap);
             }
 
             /* BL4: BUS_WR WMs (VIDEO_FULL UBWC TP10 / DISPLAY_FULL + FD_Y8) */
-            qcom_cam_cdm_buf_init(&cbuf, words, hw->bufs.cdm_cap_words);
+            qcom_cam_cdm_buf_init(&cbuf, words, cap);
             rc = qcom_cam_cdm_emit_change_base(&cbuf, core->ife_cam_base);
             if (rc != 0) return rc;
         } else {
@@ -1275,7 +1286,8 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             hw->cdm_submits++;
 
             /* BL5: Hardware 3A/AFD/CAF10/LTM stats + BUS_WR comp_groups */
-            qcom_cam_cdm_buf_init(&cbuf, words, hw->bufs.cdm_cap_words);
+            pipeline_cdm_advance(&cbuf, &words, &iova, &cap);
+            qcom_cam_cdm_buf_init(&cbuf, words, cap);
             rc = qcom_cam_cdm_emit_change_base(&cbuf, core->ife_cam_base);
             if (rc != 0) return rc;
         }
@@ -1419,7 +1431,8 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             hw->cdm_submits++;
 
             /* BL6: Atomic CSID_RUP_AUP_CMD = 0x00010001 + inline GEN_IRQ */
-            qcom_cam_cdm_buf_init(&cbuf, words, hw->bufs.cdm_cap_words);
+            pipeline_cdm_advance(&cbuf, &words, &iova, &cap);
+            qcom_cam_cdm_buf_init(&cbuf, words, cap);
         }
 
         /* Atomic CSID_RUP_AUP_CMD = 0x00010001 on per-frame updates (is_initial == 0).
