@@ -2255,10 +2255,10 @@ static uint32_t ae_meter_grid16(const QcomCamAeState *ae, const uint8_t grid[256
     return (w_den > 0ULL) ? (uint32_t)((w_sum + (w_den >> 1)) / w_den) : 0U;
 }
 
-int qcom_cam_ae_step_unified(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256],
-                             uint32_t p05_luma8, uint32_t p98_luma8,
-                             uint32_t sat_ratio_q10, uint32_t frame_seq,
-                             QcomCamAeDecision *out_dec)
+static int ae_step_frame(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256],
+                         uint32_t p05_luma8, uint32_t p98_luma8,
+                         uint32_t sat_ratio_q10, uint32_t frame_seq,
+                         QcomCamAeDecision *out_dec)
 {
     if (!ae || !ae_grid_luma8 || ae->max_lines == 0U) return 0;
 
@@ -2514,6 +2514,37 @@ int qcom_cam_ae_step_unified(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256
         out_dec->measured_luma8     = y_w;
     }
     return hw_changed;
+}
+
+/* Settled exposure as reported to the autofocus (RunConvSettle, com.qti.stats.aecxcore.so 0x47ff4..0x48614): the
+ * new exposure stays within 2 exposure indices, 1.03 each, of that of the frame for more than a number of frames. The
+ * number is that of aecxdbconvsettle by lux index and frame rate, equal for both cameras. */
+static void ae_update_steady(QcomCamAeState *ae)
+{
+    const uint64_t cmd = (uint64_t)ae->cur_lines * ae->cur_gain_q8 * ae->cur_isp_dgain_q8;
+    const uint64_t app = (uint64_t)ae->applied_lines * ae->applied_gain_q8 * ae->applied_isp_dgain_q8;
+    const uint64_t lo = (cmd < app) ? cmd : app, hi = (cmd < app) ? app : cmd;
+    if (lo == 0ULL || hi / 10609ULL > lo / 10000ULL) {
+        ae->steady     = 0U;
+        ae->steady_cnt = 0U;
+        return;
+    }
+    const uint64_t frame_ns = (uint64_t)ae->max_lines * (ae->line_time_ns ? ae->line_time_ns : 10000U);
+    uint32_t limit = (frame_ns <= 50000000ULL) ? 3U : (frame_ns <= 66666667ULL) ? 4U : 5U; /* 20 and 15 fps */
+    if (ae->lux_idx >= 400U)     limit = 5U;
+    else if (ae->lux_idx > 350U) limit += (5U - limit) * (ae->lux_idx - 350U) / 50U;
+    if (ae->steady_cnt < 255U) ae->steady_cnt++;
+    ae->steady = (ae->steady_cnt > limit) ? 1U : 0U;
+}
+
+int qcom_cam_ae_step_unified(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256],
+                             uint32_t p05_luma8, uint32_t p98_luma8,
+                             uint32_t sat_ratio_q10, uint32_t frame_seq,
+                             QcomCamAeDecision *out_dec)
+{
+    const int rc = ae_step_frame(ae, ae_grid_luma8, p05_luma8, p98_luma8, sat_ratio_q10, frame_seq, out_dec);
+    if (ae && ae_grid_luma8 && ae->max_lines != 0U) ae_update_steady(ae);
+    return rc;
 }
 
 int qcom_cam_ae_step_from_hw_be(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256],
@@ -3417,11 +3448,21 @@ static uint16_t af_distance_to_dac(const QcomCamAfState *af, uint32_t cm_q8)
                                                                  (near_q24 - far_q24)));
 }
 
-/* The first search of a stream starts once the exposure has settled (af_process_frame, com.qti.stats.af.so 0x407b0..
- * 0x40e44). */
+/* The first search of a stream starts at once on a dual pixel sensor with phase data, and once the exposure has settled
+ * otherwise (af_process_frame, com.qti.stats.af.so 0x40794..0x407cc). That wait has no limit: the tuning files hold neither
+ * NoWaitForAECSettledDown (0x309e8) nor AECInfoOverrideControl (0x31a7c). */
 static int af_awaits_launch(const QcomCamAfState *af)
 {
-    return af->first_run && !af->ae_settled && af->phase != QCOM_CAM_AF_LOCKED;
+    return af->first_run && af->launch_wait && !af->ae_settled && af->phase != QCOM_CAM_AF_LOCKED;
+}
+
+/* A search that starts with the lens where the last stream parked it begins at the start position */
+static void af_take_start(QcomCamAfState *af)
+{
+    if (af->start_dac == 0U) return;
+    af->cur_dac   = af->start_dac;
+    af->best_dac  = af->start_dac;
+    af->start_dac = 0U;
 }
 
 /* Position without any focus information: default_pos of af_core_focus_mode (com.qti.stats.af.so 0x1e0f8), equal to
@@ -3529,25 +3570,23 @@ void qcom_cam_af_init(QcomCamAfState *af, QcomCamSensorId id, const QcomCamEepro
 
 /* Lens position at the start of a stream: the distance the other camera is focused at, or the default position
  * (af_process_frame, com.qti.stats.af.so 0x40538..0x405dc). */
-void qcom_cam_af_stream_start(QcomCamAfState *af, uint32_t peer_cm_q8)
+void qcom_cam_af_stream_start(QcomCamAfState *af, uint32_t peer_cm_q8, int use_pdaf)
 {
     if (!af || !af->has_vcm) return;
     af->first_run    = 1U;
     af->ae_settled   = 0U;
     af->temp_restart = 1U;
-    if (!af->auto_enabled) return;
+    /* PDAF 0x28 of the tuning files marks the dual pixel sensor: 1 for IMX800, 0 for S5K3K1 */
+    af->launch_wait  = (af->sensor_id == QCOM_CAM_REAR_MAIN && use_pdaf) ? 0U : 1U;
     const uint16_t peer = af_distance_to_dac(af, peer_cm_q8);
-    af->cur_dac  = peer ? peer : af_default_dac(af);
-    af->best_dac = af->cur_dac;
+    af->start_dac = peer ? peer : af_default_dac(af);
+    if (af->auto_enabled || af->phase != QCOM_CAM_AF_MANUAL) af_take_start(af);
 }
 
 void qcom_cam_af_set_exposure(QcomCamAfState *af, const QcomCamAeState *ae, uint32_t gain_q8)
 {
     if (!af || !ae) return;
-    /* Also settled when the exposure is held or has reached its limit: the commanded one is then that of the frame */
-    af->ae_settled = (ae->settled || ae->locked || ae->manual_mode || !ae->auto_enabled ||
-                      (ae->measured_luma8 > 0U && ae->applied_lines == ae->cur_lines && ae->applied_gain_q8 == ae->cur_gain_q8 &&
-                       ae->applied_isp_dgain_q8 == ae->cur_isp_dgain_q8)) ? 1U : 0U;
+    af->ae_settled = (ae->steady || ae->locked || ae->manual_mode || !ae->auto_enabled) ? 1U : 0U;
     af->ae_error   = (uint16_t)u32_abs_diff(ae->measured_luma8, ae->target_luma8);
     af->gain_q8    = gain_q8 ? gain_q8 : 256U;
     /* 2^BV = (N^2 / t) / (S / 3.125), f-number and ISO at gain 1 of the sensor module */
@@ -4003,6 +4042,7 @@ void qcom_cam_af_trigger(QcomCamAfState *af)
     af->ae_ready_cnt    = 0U;
     af->verify_zero_dac = -1;
     af->phase           = QCOM_CAM_AF_COARSE_SWEEP;
+    af_take_start(af);
     if (af->ae_settled) {
         scan_begin(af);
     } else {
@@ -4018,6 +4058,8 @@ void qcom_cam_af_trigger_hybrid(QcomCamAfState *af, int use_pdaf)
         qcom_cam_af_trigger(af);
         return;
     }
+    af_take_start(af);
+    scan_clear(&af->scan);
     af->auto_enabled        = 1U;
     af->phase               = QCOM_CAM_AF_PDAF_JUMP_1;
     af->check               = 0U;
@@ -4161,6 +4203,7 @@ uint16_t qcom_cam_af_set_manual(QcomCamAfState *af, uint16_t dac)
     af->auto_enabled = 0U;
     af->continuous   = 0U;
     af->now_active   = 0U;
+    af->start_dac    = 0U;
     af->phase        = QCOM_CAM_AF_MANUAL;
     af->cur_dac      = dac;
     af->best_dac     = dac;
