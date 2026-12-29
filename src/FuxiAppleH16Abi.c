@@ -905,6 +905,17 @@ int fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConf
     return 1;
 }
 
+void fuxi_h16_sensor_config_ev_bracket(FuxiH16SensorConfig *sc)
+{
+    if (sc == NULL) return;
+    uint8_t *b = (uint8_t *)(void *)sc;
+    /* The Photo format of the rear cameras: 4224x3024 at 60 fps with a short exposure of the full size */
+    if (rd_u16(b, 0x00U) != 4224U || rd_u16(b, 0x02U) != 3024U || rd_u32(b, 0x0CU) != (60U << 8) ||
+        rd_u16(b, 0x92U) != 1U) return;
+    wr_u16(b, 0x90U, 0U);                          /* SIFREnabled */
+    wr_u16(b, 0x92U, 0U);                          /* SIFRBinningFactor */
+}
+
 uint16_t fuxi_h16_fill_sensor_config_cmd(uint32_t ch, uint32_t cfg_idx, uint32_t probed,
                                          uint8_t *buf, uint32_t size)
 {
@@ -1566,6 +1577,7 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u16(s2, 0x0694U, snap->t3a.ae_manual ? 1U : 0U);
         wr_u32(s2, 0x06ACU, snap->exp_bias_tag);
         wr_u32(s2, 0x06B0U, snap->manual_ae_tag);
+        wr_i16(s2, 0x06B4U, snap->bracket_bias_q8); /* BracketedExposureBias, a part of ExposureBias (0x24ebdc410) */
         wr_u32(s2, 0x06C8U, shutter_us);
         wr_u16(s2, 0x06CCU, again_q8);
         wr_u16(s2, 0x06CEU, (uint16_t)(idgain_q8 & 0xFFFFU));
@@ -2363,6 +2375,7 @@ static void ctrl_begin_stills(FuxiH16Controller *ctrl, uint32_t ch, const uint8_
     for (uint32_t i = 0U; i < count; i++) {
         const uint32_t rec = (i < pre) ? 0U : ((uint32_t)cs->still_rec_first + i - pre);
         frames[i].tone = (rec < cs->still_rec_cnt) ? cs->still_rec_tone[rec] : 0U;
+        cs->still_bias_q8[i] = frames[i].bias_q8;
     }
     cs->still_pending_frames = (uint16_t)count;
     cs->still_use_flash      = (cs->strobe_armed || cs->flash_armed) ? 1U : 0U;
@@ -2967,6 +2980,9 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             const uint32_t cfg_idx = rd_u32(buf, 12U);
             const uint32_t probed  = ctrl_ch_probed(ctrl, ch, NULL) ? 1U : 0U;
             cisp_status = fuxi_h16_fill_sensor_config_cmd(ch, cfg_idx, probed, buf, size);
+            if (cisp_status == FUXI_H16_CISP_STATUS_OK && ctrl->ev_bracket != 0U) {
+                fuxi_h16_sensor_config_ev_bracket((FuxiH16SensorConfig *)(void *)(buf + 0x10U));
+            }
         } else {
             cisp_status = FUXI_H16_CISP_STATUS_ERROR;
             cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
@@ -4085,6 +4101,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             cs->still_use_flash      = (cs->strobe_armed || cs->flash_armed) ? 1U : 0U;
             cs->bracketing_total     = (cnt > 255U) ? 255U : (uint8_t)cnt;
             cs->bracketing_idx       = 0U;
+            memset(cs->still_bias_q8, 0, sizeof(cs->still_bias_q8));
             ctrl_apply_capture_path_tuning(ctrl, ch);
         }
         break;
@@ -4553,6 +4570,9 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
         snap.bracketing_active = snap.bracketing_pre ? 0U : 1U;
         snap.bracketing_count  = snap.bracketing_pre ? 0U : (uint8_t)(cs->bracketing_idx - pre);
         snap.bracketing_last   = ((uint32_t)cs->bracketing_idx + 1U >= (uint32_t)cs->bracketing_total) ? 1U : 0U;
+        if (ctrl->ev_bracket != 0U && cs->bracketing_idx < QCOM_CAM_STILL_FRAMES) {
+            snap.bracket_bias_q8 = cs->still_bias_q8[cs->bracketing_idx];
+        }
     }
 
     if (ctrl->ops.get_3a_telemetry != NULL) {

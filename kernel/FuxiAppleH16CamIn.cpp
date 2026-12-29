@@ -1739,6 +1739,8 @@ public:
         ops.read_motion        = opsReadMotion;
 
         fuxi_h16_ctrl_init(fCtrl, plat_id, tele_override, &ops);
+        unsigned bracket_arg = 0U;
+        fCtrl->ev_bracket = (PE_parse_boot_argn("h16-bracket", &bracket_arg, sizeof(bracket_arg)) && bracket_arg != 0U) ? 1U : 0U;
 
         /* SEL 15 +0x14 DT "pre-loaded" and SEL 83 DT "/product/camera/front-auto-focus". */
         fCtrl->preloaded_dt = static_cast<uint8_t>(readDtBoolOrU32(ispNub, "pre-loaded", 0U));
@@ -4027,6 +4029,7 @@ public:
             if (!fuxi_h16_fill_sensor_config(ch, cfg, &sc)) {
                 return recordAndReturn(selector, static_cast<uint8_t>(ch), kIOReturnBadArgument);
             }
+            if (ctrl->ev_bracket != 0U) fuxi_h16_sensor_config_ev_bracket(&sc);
             return recordAndReturn(selector, static_cast<uint8_t>(ch), writeArgsStructOut(args, &sc, sizeof(sc)));
         }
         case 34U: /* GetISPVersion */

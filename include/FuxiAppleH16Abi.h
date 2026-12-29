@@ -782,6 +782,7 @@ typedef struct FuxiH16MetaSnapshot {
     uint8_t               bracketing_active;
     uint8_t               bracketing_count;
     uint8_t               bracketing_last;
+    int16_t               bracket_bias_q8;  /* EV asked for this frame of a bracket */
     uint8_t               bracketing_pre;
     uint8_t               sync_is_primary;  /* Slot 0 +0x153: SynchronizedStreamsIsPrimaryStream */
     uint32_t              sync_word;        /* Slot 0 +0x1F8: bit31=valid | [27:24]=cnt | [23:0]=CaptureID */
@@ -956,6 +957,7 @@ typedef struct FuxiH16ChState {
     uint8_t          still_rec_cnt;      /* Records of 0x0a3f, index of the first bracketed frame in them */
     uint8_t          still_rec_first;
     uint8_t          still_rec_tone[FUXI_H16_STILL_PARAM_RECS]; /* QCOM_CAM_STILL_TONE_* of every record */
+    int16_t          still_bias_q8[QCOM_CAM_STILL_FRAMES];      /* EV of every frame of the running capture */
     uint8_t          last_flash_fired;
     uint16_t         last_strobe_ma;
     uint16_t         last_strobe_cct;
@@ -985,6 +987,8 @@ typedef struct FuxiH16Controller {
     uint32_t         isp_revision;
     uint32_t         num_channels;
     uint8_t          tele_enabled;       /* Default 0 on plat=0x63, 1 on 0x61/0x62/0x45/0x42 */
+    uint8_t          ev_bracket;         /* Boot argument h16-bracket: the underexposed frame of an HDR photo is a
+                                          * frame of the bracket. Needs the capability files staged with --ev-bracket. */
     uint8_t          tele_too_close;     /* The subject is nearer than the telephoto can focus */
     uint8_t          front_af_dt;        /* SEL 83 DT /product/camera/front-auto-focus */
     uint8_t          preloaded_dt;       /* SEL 15 +0x14 DT /arm-io/isp/pre-loaded */
@@ -1113,6 +1117,8 @@ uint16_t fuxi_h16_fill_ch_info_cmd(uint32_t ch, uint32_t probed, uint32_t chip_i
                                    const QcomCamEepromCal *eeprom, uint8_t *buf, uint32_t size);
 
 int      fuxi_h16_fill_sensor_config(uint32_t ch, uint32_t cfg_idx, FuxiH16SensorConfig *out);
+/* The rear Photo format without a short exposure beside every frame. Other configurations stay as they are. */
+void     fuxi_h16_sensor_config_ev_bracket(FuxiH16SensorConfig *sc);
 uint16_t fuxi_h16_fill_sensor_config_cmd(uint32_t ch, uint32_t cfg_idx, uint32_t probed,
                                          uint8_t *buf, uint32_t size);
 
