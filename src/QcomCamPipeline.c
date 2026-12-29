@@ -478,8 +478,8 @@ static void pipeline_update_lsc(QcomCamPipeline *p, uint32_t idx, int force)
 
 static void pipeline_pack_stream_luts(QcomCamPipeline *p, uint32_t idx)
 {
-    QcomCamStreamState         *s  = &p->streams[idx];
-    const QcomCamStreamHwState *hw = &s->hw;
+    QcomCamStreamState   *s  = &p->streams[idx];
+    QcomCamStreamHwState *hw = &s->hw;
     if (!hw->bufs.lut_va || hw->bufs.lut_bytes < QCOM_CAM_LUT_SLAB_BYTES) return;
 
     uint32_t *grr  = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_LSC_GRR / 4U);
@@ -494,7 +494,9 @@ static void pipeline_pack_stream_luts(QcomCamPipeline *p, uint32_t idx)
     uint32_t *gam_r = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_R / 4U);
     uint32_t *gam_g = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_G / 4U);
     uint32_t *gam_b = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_B / 4U);
-    qcom_cam_ife780_pack_gamma151_lut(s->sensor_id, gam_r);
+    hw->ife_gamma = ((__atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE) & QCOM_CAM_IQ_IFE_GAMMA) != 0U)
+                        ? QCOM_CAM_IFE_GAMMA_OFFICIAL : QCOM_CAM_IFE_GAMMA_DISPLAY;
+    qcom_cam_ife780_pack_gamma151_lut(s->sensor_id, hw->ife_gamma, gam_r);
     memcpy(gam_g, gam_r, IFE780_GAMMA151_DMI_BYTES);
     memcpy(gam_b, gam_r, IFE780_GAMMA151_DMI_BYTES);
     pipe_zero(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_IHIST_ZERO / 4U), 1024U);
@@ -2040,7 +2042,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         uint16_t knots[257];
         const QcomCamTransfer transfer = (QcomCamTransfer)s->isp_cfg.color.transfer;
         if (linear) {
-            qcom_cam_ipe_tone_knots(s->sensor_id, curve, knots);
+            qcom_cam_ipe_tone_knots(s->sensor_id, hw->ife_gamma, curve, knots);
         } else if (transfer != QCOM_CAM_TRANSFER_SDR ||
             (__atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE) & QCOM_CAM_IQ_GAMMA10) != 0U) {
             qcom_cam_isp_gamma_knots(s->sensor_id, transfer, s->ae.lux_idx, knots);

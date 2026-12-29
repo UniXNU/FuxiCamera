@@ -884,8 +884,8 @@ int      qcom_cam_ipe_build_config_io(const QcomCamIpeMultiOutCfg *cfg, QcomCamI
 int      qcom_cam_ipe_output_supported(uint32_t in_w, uint32_t in_h, uint32_t out_w, uint32_t out_h, uint32_t format);
 /* 1 when the same surface can be filled with LTM and ASF off, which linear still frames need */
 int      qcom_cam_ipe_linear_supported(uint32_t in_w, uint32_t in_h, uint32_t out_w, uint32_t out_h, uint32_t format);
-/* GAMMA151 knots from the curve of the IFE (qcom_cam_ife780_pack_gamma151_lut) to QCOM_CAM_STILL_TONE_* of the light */
-void     qcom_cam_ipe_tone_knots(QcomCamSensorId sensor_id, uint32_t curve, uint16_t out_knots[257]);
+/* GAMMA151 knots from the curve of the IFE (QCOM_CAM_IFE_GAMMA_*) to QCOM_CAM_STILL_TONE_* of the light */
+void     qcom_cam_ipe_tone_knots(QcomCamSensorId sensor_id, uint32_t ife_gamma, uint32_t curve, uint16_t out_knots[257]);
 /* Changes the captured CV12 block (BT.601, full range) to the matrix of the encoding */
 void     qcom_cam_ipe_tone_cv12(uint32_t curve, uint32_t regs[9]);
 int      qcom_cam_ipe_build_iq_blob(const QcomCamIpeIqParams *params, const QcomCamIpeMultiOutCfg *mo,

@@ -2546,11 +2546,11 @@ static uint32_t ipe_tone_encode_q30(uint32_t curve, uint32_t light)
     return (uint32_t)((((uint64_t)ipe_pow_frac_q30((uint32_t)v, 5U, 3U) * 1055U) / 1000U) - 59055800U);
 }
 
-void qcom_cam_ipe_tone_knots(QcomCamSensorId sensor_id, uint32_t curve, uint16_t out_knots[257])
+void qcom_cam_ipe_tone_knots(QcomCamSensorId sensor_id, uint32_t ife_gamma, uint32_t curve, uint16_t out_knots[257])
 {
     uint32_t lut[IFE780_GAMMA151_ENTRIES];
     if (!out_knots) return;
-    qcom_cam_ife780_pack_gamma151_lut(sensor_id, lut);
+    qcom_cam_ife780_pack_gamma151_lut(sensor_id, ife_gamma, lut);
     /* IFE output of the ends of segment i, 12 bits */
     #define IFE_LO(i) (lut[(i)] & 0xFFFU)
     #define IFE_HI(i) ((lut[(i)] + (lut[(i)] >> 12)) & 0xFFFU)
