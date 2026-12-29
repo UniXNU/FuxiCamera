@@ -2969,8 +2969,16 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         bool ok = true;
         const uint32_t st = (nt >= 2) ? dbgParseU32(tok[1], &ok) : 0u;
         if (!ok || st >= QCOM_CAM_ACTIVE_STREAMS) {
-            snprintf(out, cap, "usage: af [0..3]\n");
+            snprintf(out, cap, "usage: af [0..3] [dac | auto]\n");
             return 0;
+        }
+        if (nt >= 3) {
+            const int on = strcmp(tok[2], "auto") == 0 ? 1 : 0;
+            const uint32_t dac = on ? 0u : dbgParseU32(tok[2], &ok);
+            if (ok && dac <= 1023u) {
+                (void)qcom_camera_set_focus_auto(st, on);
+                if (!on) (void)qcom_camera_set_focus_dac(st, static_cast<uint16_t>(dac));
+            }
         }
         IOLockLock(gCam.streamLock[st]);
         const QcomCamStreamState &s = gCam.pipe.streams[st];
