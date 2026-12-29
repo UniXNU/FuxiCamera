@@ -908,8 +908,7 @@ int      qcom_cam_ife780_emit_ltm_stats(QcomCamCdmBuf *buf, uint32_t in_w, uint3
 int      qcom_cam_ife780_parse_aec_be(const void *buf, uint32_t h_num, uint32_t v_num,
                                       int extended, QcomCamIfe780AecBeParsed *out);
 int      qcom_cam_ife780_parse_awb_bg(const void *buf, uint32_t h_num, uint32_t v_num,
-                                      int extended, QcomCamSensorId sensor_id,
-                                      const QcomCamIspConfig *cfg, QcomCamCompactStats *out_stats);
+                                      int extended, const QcomCamIspConfig *cfg, QcomCamCompactStats *out_stats);
 uint64_t qcom_cam_ife780_parse_caf10(const QcomCamIfe780CafRoiCell *cells,
                                      uint32_t h_num, uint32_t v_num, const QcomCamAfRoi *opt_roi);
 void     qcom_cam_ife780_merge_ihist(const QcomCamIfe780IHistOutput *left,

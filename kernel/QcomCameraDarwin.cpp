@@ -3040,10 +3040,10 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             const QcomCamEepromCal &e = gCam.pipe.eeprom[s.sensor_id];
             pos = static_cast<uint32_t>(snprintf(out, cap,
                 "st=%u module=%#x awb_valid=%u rg=%u bg=%u gbgr=%u lsc cal=%u ext=%u\n"
-                "lux=%u cct=%u filt rg=%u bg=%u zones=%u hw valid=%u bank=%u uploads=%u\n"
+                "lux=%u cct=%u awb rg=%d bg=%d hw valid=%u bank=%u uploads=%u\n"
                 "ccm %d %d %d / %d %d %d / %d %d %d\n",
                 st, e.module_id, e.awb_valid, e.awb_rg_q10, e.awb_bg_q10, e.awb_gbgr_q10, cal.valid[0], cal.valid[1],
-                s.lsc.lux_idx, s.lsc.cct_k, s.awb.filt_rg_q10, s.awb.filt_bg_q10, s.awb.valid_zones,
+                s.lsc.lux_idx, s.lsc.cct_k, s.awb.filt_rg_q16, s.awb.filt_bg_q16,
                 s.lsc.table.valid, s.lsc.bank, s.lsc.uploads,
                 s.awb.ccm_q10[0], s.awb.ccm_q10[1], s.awb.ccm_q10[2], s.awb.ccm_q10[3], s.awb.ccm_q10[4],
                 s.awb.ccm_q10[5], s.awb.ccm_q10[6], s.awb.ccm_q10[7], s.awb.ccm_q10[8]));

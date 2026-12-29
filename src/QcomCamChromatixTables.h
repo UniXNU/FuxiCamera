@@ -23,7 +23,6 @@
 #define CHROMATIX_ASF_MAX_TIERS      7U
 #define CHROMATIX_LTM_MAX_ENTRIES   12U
 #define CHROMATIX_TMC_MAX_ENTRIES   12U
-#define CHROMATIX_LOCUS_PTS          7U
 #define CHROMATIX_AE_FRAME_MAX_PTS   9U
 #define CHROMATIX_AE_SAT_MAX_PTS     6U
 #define CHROMATIX_AE_DARK_MAX_PTS    6U
@@ -171,12 +170,6 @@ typedef struct QcomCamChromatixTmcTable {
     QcomCamChromatixTmcEntry entries[CHROMATIX_TMC_MAX_ENTRIES];
 } QcomCamChromatixTmcTable;
 
-typedef struct QcomCamRefPt {
-    uint16_t rg_q10;
-    uint16_t bg_q10;
-    uint16_t cct_k;
-} QcomCamRefPt;
-
 typedef struct QcomCamSensorCalD50 {
     uint16_t cct_k;
     uint16_t rg_q10;
@@ -187,30 +180,6 @@ typedef struct QcomCamCcmAnchor {
     uint16_t cct_k;
     int16_t  m[9];
 } QcomCamCcmAnchor;
-
-typedef struct QcomCamAwbTempConv {
-    uint16_t conv_speed_q8;
-    uint16_t frame_count;
-    uint16_t hysteresis_q10;
-    uint16_t iir_in_q10;
-    uint16_t iir_out_q10;
-    uint16_t sat_thresh_10b;
-} QcomCamAwbTempConv;
-
-typedef struct QcomCamAwbZoneBox {
-    uint16_t rg_min_q10;
-    uint16_t rg_max_q10;
-    uint16_t bg_min_q10;
-    uint16_t bg_max_q10;
-} QcomCamAwbZoneBox;
-
-typedef struct QcomCamAwbMlczTable {
-    QcomCamAwbZoneBox day_detect[2];
-    QcomCamAwbZoneBox fl_detect[2];
-    QcomCamAwbZoneBox yellow_mlcz[5];
-    uint16_t          atten_q8;
-    uint16_t          pad;
-} QcomCamAwbMlczTable;
 
 typedef struct QcomCamAeFrameSaPt {
     uint16_t lux_lo;
@@ -778,53 +747,6 @@ static const QcomCamCcmAnchor kChromatixCcm[QCOM_CAM_SENSOR_COUNT][5] QCOM_CAM_R
     },
 };
 
-/* 13. Daylight-tungsten locus: refPtV1 points 0, 1, 2, 3, 7, 8, 9 (Q10, cool -> warm). Points 4..6 are the
- * fluorescent references CW, midpoint and TL84; SFDistWVV1 gives them their weight by distance to this locus
- * (CW lies at +0.11..+0.14). CCT is linear in mired between points: CW projects to 4091..4172 K and TL84 to
- * 3766..4007 K on the four sensors. The CCT of the two end points is not stated in the tuning files. */
-static const QcomCamRefPt kChromatixRefPts[QCOM_CAM_SENSOR_COUNT][CHROMATIX_LOCUS_PTS] QCOM_CAM_RO_DATA = {
-    /* QCOM_CAM_REAR_MAIN: IMX800, refPtV1 eid 212 */
-    {
-        {  225U,  922U, 15000U }, /* cool end */
-        {  373U,  680U,  7500U }, /* D75 */
-        {  406U,  641U,  6500U }, /* D65 */
-        {  475U,  573U,  5000U }, /* D50 */
-        {  756U,  365U,  2850U }, /* A */
-        {  953U,  301U,  2300U }, /* H */
-        { 1398U,  205U,  1900U }, /* warm end */
-    },
-    /* QCOM_CAM_FRONT: OV32C, refPtV1 eid 214 */
-    {
-        {  238U, 1098U, 15000U }, /* cool end */
-        {  501U,  795U,  7500U }, /* D75 */
-        {  544U,  733U,  6500U }, /* D65 */
-        {  609U,  639U,  5000U }, /* D50 */
-        {  885U,  459U,  2850U }, /* A */
-        { 1060U,  414U,  2300U }, /* H */
-        { 1323U,  383U,  1900U }, /* warm end */
-    },
-    /* QCOM_CAM_REAR_ULTRA: OV13B10, refPtV1 eid 214 */
-    {
-        {  228U, 1140U, 15000U }, /* cool end */
-        {  435U,  823U,  7500U }, /* D75 */
-        {  466U,  782U,  6500U }, /* D65 */
-        {  561U,  678U,  5000U }, /* D50 */
-        {  916U,  457U,  2850U }, /* A */
-        { 1167U,  389U,  2300U }, /* H */
-        { 1485U,  273U,  1900U }, /* warm end */
-    },
-    /* QCOM_CAM_REAR_TELE: S5K3K1, refPtV1 eid 210 */
-    {
-        {  197U, 1058U, 15000U }, /* cool end */
-        {  428U,  802U,  7500U }, /* D75 */
-        {  466U,  751U,  6500U }, /* D65 */
-        {  557U,  659U,  5000U }, /* D50 */
-        {  877U,  417U,  2850U }, /* A */
-        { 1100U,  349U,  2300U }, /* H */
-        { 1459U,  241U,  1900U }, /* warm end */
-    },
-};
-
 /* 14. True Golden Module D50 Calibration (sensorCalV1 - fixes refPtV1[3] tint bias) */
 static const QcomCamSensorCalD50 kChromatixSensorCalD50[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
     /* QCOM_CAM_REAR_MAIN: IMX800 (0.48828 / 0.58594) */
@@ -835,50 +757,6 @@ static const QcomCamSensorCalD50 kChromatixSensorCalD50[QCOM_CAM_SENSOR_COUNT] Q
     { 5000U, 590U, 678U },
     /* QCOM_CAM_REAR_TELE: S5K3K1 (0.55762 / 0.65918) */
     { 5000U, 571U, 675U },
-};
-
-/* 15. AWB temporal convergence (tmpConvV1), IIR (temporalAWBV1), & BG saturation (bgStatsConfigV1) */
-static const QcomCamAwbTempConv kChromatixAwbTempConv[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
-    /* QCOM_CAM_REAR_MAIN: IMX800 */
-    { 154U, 30U, 12U, 251U, 522U, 964U },
-    /* QCOM_CAM_FRONT: OV32C */
-    { 154U, 30U, 12U, 251U, 522U, 964U },
-    /* QCOM_CAM_REAR_ULTRA: OV13B10 */
-    { 154U, 30U, 12U, 251U, 522U, 964U },
-    /* QCOM_CAM_REAR_TELE: S5K3K1 */
-    { 154U, 30U, 12U, 251U, 522U, 964U },
-};
-
-/* 18. Misleading Color Zone detection & yellow rejection (SFMLCZV1, spec §2.8.4) */
-static const QcomCamAwbMlczTable kChromatixAwbMlcz[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
-    /* QCOM_CAM_REAR_MAIN: IMX800 */
-    {
-        { {  362U,  588U,  471U,  696U }, {  520U,  684U,  459U,  664U } },
-        { {  687U,  810U,  331U,  443U }, {  797U,  930U,  356U,  469U } },
-        { {  543U,  727U,  246U,  410U }, {  660U,  855U,  189U,  364U }, {  778U,  983U,  159U,  333U }, {  891U, 1116U,  133U,  297U }, {  599U,  753U,  353U,  486U } },
-        64U, 0U /* 0.25x yellow MLC attenuation when daylight cells > 10% */
-    },
-    /* QCOM_CAM_FRONT: OV32C */
-    {
-        { {  458U,  743U,  488U,  721U }, {  658U,  865U,  475U,  687U } },
-        { {  869U, 1024U,  342U,  459U }, { 1007U, 1175U,  369U,  486U } },
-        { {  686U,  919U,  254U,  424U }, {  835U, 1081U,  196U,  376U }, {  984U, 1243U,  164U,  345U }, { 1126U, 1411U,  138U,  307U }, {  757U,  951U,  366U,  504U } },
-        64U, 0U /* 0.25x yellow MLC attenuation when daylight cells > 10% */
-    },
-    /* QCOM_CAM_REAR_ULTRA: OV13B10 */
-    {
-        { {  428U,  694U,  532U,  787U }, {  614U,  807U,  518U,  750U } },
-        { {  811U,  956U,  374U,  501U }, {  940U, 1097U,  403U,  530U } },
-        { {  640U,  858U,  278U,  463U }, {  779U, 1009U,  214U,  411U }, {  918U, 1160U,  179U,  376U }, { 1051U, 1317U,  150U,  336U }, {  707U,  888U,  399U,  550U } },
-        64U, 0U /* 0.25x yellow MLC attenuation when daylight cells > 10% */
-    },
-    /* QCOM_CAM_REAR_TELE: S5K3K1 */
-    {
-        { {  414U,  671U,  530U,  783U }, {  594U,  781U,  516U,  746U } },
-        { {  785U,  925U,  372U,  499U }, {  910U, 1062U,  401U,  528U } },
-        { {  620U,  830U,  276U,  461U }, {  754U,  976U,  213U,  409U }, {  889U, 1123U,  179U,  374U }, { 1017U, 1275U,  150U,  334U }, {  684U,  860U,  397U,  547U } },
-        64U, 0U /* 0.25x yellow MLC attenuation when daylight cells > 10% */
-    },
 };
 
 /* 19. Official Chromatix 16x16 Center-Weighted AE metering matrix (Q8: 0..256) */

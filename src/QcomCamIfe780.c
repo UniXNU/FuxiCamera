@@ -3422,8 +3422,7 @@ int qcom_cam_ife780_parse_aec_be(const void *buf, uint32_t h_num, uint32_t v_num
 }
 
 int qcom_cam_ife780_parse_awb_bg(const void *buf, uint32_t h_num, uint32_t v_num,
-                                 int extended, QcomCamSensorId sensor_id,
-                                 const QcomCamIspConfig *cfg, QcomCamCompactStats *out_stats)
+                                 int extended, const QcomCamIspConfig *cfg, QcomCamCompactStats *out_stats)
 {
     if (!buf || !out_stats || h_num == 0U || v_num == 0U ||
         h_num > IFE780_BG_MAX_H_NUM || v_num > IFE780_BG_MAX_V_NUM) {
@@ -3431,22 +3430,8 @@ int qcom_cam_ife780_parse_awb_bg(const void *buf, uint32_t h_num, uint32_t v_num
     }
     ife780_zero_mem(out_stats, sizeof(*out_stats));
 
-    uint16_t g_rg = (cfg && cfg->golden_rg_q10 >= 200U) ? cfg->golden_rg_q10 : 0U;
-    uint16_t g_bg = (cfg && cfg->golden_bg_q10 >= 200U) ? cfg->golden_bg_q10 : 0U;
-    if (g_rg < 200U || g_bg < 200U) {
-        qcom_cam_isp_golden_d50(sensor_id, &g_rg, &g_bg);
-    }
-    uint32_t cal_r_q10 = 1024U;
-    uint32_t cal_b_q10 = 1024U;
-    if (cfg && cfg->eeprom_rg_q10 >= 200U) {
-        cal_r_q10 = ife780_clamp_u32(((uint32_t)g_rg * 1024U) / (uint32_t)cfg->eeprom_rg_q10, 768U, 1365U);
-    }
-    if (cfg && cfg->eeprom_bg_q10 >= 200U) {
-        cal_b_q10 = ife780_clamp_u32(((uint32_t)g_bg * 1024U) / (uint32_t)cfg->eeprom_bg_q10, 768U, 1365U);
-    }
-
-    QcomCamAwbWeightCtx wctx;
-    qcom_cam_isp_awb_weight_begin(&wctx, sensor_id, cfg ? cfg->lux_idx : 240U);
+    QcomCamAwbState *awb = cfg ? cfg->awb_state : NULL;
+    qcom_cam_awb_frame_begin(awb, cfg, h_num * v_num);
 
     uint32_t ae_sum[QCOM_CAM_AE_GRID_CELLS];
     uint32_t ae_cnt[QCOM_CAM_AE_GRID_CELLS];
@@ -3483,6 +3468,7 @@ int qcom_cam_ife780_parse_awb_bg(const void *buf, uint32_t h_num, uint32_t v_num
             total_g += (uint64_t)ife780_clamp_u32(gg, 0U, 1023U);
             total_cnt++;
             out_stats->hist64[y10 >> 4]++;
+            out_stats->bg_valid_zones += (uint32_t)qcom_cam_awb_frame_cell(awb, rs, grs + gbs, bs, rc, gc, bc);
             if (rr >= 964U || gg >= 964U || bb >= 964U) {
                 sat_cnt++;
                 continue;
@@ -3493,20 +3479,6 @@ int qcom_cam_ife780_parse_awb_bg(const void *buf, uint32_t h_num, uint32_t v_num
             const uint32_t gidx = ae_r * QCOM_CAM_AE_GRID_W + ae_c;
             ae_sum[gidx] += (y10 >> 2);
             ae_cnt[gidx]++;
-
-            if (gg < 16U) continue;
-            out_stats->bg_valid_zones++;
-
-            const uint32_t rg_mod = (rr * 1024U) / gg;
-            const uint32_t bg_mod = (bb * 1024U) / gg;
-            const uint32_t rg_g   = (rg_mod * cal_r_q10 + 512U) >> 10;
-            const uint32_t bg_g   = (bg_mod * cal_b_q10 + 512U) >> 10;
-            const uint64_t w = (uint64_t)qcom_cam_isp_awb_cell_weight_q12(&wctx, rg_g, bg_g);
-            if (w != 0ULL) {
-                out_stats->awb_sum_rg += (uint64_t)rg_g * w;
-                out_stats->awb_sum_bg += (uint64_t)bg_g * w;
-                out_stats->awb_sum_w  += w;
-            }
         }
     }
 
