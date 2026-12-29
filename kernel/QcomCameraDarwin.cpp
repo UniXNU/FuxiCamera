@@ -3070,6 +3070,36 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
                  st.hw.still_out[1], st.hw.still_tone_why);
         return 0;
     }
+    /* ifeov [clr | <offset> <value>]: registers of the pixel path, 0x3900 to 0x63fc, written after the driver's own in every
+     * frame of stream 0. clr ends it: registers the driver writes per frame are right again with the next frame, others
+     * with the next stream start. */
+    if (strcmp(tok[0], "ifeov") == 0) {
+        uint32_t n = __atomic_load_n(&gCam.pipe.dbg_ife_ov_cnt, __ATOMIC_ACQUIRE);
+        if (nt >= 2 && strcmp(tok[1], "clr") == 0) {
+            n = 0u;
+        } else if (nt >= 3) {
+            bool ok1 = false, ok2 = false;
+            const uint32_t off = dbgParseU32(tok[1], &ok1), val = dbgParseU32(tok[2], &ok2);
+            uint32_t i = 0u;
+            while (i < n && gCam.pipe.dbg_ife_ov[i][0] != off) i++;
+            if (!ok1 || !ok2 || (off & 3u) != 0u || off < 0x3900u || off >= 0x6400u || i >= QCOM_CAM_DBG_IFE_OV_MAX) {
+                snprintf(out, cap, "err: ifeov <0x3900..0x63fc> <value>, %u at most\n", QCOM_CAM_DBG_IFE_OV_MAX);
+                return 0;
+            }
+            gCam.pipe.dbg_ife_ov[i][0] = off;
+            gCam.pipe.dbg_ife_ov[i][1] = val;
+            if (i == n) n++;
+        }
+        __atomic_store_n(&gCam.pipe.dbg_ife_ov_cnt, n, __ATOMIC_RELEASE);
+        uint32_t pos = static_cast<uint32_t>(snprintf(out, cap, "ifeov=%u", n));
+        for (uint32_t i = 0u; i < n && pos + 24u < cap; i++) {
+            pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, " %#x=%#x", gCam.pipe.dbg_ife_ov[i][0],
+                                                  gCam.pipe.dbg_ife_ov[i][1]));
+        }
+        if (pos + 2u < cap) { out[pos++] = '\n'; out[pos] = '\0'; }
+        return 0;
+    }
+
     if (strcmp(tok[0], "cfg2") == 0) {
         if (nt >= 2) {
             bool ok = false;
