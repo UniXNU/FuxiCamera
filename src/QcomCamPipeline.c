@@ -84,14 +84,14 @@ const QcomCamPdafCal *qcom_cam_pipeline_pdaf_cal(const QcomCamPipeline *p, QcomC
     return NULL;
 }
 
-/* Distance the other camera with a movable lens is focused at, 0 without one. The official AF core receives the same
- * value from its peer (af_haf_set_peer_focus_info, com.qti.stats.af.so 0x34ef0). */
+/* Distance at the lens position of the other running camera, 0 without one. The official AF core receives the same value
+ * from its peer (af_haf_set_peer_focus_info, com.qti.stats.af.so 0x34ef0). */
 static uint32_t pipeline_peer_distance(const QcomCamPipeline *p, uint32_t idx)
 {
     for (uint32_t i = 0U; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
         const QcomCamStreamState *o = &p->streams[i];
-        if (i == idx || !o->af.has_vcm || o->sensor_id == p->streams[idx].sensor_id || !o->af.lock_ok ||
-            o->af.phase != QCOM_CAM_AF_LOCKED || !__atomic_load_n(&o->streaming, __ATOMIC_ACQUIRE)) {
+        if (i == idx || !o->af.has_vcm || o->sensor_id == p->streams[idx].sensor_id ||
+            !__atomic_load_n(&o->streaming, __ATOMIC_ACQUIRE)) {
             continue;
         }
         return qcom_cam_af_distance_cm_q8(&o->af, o->af.cur_dac);
@@ -2857,6 +2857,7 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t 
         if (qcom_cam_sensor_read_temperature(&p->ops, s->sensor_id, &temp_c) == 0U) {
             s->sensor_temp_c     = temp_c;
             s->sensor_temp_valid = 1U;
+            qcom_cam_af_set_temperature(&s->af, temp_c, p->ops.qtimer_ticks ? p->ops.qtimer_ticks(p->ops.ctx) : 0ULL);
         }
     }
 
@@ -2975,7 +2976,6 @@ static int pipeline_af_begin(QcomCamPipeline *p, uint32_t idx, QcomCamAfJob *job
     job->luma10    = s->last_metrics.avg_luma10;
     job->gain_q8   = pipeline_sensor_gain_q8(&s->ae);
     qcom_cam_af_set_exposure(&s->af, &s->ae, job->gain_q8);
-    s->af.peer_cm_q8 = pipeline_peer_distance(p, idx);
     job->caf_score = 0ULL;
     if (hw->caf_active) {
         job->caf_score = qcom_cam_ife780_parse_caf10(

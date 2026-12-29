@@ -543,7 +543,11 @@ typedef struct QcomCamAfState {
     uint32_t          scene_diff_q8;
     uint32_t          gain_q8;
     uint32_t          bv_q8;               /* Scene brightness 2^BV */
-    uint32_t          peer_cm_q8;          /* Distance the other camera was focused at, 0 without */
+    uint8_t           temp_valid;          /* Sensor temperature, now and at the start */
+    uint8_t           temp_restart;        /* The next temperature is the first one of the stream */
+    int32_t           temp_c;
+    int32_t           temp_start_c;
+    uint64_t          temp_start_qtimer;
     QcomCamAfScan     scan;
     QcomCamAfRoi      roi;
     QcomCamAfRoi      face_roi;
@@ -685,6 +689,8 @@ int      qcom_cam_pdaf_compute_defocus(QcomCamSensorId id, const uint8_t *pd_buf
 uint32_t qcom_cam_pdaf_conf_min(QcomCamSensorId id, uint32_t gain_q8);
 void     qcom_cam_af_init(QcomCamAfState *af, QcomCamSensorId id, const QcomCamEepromCal *cal);
 void     qcom_cam_af_stream_start(QcomCamAfState *af, uint32_t peer_cm_q8);
+void     qcom_cam_af_set_temperature(QcomCamAfState *af, int32_t temp_c, uint64_t qtimer);
+int      qcom_cam_af_searching(const QcomCamAfState *af);
 /* Exposure of the frame and luma grid (16 x 16, 256 per 8-bit code) behind the next steps */
 void     qcom_cam_af_set_exposure(QcomCamAfState *af, const QcomCamAeState *ae, uint32_t gain_q8);
 void     qcom_cam_af_scene_luma(QcomCamAfState *af, const uint16_t luma[256]);

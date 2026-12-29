@@ -761,7 +761,19 @@ uint32_t qcom_cam_sensor_set_exposure_gain(const QcomCamOps *ops, QcomCamSensorI
 uint32_t qcom_cam_sensor_read_temperature(const QcomCamOps *ops, QcomCamSensorId id, int32_t *out_c)
 {
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
-    if (!ops || !d || !out_c || id != QCOM_CAM_REAR_MAIN) return CCI2_ERR_BAD_ARG;
+    if (!ops || !d || !out_c) return CCI2_ERR_BAD_ARG;
+    if (id == QCOM_CAM_REAR_TELE) {
+        /* temperatureReadInfo of com.qti.sensormodule.fuxi_semco_s5k3k1_tele.bin: 2 bytes from 0x0020. Decoding of
+         * com.qti.sensor.fuxi_semco_s5k3k1_tele.so (0x4850): signed 8.8 degrees, rounded, 0x8000 is no value. */
+        uint8_t raw[2] = { 0U, 0U };
+        const uint32_t rc = qcom_cam_cci_read_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x0020U, 2U, raw, 2U);
+        if (rc) return rc;
+        const int32_t t = (int16_t)(uint16_t)(((uint32_t)raw[0] << 8) | raw[1]);
+        if (t == -32768) return CCI2_ERR_BAD_ARG;
+        *out_c = (t + ((t >= 0) ? 128 : -128)) / 256;
+        return 0U;
+    }
+    if (id != QCOM_CAM_REAR_MAIN) return CCI2_ERR_BAD_ARG;
     /* TEMP_SEN_CTL (0x0138) is enabled by the init table. TEMP_SEN_OUT decoding is the one in
      * com.qti.sensor.fuxi_semco_imx800_wide.so (0x5d80) and manual Table 8-1. */
     uint8_t v = 0U;

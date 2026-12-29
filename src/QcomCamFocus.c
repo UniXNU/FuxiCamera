@@ -3304,12 +3304,66 @@ static uint16_t af_distance_to_dac(const QcomCamAfState *af, uint32_t cm_q8)
                                                                  (near_q24 - far_q24)));
 }
 
-/* Position without any focus information. Wide: default_pos of af_core_focus_mode (com.qti.stats.af.so 0x1e0f8), step
- * 790. The telephoto value, step 510, holds at 22 degC and moves 7.9 steps per degree (TempCompensationCtrl, 0x39d20).
- * The far factory point of the module stands in for it as long as the temperature of the sensor is not read. */
+/* The first search of a stream starts once the exposure has settled (af_process_frame, com.qti.stats.af.so 0x407b0..
+ * 0x40e44). */
+static int af_awaits_launch(const QcomCamAfState *af)
+{
+    return af->first_run && !af->ae_settled && af->phase != QCOM_CAM_AF_LOCKED;
+}
+
+/* Position without any focus information: default_pos of af_core_focus_mode (com.qti.stats.af.so 0x1e0f8), equal to
+ * zone 10. The lens starts there. */
 static uint16_t af_default_dac(const QcomCamAfState *af)
 {
-    return (af->sensor_id == QCOM_CAM_REAR_TELE) ? af->inf_dac : af_step_to_dac(af, af_tuning(af)->zone[10]);
+    return af_step_to_dac(af, af_tuning(af)->zone[10]);
+}
+
+/* Position after a search without a peak. TempCompensationCtrl of the telephoto camera moves the default position by
+ * -7.9 steps per degree above 22 degC, not below step 289 (af_haf_update_defaultpos, com.qti.stats.af.so 0x39d20; used
+ * at com.qti.stats.haf.so 0xa1b0c). Up to 4 degrees above the temperature at the start that temperature counts,
+ * beyond it the current one with 38 steps added. */
+static uint16_t af_fail_dac(const QcomCamAfState *af)
+{
+    if (af->sensor_id != QCOM_CAM_REAR_TELE || !af->temp_valid) return af_default_dac(af);
+    const int32_t warm = (af->temp_c - af->temp_start_c > 4) ? 1 : 0;
+    const int32_t t = warm ? af->temp_c : af->temp_start_c;
+    const int32_t pos = (((int32_t)af_tuning(af)->zone[10] + (warm ? 38 : 0)) * 10 - 79 * (t - 22)) / 10;
+    return af_step_to_dac(af, (pos < 289) ? 289 : (pos > af->lens_steps - 1) ? af->lens_steps - 1 : pos);
+}
+
+/* The first temperature of a stream is the one at the start. It is kept over a restart within 120 s unless the sensor
+ * is colder now (af_haf_init_temp_compensation, com.qti.stats.af.so 0x398d0). */
+void qcom_cam_af_set_temperature(QcomCamAfState *af, int32_t temp_c, uint64_t qtimer)
+{
+    if (!af) return;
+    if (af->temp_restart) {
+        af->temp_restart = 0U;
+        if (!af->temp_valid || temp_c < af->temp_start_c || qtimer == 0ULL ||
+            qtimer - af->temp_start_qtimer > 120ULL * 19200000ULL) {
+            af->temp_start_c      = temp_c;
+            af->temp_start_qtimer = qtimer;
+        }
+    }
+    af->temp_c     = temp_c;
+    af->temp_valid = 1U;
+}
+
+/* 1 while a focus operation works with the lens, 0 also while it waits for the exposure or for a confident phase */
+int qcom_cam_af_searching(const QcomCamAfState *af)
+{
+    if (!af || af_awaits_launch(af)) return 0;
+    switch (af->phase) {
+    case QCOM_CAM_AF_COARSE_SWEEP:
+    case QCOM_CAM_AF_FINE_SWEEP:
+        return af->scan.wait_ae ? 0 : 1;
+    case QCOM_CAM_AF_PDAF_JUMP_1:
+    case QCOM_CAM_AF_PDAF_JUMP_2:
+        return (af->low_conf_frames > 0U) ? 0 : 1;
+    case QCOM_CAM_AF_CDAF_FINE_VERIFY:
+        return 1;
+    default:
+        return 0;
+    }
 }
 
 void qcom_cam_af_init(QcomCamAfState *af, QcomCamSensorId id, const QcomCamEepromCal *cal)
@@ -3365,9 +3419,9 @@ void qcom_cam_af_init(QcomCamAfState *af, QcomCamSensorId id, const QcomCamEepro
 void qcom_cam_af_stream_start(QcomCamAfState *af, uint32_t peer_cm_q8)
 {
     if (!af || !af->has_vcm) return;
-    af->peer_cm_q8 = peer_cm_q8;
-    af->first_run  = 1U;
-    af->ae_settled = 0U;
+    af->first_run    = 1U;
+    af->ae_settled   = 0U;
+    af->temp_restart = 1U;
     if (!af->auto_enabled) return;
     const uint16_t peer = af_distance_to_dac(af, peer_cm_q8);
     af->cur_dac  = peer ? peer : af_default_dac(af);
@@ -3451,13 +3505,6 @@ int qcom_cam_af_spotlight_limits(const QcomCamAfState *af, uint32_t lux_idx, uin
     return 1;
 }
 
-/* The first search of a stream starts once the exposure has settled (af_process_frame, com.qti.stats.af.so 0x407b0..
- * 0x40e44). */
-static int af_awaits_launch(const QcomCamAfState *af)
-{
-    return af->first_run && !af->ae_settled && af->phase != QCOM_CAM_AF_LOCKED;
-}
-
 static int af_scene_changed(const QcomCamAfState *af)
 {
     return af->scene_cnt >= af_tuning(af)->scene_cnt;
@@ -3514,17 +3561,16 @@ static void scan_clear(QcomCamAfScan *sc)
     for (size_t i = 0U; i < sizeof(*sc); i++) ((uint8_t *)sc)[i] = 0U;
 }
 
-/* Start position and direction (0x9c8bc..0x9cd20): the distance of the other camera, zone 10 towards near in the first
- * search of a stream, otherwise one step behind the current position. */
+/* Start position and direction (0x9c7e0..0x9cd20): zone 10 towards near in the first search of a stream, otherwise one
+ * step behind the current position. */
 static void scan_begin(QcomCamAfState *af)
 {
     const AfTuning *t  = af_tuning(af);
     QcomCamAfScan  *sc = &af->scan;
-    const uint16_t peer = af_distance_to_dac(af, af->peer_cm_q8);
-    const int32_t ref  = af_dac_to_step(af, (af->first_run && peer) ? peer : af->cur_dac);
+    const int32_t ref  = af_dac_to_step(af, af->cur_dac);
     scan_clear(sc);
-    if (af->first_run && !peer) {
-        sc->start = (uint16_t)af_dac_to_step(af, af_default_dac(af));
+    if (af->first_run) {
+        sc->start = t->zone[10];
     } else {
         const int upper = (ref > t->zone[7]) ? 1 : 0;
         int32_t from = ref;
@@ -3611,17 +3657,11 @@ static void scan_success(QcomCamAfState *af)
     af_lock(af, af_step_to_dac(af, pos), top);
 }
 
-/* No peak: the default position (0xa1ce8, 0xa2fe4). On the telephoto lens the position for the distance of the other
- * camera goes first, because the default position there lacks the temperature. */
+/* No peak (0xa1ce8, 0xa2fe4) */
 static void scan_fail(QcomCamAfState *af)
 {
-    uint16_t dac = af_default_dac(af);
-    if (af->sensor_id == QCOM_CAM_REAR_TELE) {
-        const uint16_t peer = af_distance_to_dac(af, af->peer_cm_q8);
-        if (peer) dac = peer;
-    }
     af->best_score = 0ULL;
-    af_lock(af, dac, 0ULL);
+    af_lock(af, af_fail_dac(af), 0ULL);
 }
 
 /* Fine pass from the side of the last sample back over the best position (0x9ad60) */

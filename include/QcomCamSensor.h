@@ -298,7 +298,7 @@ void     qcom_cam_sensor_ae_limits(QcomCamSensorId id, const QcomCamSensorModeDe
 uint32_t qcom_cam_sensor_set_exposure_gain(const QcomCamOps *ops, QcomCamSensorId id,
                                            const QcomCamSensorModeDesc *m,
                                            uint32_t lines, uint32_t gain_q8);
-/* Junction temperature in degrees C; 0 on success. IMX800 only. */
+/* Junction temperature in degrees C; 0 on success. IMX800 and S5K3K1. */
 uint32_t qcom_cam_sensor_read_temperature(const QcomCamOps *ops, QcomCamSensorId id, int32_t *out_c);
 uint32_t qcom_cam_sensor_set_exposure(const QcomCamOps *ops, QcomCamSensorId id, uint32_t lines);
 uint32_t qcom_cam_sensor_set_gain(const QcomCamOps *ops, QcomCamSensorId id, uint16_t gain_reg);

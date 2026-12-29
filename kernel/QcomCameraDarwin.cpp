@@ -3173,7 +3173,7 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             "st=%u live=%d phase=%u auto=%u cont=%u now=%u dac=%u hall=%u(err=%#x) inf=%u macro=%u best=%u cm=%u\n"
             "roi src=%u %u,%u %ux%u score=%llu best_score=%llu locked=%llu luma=%u frames=%u\n"
             "caf=%u pd=%u ring=%u pd_frames=%u valid=%u conf=%u/%u raw=%d corr=%d dcc=%d delta=%d ref=%d sign=%d/%u us=%u\n"
-            "step=%u/%u first=%u ok=%u scan n=%u best=%u pass=%u far=%u rev=%u fine=%u wait=%u noise=%u ae=%u/%u bv=%u peer=%u"
+            "step=%u/%u first=%u ok=%u scan n=%u best=%u pass=%u far=%u rev=%u fine=%u wait=%u noise=%u ae=%u/%u bv=%u temp=%d/%d(%u)"
             " turns=%u scene=%u/%u,%u spot=%u\n",
             st, live ? 1 : 0, static_cast<unsigned>(s.af.phase), s.af.auto_enabled, s.af.continuous, s.af.now_active,
             s.af.cur_dac, hall, herr, s.af.inf_dac, s.af.macro_dac, s.af.best_dac,
@@ -3189,7 +3189,8 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             gCam.pipe.af_jobs[st].time_us,
             s.af.scan.pos, s.af.lens_steps, s.af.first_run, s.af.lock_ok, s.af.scan.n, s.af.scan.best, s.af.scan.pass,
             s.af.scan.far, s.af.scan.reversed, s.af.scan.fine, s.af.scan.wait_ae, s.af.scan.noise, s.af.ae_settled,
-            s.af.ae_error, s.af.bv_q8, s.af.peer_cm_q8 / 256u, s.af.pd_turns, s.af.scene_diff_q8, s.af.scene_state,
+            s.af.ae_error, s.af.bv_q8, static_cast<int>(s.af.temp_c), static_cast<int>(s.af.temp_start_c), s.af.temp_valid,
+            s.af.pd_turns, s.af.scene_diff_q8, s.af.scene_state,
             s.af.scene_cnt, s.af.spotlight));
         for (uint32_t i = 0u; i < s.af.scan.n && pos + 48u < cap; i++) {
             pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%u:%llu/%u%s", s.af.scan.step[i],
