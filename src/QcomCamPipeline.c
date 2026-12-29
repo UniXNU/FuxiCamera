@@ -36,13 +36,44 @@ static int pipeline_sensor_is_streaming(const QcomCamPipeline *p, QcomCamSensorI
     return 0;
 }
 
-static uint32_t pipeline_active_stream_count(const QcomCamPipeline *p)
+/* CAMNOC HF bandwidth of the BW_CONFIG_V3 blobs in the official captures (ab = ib), in kB/s. The first
+ * request of a stream asks for more than the following ones. Modes without a capture keep the value of
+ * the first request. */
+typedef struct PipeHfBw {
+    uint32_t first;
+    uint32_t steady;
+} PipeHfBw;
+
+static PipeHfBw pipeline_hf_bw(uint32_t sensor_id, uint32_t mode_id)
 {
-    uint32_t n = 0U;
+    /* [sensor][photo and preview, 1080p, 4K] */
+    static const PipeHfBw kBw[4][3] QCOM_CAM_RO_DATA = {
+        [QCOM_CAM_REAR_MAIN]  = { { 41308800U, 10266200U }, { 40184700U, 8893000U }, { 44182900U, 12891300U } },
+        [QCOM_CAM_FRONT]      = { { 10567500U, 3203300U },  { 7457300U, 1158400U },  { 0U, 0U } },
+        [QCOM_CAM_REAR_ULTRA] = { { 7992900U, 1323200U },   { 7726800U, 955900U },   { 8900200U, 2129300U } },
+        [QCOM_CAM_REAR_TELE]  = { { 14565800U, 2616600U },  { 11509900U, 1589500U }, { 0U, 0U } },
+    };
+    const PipeHfBw *row = kBw[sensor_id & 3U];
+    PipeHfBw bw = row[0];
+    if (mode_id == (uint32_t)QCOM_CAM_MODE_STILL_4_3_30) return bw;
+    if (mode_id == (uint32_t)QCOM_CAM_MODE_VIDEO_16_9_30) return row[1];
+    if (mode_id == (uint32_t)QCOM_CAM_MODE_VIDEO_4K_30 && row[2].first != 0U) return row[2];
+    if (row[2].first > bw.first) bw = row[2];
+    bw.steady = bw.first;
+    return bw;
+}
+
+static void pipeline_vote_hf_bandwidth(QcomCamPipeline *p)
+{
+    uint64_t kbps = 0ULL;
     for (uint32_t i = 0U; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
-        if (__atomic_load_n(&p->streams[i].streaming, __ATOMIC_ACQUIRE) != 0) n++;
+        const QcomCamStreamState *s = &p->streams[i];
+        if (!__atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) continue;
+        const PipeHfBw bw = pipeline_hf_bw((uint32_t)s->sensor_id, (uint32_t)s->mode_id);
+        kbps += (s->hw.hf_steady != 0U) ? bw.steady : bw.first;
     }
-    return n;
+    if (kbps > 0xFFFFFFFFULL) kbps = 0xFFFFFFFFULL;
+    (void)qcom_cam_hw_vote_hf_bandwidth(&p->ops, &p->power, (uint32_t)kbps);
 }
 
 const QcomCamPdafCal *qcom_cam_pipeline_pdaf_cal(const QcomCamPipeline *p, QcomCamSensorId id)
@@ -3002,7 +3033,8 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
         return -8;
     }
     (void)qcom_cam_hw_set_bus_clocks(&p->ops, corner);
-    (void)qcom_cam_hw_vote_bandwidth_for_corner(&p->ops, &p->power, corner, pipeline_active_stream_count(p));
+    hw->hf_steady = 0U;
+    pipeline_vote_hf_bandwidth(p);
 
     /* 4. Enable CSIPHY & configure Full CSID IPP (with 19.2 MHz QTimer SOF latch) or IFE_LITE RDI */
     const uint8_t active_lanes = (m->csi_lanes != 0U) ? m->csi_lanes : d->csi_lanes;
@@ -3475,6 +3507,7 @@ void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx)
     hw->exec_path = QCOM_CAM_HW_PATH_NONE;
     qcom_cam_hw_sensor_power_put_ex(&p->ops, &p->power, (uint32_t)s->sensor_id, 0);
     pipeline_update_smart_qos(p);
+    pipeline_vote_hf_bandwidth(p);
 }
 
 int qcom_cam_pipeline_queue_zc_target(QcomCamPipeline *p, uint32_t idx,
@@ -4090,6 +4123,11 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
                 hw->arm_cnt++;
                 hw->arm_sof = hw->sof_steps;
                 hw->arm_rc = pipeline_emit_and_submit_ife_cdm(p, idx, 0, NULL, next_slot);
+                /* The second request is the first one with the steady bandwidth. */
+                if (hw->arm_cnt == 2U) {
+                    hw->hf_steady = 1U;
+                    pipeline_vote_hf_bandwidth(p);
+                }
                 if ((__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_CPU_CSID_RUP) != 0U) {
                     qcom_cam_csid_rup_aup_ex(&p->ops, hw->route.primary.csid_region, 1, 0, 0U);
                 }

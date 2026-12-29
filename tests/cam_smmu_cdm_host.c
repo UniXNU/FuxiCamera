@@ -990,18 +990,16 @@ static void test_camnoc_qos_clocks_and_mm0(void)
     assert(qcom_cam_camnoc_update_smart_qos(&ops, &qos, bw_zero, luts) == 0);
     assert(hw->camnoc_wr_cnt == wr_before + 4U);
 
-    /* 4. MM0 >= 0x0C00 (3.0 GB/s) floor & scaling */
+    /* 4. MM0 vote for the official IMX800 preview bandwidth, with the unit and width of the fuxi cmd-db */
     QcomCamPowerState ps;
     memset(&ps, 0, sizeof(ps));
-    ps.mm0_bcm_addr = 0x50000U;
-    assert(qcom_cam_hw_vote_bandwidth(&ops, &ps, 1U) == 0);
-    assert(ps.mm0_bcm_vote == 0x0C00U && (hw->rpmh_last_data & 0x3FFFU) == 0x0C00U);
-    assert(qcom_cam_hw_vote_bandwidth_for_corner(&ops, &ps, QCOM_CAM_CLK_SVS, 1U) == 0);
-    assert(ps.mm0_bcm_vote == 0x1200U);
-    assert(qcom_cam_hw_vote_bandwidth(&ops, &ps, 3U) == 0);
-    assert(ps.mm0_bcm_vote == 0x1400U);
-    assert(qcom_cam_hw_vote_bandwidth(&ops, &ps, 4U) == 0);
-    assert(ps.mm0_bcm_vote == 0x1800U);
+    ps.mm0_bcm_addr  = 0x50000U;
+    ps.mm0_bcm_unit  = 1670000U;
+    ps.mm0_bcm_width = 64U;
+    assert(qcom_cam_hw_vote_hf_bandwidth(&ops, &ps, 10266200U) == 0);
+    assert((hw->rpmh_last_data & 0x3FFFU) == 0x3006U && ((hw->rpmh_last_data >> 14) & 0x3FFFU) == 0x1803U + 0x400U);
+    assert(qcom_cam_hw_vote_hf_bandwidth(&ops, &ps, 41308800U) == 0);
+    assert((hw->rpmh_last_data & 0x3FFFU) == 0x3FFFU);
 
     /* 5. Dynamic IFE0/1/2 (PLL3/4/5), IPE0 (PLL1 src=4!), BPS (PLL8), ICP (PLL9/0), SFE0/1, CAMNOC AXI */
     uint32_t mhz = 0U, gdscr = 0U;
@@ -1084,7 +1082,7 @@ static void test_camnoc_qos_clocks_and_mm0(void)
         hw->rpmh_rail_enabled[i] = 1U;
     }
     ps.mm1_bcm_addr = 0x50100U;
-    ps.mm0_bcm_vote = SM8550_CAM_BCM_MM0_MAX_VOTE;
+    ps.mm0_bcm_vote = 0x3FFFU;
     ps.mm1_bcm_vote = SM8550_CAM_BCM_MM1_ENABLE;
 
     /* Explicit disable attempts on all 6 NEVER_OFF rails MUST fail & increment never_off_blocked! */
@@ -1140,9 +1138,9 @@ static void test_camnoc_qos_clocks_and_mm0(void)
     }
     assert(protected_rails == 6U && disabled_cam_rails == 11U);
 
-    /* Idle resume cleanly restores all 11 camera-only rails, MM0 >= 0x0C00, AVDD GPIOs HIGH, resets HIGH! */
+    /* Idle resume cleanly restores all 11 camera-only rails, AVDD GPIOs HIGH, resets HIGH! */
     assert(qcom_cam_hw_idle_resume(&ops, &ps) == 0);
-    assert(ps.mm0_bcm_vote == SM8550_CAM_BCM_MM0_MIN_FLOOR);
+    assert(ps.mm0_bcm_vote == SM8550_CAM_BCM_MM0_DISPLAY_FLOOR);
     assert(hw->tlmm_io[FUXI_CAM_GPIO_AVDD1_WIDE] == 2U);
     assert(hw->tlmm_io[FUXI_CAM_GPIO_AVDD2_WIDE] == 2U);
     assert(hw->tlmm_io[FUXI_CAM_GPIO_VANA_ULTRA] == 2U);

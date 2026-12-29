@@ -127,14 +127,9 @@ extern "C" {
 #define SM8550_CAM_SPI_CSIPHY2       479U
 #define SM8550_CAM_SPI_CSIPHY4       122U
 
-/* ---- RPMh BCM bandwidth votes (SM8550 CAMNOC; kalama-camera.dtsi:1380 min >= 3.0 GB/s) ---- */
-#define SM8550_CAM_BCM_MM0_DISPLAY_FLOOR 0x0400U /* 1,024 MB/s shared DPU9 MDSS 120 Hz MNOC_HF floor */
-#define SM8550_CAM_BCM_MM0_MIN_FLOOR     0x0C00U /* 3,072 MB/s (>= 3.0 GB/s camnoc-axi-min-ib-bw floor) */
-#define SM8550_CAM_BCM_MM0_SINGLE_VOTE 0x0C00U /* 3,072 MB/s single-stream active floor */
-#define SM8550_CAM_BCM_MM0_MULTI_VOTE  0x0C00U /* 3,072 MB/s baseline active floor */
-#define SM8550_CAM_BCM_MM0_4K60_VOTE   0x1200U /* 4,608 MB/s 4K@60 / 1080p@240 HFR */
-#define SM8550_CAM_BCM_MM0_SAT_VOTE    0x1400U /* 5,120 MB/s 2-3 cam SAT + dual PDAF */
-#define SM8550_CAM_BCM_MM0_MAX_VOTE    0x1800U /* 6,144 MB/s 8K / 4-cam / 50MP ZSL burst */
+/* ---- RPMh BCM bandwidth votes ---- */
+#define SM8550_CAM_BCM_VOTE_MASK         0x3FFFU /* BCM_TCS_CMD_VOTE_MASK; larger votes saturate */
+#define SM8550_CAM_BCM_MM0_DISPLAY_FLOOR 0x0400U /* The display's share of MM0, added to every camera vote */
 #define SM8550_CAM_BCM_MM1_ENABLE      0x0001U /* kalama.c bcm_mm1 enable_mask */
 
 /* ---- CAMNOC bus width & SmartQoS constants (kalama-camera.dtsi + camera.ko) ---- */
@@ -423,6 +418,8 @@ typedef struct QcomCamRpmhRes {
     uint32_t addr;
     uint16_t levels[16];
     uint32_t level_cnt;
+    uint32_t bcm_unit;             /* struct bcm_db: unit, width */
+    uint32_t bcm_width;
 } QcomCamRpmhRes;
 
 /* ---- Hardware bring-up status snapshot ---- */
@@ -470,6 +467,8 @@ typedef struct QcomCamBringupState {
     uint32_t mm1_bcm_vote;
     uint32_t mm0_bcm_addr;
     uint32_t mm1_bcm_addr;
+    uint32_t mm0_bcm_unit;
+    uint32_t mm0_bcm_width;
     uint32_t rail_addr[QCOM_CAM_RAIL_COUNT];
     int32_t  error;
 } QcomCamBringupState;
@@ -490,8 +489,11 @@ typedef struct QcomCamPowerState {
     uint32_t rail_addr[QCOM_CAM_RAIL_COUNT];
     uint32_t mm0_bcm_addr;
     uint32_t mm1_bcm_addr;
-    uint32_t mm0_bcm_vote;
+    uint32_t mm0_bcm_unit;
+    uint32_t mm0_bcm_width;
+    uint32_t mm0_bcm_vote;         /* Peak field of the last MM0 vote */
     uint32_t mm1_bcm_vote;
+    uint32_t hf_kbps;              /* CAMNOC HF bandwidth of all streams, ab = ib */
     uint32_t never_off_blocked;    /* Guard counter incremented on any attempt to disable L14B/BOB1 */
     uint32_t tcs_idx;
     uint8_t  imx800_sram_valid;    /* 1 while IMX800 RST_WIDE stayed HIGH (LRC/QSC retained in SRAM) */
@@ -507,9 +509,7 @@ const QcomCamRailSpec *qcom_cam_hw_rail_specs(uint32_t *out_count);
 int      qcom_cam_hw_rail_can_disable(const char *name);
 int      qcom_cam_hw_rail_set_enable(const QcomCamOps *ops, QcomCamPowerState *ps,
                                      const char *name, int enable);
-int      qcom_cam_hw_vote_bandwidth(const QcomCamOps *ops, QcomCamPowerState *ps, uint32_t active_streams);
-int      qcom_cam_hw_vote_bandwidth_for_corner(const QcomCamOps *ops, QcomCamPowerState *ps,
-                                               QcomCamClkCorner corner, uint32_t active_streams);
+int      qcom_cam_hw_vote_hf_bandwidth(const QcomCamOps *ops, QcomCamPowerState *ps, uint32_t hf_kbps);
 int      qcom_cam_hw_region_info(uint32_t region, uint64_t *out_pa, uint32_t *out_sz);
 
 int      qcom_cam_vote_rails(const QcomCamOps *ops, const uint8_t *cmd_db, uint32_t db_sz,

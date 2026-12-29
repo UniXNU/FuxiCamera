@@ -625,7 +625,8 @@ typedef struct QcomCamStreamHwState {
     volatile uint32_t        pending_events;    /* Atomic QCOM_CAM_HWEVT_* mask */
     uint8_t                  caf_active;        /* CAF10 runs for this stream; decided at stream start */
     uint8_t                  caf_since_pd;      /* CAF10 frames since the last PD buffer (saturates at 3) */
-    uint8_t                  pad2[2];
+    uint8_t                  hf_steady;         /* 1 once the first request has passed */
+    uint8_t                  pad2;
 
     uint64_t                 last_sof_qtimer;
     uint64_t                 prev_sof_qtimer;

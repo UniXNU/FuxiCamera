@@ -422,8 +422,8 @@ static void test_4cam_concurrency_refcounts_and_safety(void)
 
     assert(qcom_cam_pipeline_bringup(pipe, cmd_db, 0x4000U, 2U) == 0);
     assert(pipe->powered_up == 1U && pipe->sensors_awake == 1U);
-    assert(pipe->bringup.mm0_bcm_vote == SM8550_CAM_BCM_MM0_MULTI_VOTE); /* 0x0800 */
-    assert((hw.mm0_last_vote & 0x3FFFU) == SM8550_CAM_BCM_MM0_MULTI_VOTE);
+    assert(pipe->bringup.mm0_bcm_vote == SM8550_CAM_BCM_MM0_DISPLAY_FLOOR);
+    assert((hw.mm0_last_vote & 0x3FFFU) == SM8550_CAM_BCM_MM0_DISPLAY_FLOOR);
     assert(hw.cci_global_resets[0] == 1U && hw.cci_global_resets[1] == 1U);
 
     /* Verify all 4 sensors probed into streams[0..3] */

@@ -62,6 +62,10 @@ int qcom_cam_cmd_db_find(const uint8_t *db, uint32_t sz, const char *name, QcomC
             const uint32_t dlen = cam_le16(ent + 20U);
             const uint32_t at   = data + cam_le16(ent + 22U);
             if (!out->addr || at + dlen > sz) return 0;
+            if (dlen >= 8U) {
+                out->bcm_unit  = cam_le32(db + at);
+                out->bcm_width = cam_le16(db + at + 4U);
+            }
 
             for (uint32_t l = 0; l + 1U < dlen && out->level_cnt < 16U; l += 2U) {
                 const uint16_t lv = cam_le16(db + at + l);
@@ -198,9 +202,9 @@ static const QcomCamRailSpec kFuxiRails[QCOM_CAM_RAIL_COUNT] QCOM_CAM_RO_DATA = 
 };
 
 static const struct { const char *name; uint32_t vote_x; uint32_t vote_y; } kFuxiBcms[3] QCOM_CAM_RO_DATA = {
-    { "CN0", 0x0001U,                       0x0001U },
-    { "MM0", SM8550_CAM_BCM_MM0_MULTI_VOTE, SM8550_CAM_BCM_MM0_MULTI_VOTE }, /* 0x0C00 (3,072 MB/s >= 3.0 GB/s floor) */
-    { "MM1", 0x0000U,                       SM8550_CAM_BCM_MM1_ENABLE },
+    { "CN0", 0x0001U,                          0x0001U },
+    { "MM0", SM8550_CAM_BCM_MM0_DISPLAY_FLOOR, SM8550_CAM_BCM_MM0_DISPLAY_FLOOR },
+    { "MM1", 0x0000U,                          SM8550_CAM_BCM_MM1_ENABLE },
 };
 
 typedef struct CamRegionEntry {
@@ -303,53 +307,40 @@ int qcom_cam_hw_rail_set_enable(const QcomCamOps *ops, QcomCamPowerState *ps,
     return qcom_cam_rpmh_send_tcs(ops, ps->tcs_idx, addr + 4U, 0U) ? 0 : -2;
 }
 
-static uint32_t cam_mm0_target_vote(QcomCamClkCorner corner, uint32_t active_streams)
+/* bcm-voter.c bcm_aggregate and tcs_cmd_gen for bcm_mm0 of kalama.c: one node, qns_mem_noc_hf, with
+ * buswidth 32 and 2 channels. The camera asks for ab = ib. */
+static uint32_t cam_bcm_vote(uint64_t kbps, uint32_t width, uint32_t div, uint32_t unit)
 {
-    uint32_t stream_v = SM8550_CAM_BCM_MM0_MIN_FLOOR;
-    if (active_streams >= 4U)      stream_v = SM8550_CAM_BCM_MM0_MAX_VOTE;
-    else if (active_streams == 3U) stream_v = SM8550_CAM_BCM_MM0_SAT_VOTE;
-    else if (active_streams == 2U) stream_v = SM8550_CAM_BCM_MM0_4K60_VOTE;
-
-    uint32_t corner_v = SM8550_CAM_BCM_MM0_MIN_FLOOR;
-    if (corner >= QCOM_CAM_CLK_TURBO)        corner_v = SM8550_CAM_BCM_MM0_MAX_VOTE;
-    else if (corner == QCOM_CAM_CLK_NOMINAL) corner_v = SM8550_CAM_BCM_MM0_SAT_VOTE;
-    else if (corner >= QCOM_CAM_CLK_SVS)     corner_v = SM8550_CAM_BCM_MM0_4K60_VOTE;
-
-    uint32_t v = (stream_v > corner_v) ? stream_v : corner_v;
-    if (v < SM8550_CAM_BCM_MM0_MIN_FLOOR) v = SM8550_CAM_BCM_MM0_MIN_FLOOR;
-    return v;
+    const uint64_t bw = (kbps * width) / div;
+    uint64_t v = (bw * 1000ULL) / unit;
+    if (bw != 0ULL && v == 0ULL) v = 1ULL;
+    return (v > SM8550_CAM_BCM_VOTE_MASK) ? SM8550_CAM_BCM_VOTE_MASK : (uint32_t)v;
 }
 
-int qcom_cam_hw_vote_bandwidth_for_corner(const QcomCamOps *ops, QcomCamPowerState *ps,
-                                          QcomCamClkCorner corner, uint32_t active_streams)
+int qcom_cam_hw_vote_hf_bandwidth(const QcomCamOps *ops, QcomCamPowerState *ps, uint32_t hf_kbps)
 {
     if (!ops || !ps) return -1;
-    const uint32_t mm0_v = cam_mm0_target_vote(corner, active_streams);
-    const uint32_t mm1_v = SM8550_CAM_BCM_MM1_ENABLE;
     int rc = 0;
-    if (ps->mm0_bcm_addr != 0U) {
-        const uint32_t data = (1U << 30) | (1U << 29) |
-                              ((mm0_v & 0x3FFFU) << 14) | (mm0_v & 0x3FFFU);
-        if (qcom_cam_rpmh_send_tcs(ops, ps->tcs_idx, ps->mm0_bcm_addr, data)) {
-            ps->mm0_bcm_vote = mm0_v;
+    ps->hf_kbps = hf_kbps;
+    if (ps->mm0_bcm_addr != 0U && ps->mm0_bcm_unit != 0U && ps->mm0_bcm_width != 0U) {
+        uint32_t x = cam_bcm_vote(hf_kbps, ps->mm0_bcm_width, 64U, ps->mm0_bcm_unit) + SM8550_CAM_BCM_MM0_DISPLAY_FLOOR;
+        uint32_t y = cam_bcm_vote(hf_kbps, ps->mm0_bcm_width, 32U, ps->mm0_bcm_unit);
+        if (x > SM8550_CAM_BCM_VOTE_MASK) x = SM8550_CAM_BCM_VOTE_MASK;
+        if (y < SM8550_CAM_BCM_MM0_DISPLAY_FLOOR) y = SM8550_CAM_BCM_MM0_DISPLAY_FLOOR;
+        if (qcom_cam_rpmh_send_tcs(ops, ps->tcs_idx, ps->mm0_bcm_addr, (1U << 30) | (1U << 29) | (x << 14) | y)) {
+            ps->mm0_bcm_vote = y;
         } else {
             rc = -2;
         }
     }
-    if (ps->mm1_bcm_addr != 0U) {
-        const uint32_t data = (1U << 30) | (1U << 29) | (mm1_v & 0x3FFFU);
-        if (qcom_cam_rpmh_send_tcs(ops, ps->tcs_idx, ps->mm1_bcm_addr, data)) {
-            ps->mm1_bcm_vote = mm1_v;
+    if (ps->mm1_bcm_addr != 0U && ps->mm1_bcm_vote != SM8550_CAM_BCM_MM1_ENABLE) {
+        if (qcom_cam_rpmh_send_tcs(ops, ps->tcs_idx, ps->mm1_bcm_addr, (1U << 30) | (1U << 29) | SM8550_CAM_BCM_MM1_ENABLE)) {
+            ps->mm1_bcm_vote = SM8550_CAM_BCM_MM1_ENABLE;
         } else {
             rc = -2;
         }
     }
     return rc;
-}
-
-int qcom_cam_hw_vote_bandwidth(const QcomCamOps *ops, QcomCamPowerState *ps, uint32_t active_streams)
-{
-    return qcom_cam_hw_vote_bandwidth_for_corner(ops, ps, QCOM_CAM_CLK_LOWSVS, active_streams);
 }
 
 int qcom_cam_vote_rails(const QcomCamOps *ops, const uint8_t *cmd_db, uint32_t db_sz,
@@ -390,7 +381,11 @@ int qcom_cam_vote_rails(const QcomCamOps *ops, const uint8_t *cmd_db, uint32_t d
             const uint32_t data = (1U << 30) | (1U << 29) |
                                   ((kFuxiBcms[i].vote_x & 0x3FFFU) << 14) |
                                   (kFuxiBcms[i].vote_y & 0x3FFFU);
-            if (i == 1U) st->mm0_bcm_addr = res.addr;
+            if (i == 1U) {
+                st->mm0_bcm_addr  = res.addr;
+                st->mm0_bcm_unit  = res.bcm_unit;
+                st->mm0_bcm_width = res.bcm_width;
+            }
             if (i == 2U) st->mm1_bcm_addr = res.addr;
             if (qcom_cam_rpmh_send_tcs(ops, tcs_idx, res.addr, data)) {
                 st->rpmh_mask |= (1U << (16U + i));
@@ -1431,19 +1426,12 @@ void qcom_cam_hw_power_state_init(QcomCamPowerState *ps, const QcomCamBringupSta
             ps->rail_addr[i] = st->rail_addr[i];
         }
         ps->mm0_bcm_addr = st->mm0_bcm_addr;
+        ps->mm0_bcm_unit = st->mm0_bcm_unit;
+        ps->mm0_bcm_width = st->mm0_bcm_width;
         ps->mm1_bcm_addr = st->mm1_bcm_addr;
         ps->mm0_bcm_vote = st->mm0_bcm_vote;
         ps->mm1_bcm_vote = st->mm1_bcm_vote;
     }
-}
-
-static uint32_t popcount4(uint32_t mask)
-{
-    uint32_t c = 0U;
-    for (uint32_t i = 0U; i < 4U; i++) {
-        if (mask & (1U << i)) c++;
-    }
-    return c;
 }
 
 typedef struct SensorHwResources {
@@ -1555,11 +1543,6 @@ int qcom_cam_hw_sensor_power_get_ex(const QcomCamOps *ops, QcomCamPowerState *ps
         ps->ref_rear_bob2++;
     }
 
-    const uint32_t active_cnt = popcount4(ps->active_sensor_mask);
-    const uint32_t target_mm0 = cam_mm0_target_vote(QCOM_CAM_CLK_LOWSVS, active_cnt);
-    if (ps->mm0_bcm_vote < target_mm0) {
-        (void)qcom_cam_hw_vote_bandwidth(ops, ps, active_cnt);
-    }
     hw_unlock(ops);
     return 0;
 }
@@ -1846,18 +1829,8 @@ void qcom_cam_hw_idle_collapse(const QcomCamOps *ops, QcomCamPowerState *ps)
                 (void)qcom_cam_hw_rail_set_enable(ops, ps, kFuxiRails[i].name, 0);
             }
         }
-        /* 4. Drop MM0 BCM bandwidth vote down to the shared DPU9 MDSS display floor (0x0400 = 1,024 MB/s).
-         *    MM0 (mmss_noc/MNOC_HF) is shared on APPS_RSC DRV2 with DPU9 MDSS and must never be zeroed
-         *    while display is active (zeroing starves 120 Hz UBWC scanout and spikes flush timeouts).
-         *    NEVER zero MM1 BCM here: UniXNU-fuxi FuxiMmRails refcounts MM1 across VideoProbe and Camera! */
-        if (ps->mm0_bcm_addr != 0U) {
-            const uint32_t floor_v = SM8550_CAM_BCM_MM0_DISPLAY_FLOOR;
-            const uint32_t data = (1U << 30) | (1U << 29) |
-                                  ((floor_v & 0x3FFFU) << 14) | (floor_v & 0x3FFFU);
-            if (qcom_cam_rpmh_send_tcs(ops, ps->tcs_idx, ps->mm0_bcm_addr, data)) {
-                ps->mm0_bcm_vote = floor_v;
-            }
-        }
+        /* 4. Only the display's share of MM0 stays. MM1 is reference counted by FuxiMmRails. */
+        (void)qcom_cam_hw_vote_hf_bandwidth(ops, ps, 0U);
         ps->imx800_sram_valid = 0U;
     }
     hw_unlock(ops);
@@ -1877,8 +1850,8 @@ int qcom_cam_hw_idle_resume(const QcomCamOps *ops, QcomCamPowerState *ps)
                 }
             }
         }
-        /* 2. Restore MM0 >= 3.0 GB/s active bandwidth floor (0x0C00). */
-        if (qcom_cam_hw_vote_bandwidth(ops, ps, 1U) != 0) {
+        /* 2. Streams add their MM0 share when they start. */
+        if (qcom_cam_hw_vote_hf_bandwidth(ops, ps, 0U) != 0) {
             rc = -2;
         }
         hw_unlock(ops);
