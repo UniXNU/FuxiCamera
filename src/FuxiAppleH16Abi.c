@@ -2304,6 +2304,36 @@ int fuxi_h16_ctrl_ch_wants_still(const FuxiH16Controller *ctrl, uint32_t ch,
     return is_still;
 }
 
+void fuxi_h16_ctrl_color_space(const FuxiH16Controller *ctrl, uint32_t ch, uint32_t pixel_fmt, uint32_t width,
+                               int is_still, QcomCamColorSpace *out)
+{
+    if (out == NULL) return;
+    memset(out, 0, sizeof(*out));
+    if (ctrl == NULL || ch >= FUXI_H16_MAX_CHANNELS) return;
+    const FuxiH16ChState *cs = &ctrl->ch[ch];
+    const int full    = qcom_cam_px_full_range(pixel_fmt, 0);
+    const int to_2020 = (cs->primaries == FUXI_H16_PRIMARIES_P3 && cs->bt2020_outputs != 0U && !is_still) ? 1 : 0;
+
+    out->gamut = (to_2020 || cs->primaries == FUXI_H16_PRIMARIES_BT2020) ? QCOM_CAM_GAMUT_BT2020
+                 : (cs->primaries == FUXI_H16_PRIMARIES_P3)              ? QCOM_CAM_GAMUT_P3
+                                                                         : QCOM_CAM_GAMUT_BT709;
+    out->transfer = (cs->transfer == FUXI_H16_TRANSFER_HLG) ? QCOM_CAM_TRANSFER_HLG : QCOM_CAM_TRANSFER_SDR;
+
+    /* 0x24ebbd0cc and 0x24ebcdfec: BT.601 for the full range formats; the video range formats carry the requested
+     * matrix, or BT.709 from a width of 960 and BT.601 below */
+    if (to_2020) {
+        out->ycc = full ? QCOM_CAM_YCC_BT2020_FULL : QCOM_CAM_YCC_BT2020_VIDEO;
+    } else if (full) {
+        out->ycc = QCOM_CAM_YCC_BT601_FULL;
+    } else if (cs->transfer == FUXI_H16_TRANSFER_APPLE_LOG) {
+        out->ycc = QCOM_CAM_YCC_BT2020_VIDEO;
+    } else if (!is_still && (cs->out_ycc == FUXI_H16_YCC_BT601_VIDEO || cs->out_ycc == FUXI_H16_YCC_BT709_VIDEO)) {
+        out->ycc = (cs->out_ycc == FUXI_H16_YCC_BT709_VIDEO) ? QCOM_CAM_YCC_BT709_VIDEO : QCOM_CAM_YCC_BT601_VIDEO;
+    } else {
+        out->ycc = (width >= 960U) ? QCOM_CAM_YCC_BT709_VIDEO : QCOM_CAM_YCC_BT601_VIDEO;
+    }
+}
+
 void fuxi_h16_ctrl_record_still_result(FuxiH16Controller *ctrl, uint32_t ch,
                                        uint32_t flash_fired, uint32_t strobe_ma,
                                        uint32_t strobe_cct)
@@ -3789,6 +3819,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             const uint32_t ah = rd_u32(buf, 0x2CU);
             cs->out_w   = aw ? aw : ow;
             cs->out_h   = ah ? ah : oh;
+            cs->out_ycc = rd_u32(buf, 0x14U);
             cs->out_fmt = rd_u32(buf, 0x18U);
             ctrl_apply_capture_path_tuning(ctrl, ch);
         }
@@ -3982,6 +4013,19 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             cisp_status = FUXI_H16_CISP_STATUS_ERROR;
             cmd_ret = FUXI_H16_RC_BAD_ARGUMENT;
         }
+        break;
+    /* ---- Output colour space (16 B: +0x08 u32 ch, +0x0c value) ---- */
+    case FUXI_CISP_CMD_COLOR_PRIMARIES_SET: /* 0x831d */
+        if (cs != NULL && size >= 13U) cs->primaries = buf[0x0CU];
+        break;
+    case FUXI_CISP_CMD_TRANSFER_FUNCTION_SET: /* 0x200a */
+        if (cs != NULL && size >= 16U) cs->transfer = rd_u32(buf, 0x0CU);
+        break;
+    case FUXI_CISP_CMD_CH_PARAM_2004: /* 0x2004 */
+        if (cs != NULL && size >= 14U) cs->param_2004 = rd_u16(buf, 0x0CU);
+        break;
+    case FUXI_CISP_CMD_BT2020_OUTPUTS_SET: /* 0x0a48 */
+        if (cs != NULL && size >= 13U) cs->bt2020_outputs = (buf[0x0CU] != 0U) ? 1U : 0U;
         break;
     case FUXI_CISP_CMD_CH_CFG_010E: /* 0x010e (16 B: SetCameraConfig sub-cmd) */
     case FUXI_CISP_CMD_CH_CFG_0167: /* 0x0167 (16 B: channel config param) */

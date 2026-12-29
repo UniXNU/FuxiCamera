@@ -146,6 +146,34 @@ typedef struct QcomCamCompactStats {
     uint32_t raw_samples;
 } QcomCamCompactStats;
 
+/* Colour space of the output buffers */
+typedef enum QcomCamGamut {
+    QCOM_CAM_GAMUT_BT709 = 0,
+    QCOM_CAM_GAMUT_P3,          /* Display P3, D65 */
+    QCOM_CAM_GAMUT_BT2020,
+    QCOM_CAM_GAMUT_COUNT
+} QcomCamGamut;
+
+typedef enum QcomCamTransfer {
+    QCOM_CAM_TRANSFER_SDR = 0,
+    QCOM_CAM_TRANSFER_HLG,
+    QCOM_CAM_TRANSFER_COUNT
+} QcomCamTransfer;
+
+typedef enum QcomCamYcc {
+    QCOM_CAM_YCC_BT601_FULL = 0,
+    QCOM_CAM_YCC_BT709_VIDEO,
+    QCOM_CAM_YCC_BT2020_VIDEO,
+    QCOM_CAM_YCC_BT601_VIDEO,
+    QCOM_CAM_YCC_BT2020_FULL,
+} QcomCamYcc;
+
+typedef struct QcomCamColorSpace {
+    uint8_t gamut;    /* QcomCamGamut */
+    uint8_t transfer; /* QcomCamTransfer */
+    uint8_t ycc;      /* QcomCamYcc */
+} QcomCamColorSpace;
+
 typedef struct QcomCamIspConfig {
     QcomCamSensorId sensor_id;
     QcomCamBayerFmt bayer_fmt;
@@ -183,6 +211,7 @@ typedef struct QcomCamIspConfig {
     uint32_t        prev_uv_stride;
     QcomCamAwbState *awb_state;             /* Persistent AWB state, NULL: no AWB statistics */
     uint32_t        awb_region_px;          /* AWB_BG cell size in pixels, 0: not known */
+    QcomCamColorSpace color;                /* IPE output */
 } QcomCamIspConfig;
 
 typedef struct QcomCamIspMetrics {
@@ -308,8 +337,14 @@ uint32_t            qcom_cam_isp_estimate_cct(QcomCamSensorId id, uint32_t rg_q1
 void                qcom_cam_isp_wb_gains_for_cct(QcomCamSensorId id, uint32_t cct_k,
                                                   uint32_t *out_rg_gain_q8, uint32_t *out_bg_gain_q8);
 void                qcom_cam_isp_interp_ccm(QcomCamSensorId id, uint32_t cct_k, int16_t out_ccm_q10[9]);
-void                qcom_cam_isp_ccm_q13(QcomCamSensorId id, uint32_t lux_idx, uint32_t cct_k,
+void                qcom_cam_isp_ccm_q13(QcomCamSensorId id, QcomCamGamut gamut, uint32_t lux_idx, uint32_t cct_k,
                                          int16_t out_ccm_q13[9]);
+/* IPE CV12 registers 0x11668..0x11688 */
+void                qcom_cam_isp_cv12_regs(QcomCamSensorId id, QcomCamYcc ycc, uint32_t lux_idx, uint32_t cct_k,
+                                           uint32_t out_regs[9]);
+/* gamma15_ipe_v2 curve, 10 bits */
+void                qcom_cam_isp_gamma_knots(QcomCamSensorId id, QcomCamTransfer transfer, uint32_t lux_idx,
+                                             uint16_t out_knots[257]);
 void                qcom_cam_isp_interp_ccm_q12(QcomCamSensorId id, uint32_t cct_k, int16_t out_ccm_q12[9]);
 const uint8_t      *qcom_cam_isp_sensor_gamma_lut(QcomCamSensorId id); /* 257-knot Chromatix curve */
 QcomCamIspTransform qcom_cam_isp_mode_transform(const QcomCamSensorModeDesc *m, int allow_front_mirror);

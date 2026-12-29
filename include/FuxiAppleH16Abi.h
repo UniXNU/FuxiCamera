@@ -273,6 +273,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_COLOR_MATRIX_SET_0A3B     = 0x0A3BU, /* 32 B: +0x08 u16 ch, +0x0c u32 tag */
     FUXI_CISP_CMD_STILL_CAPTURE_PARAMS      = 0x0A3FU,
     FUXI_CISP_CMD_GDC_MAX_STRENGTH_GET      = 0x0A46U, /* 84 B (0x54) GET: GetGDCMaxStrength (+0x50 f32, +0x08 unused) */
+    FUXI_CISP_CMD_BT2020_OUTPUTS_SET        = 0x0A48U, /* 16 B: +0x0c u8, 1 for the HLG BT.2020 colour space */
     FUXI_CISP_CMD_LSC_IDEAL_PCT_SET         = 0x0A4EU,
     FUXI_CISP_CMD_DESK_VIEW_ENABLED_SET     = 0x0A50U, /* 16 B SET: SetDeskViewEnabled (+0x08 u32 ch, +0x0c u8 en) */
 
@@ -336,6 +337,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_CH_META_CFG_8102          = 0x8102U, /* 20 B: +0x08 u32 ch, +0x0c u32, +0x10 u32 */
     FUXI_CISP_CMD_AWB_SCHEME_GET            = 0x8306U, /* 16 B (0x10) GET: GetAWBScheme (+0x0c u8) */
     FUXI_CISP_CMD_COLOR_MATRIX_CAL_GET      = 0x831BU, /* 92 B (0x5c) GET: 2x Q12 3x3 CCM calibration */
+    FUXI_CISP_CMD_COLOR_PRIMARIES_SET       = 0x831DU, /* 16 B: +0x0c u8 FuxiH16Primaries */
 
     /* Output Config & Still Pools (0x0Bxx) */
     FUXI_CISP_CMD_OUTPUT_CONFIG_SET         = 0x0B01U,
@@ -348,6 +350,8 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_CH_BUFFER_LIMIT_0D02      = 0x0D02U,
     FUXI_CISP_CMD_CH_FACE_EXTRINSICS        = 0x0D0EU,
     FUXI_CISP_CMD_CH_PARAM_1005             = 0x1005U, /* 20 B: +0x08 u32 ch, +0x0c..+0x13 u32[2] */
+    FUXI_CISP_CMD_CH_PARAM_2004             = 0x2004U, /* 16 B: +0x0c u16, 0 for Apple Log and 1 otherwise */
+    FUXI_CISP_CMD_TRANSFER_FUNCTION_SET     = 0x200AU, /* 16 B: +0x0c u32 FuxiH16Transfer */
     FUXI_CISP_CMD_AMBIENT_VIEWING_LEVEL_GET = 0x200BU,
     FUXI_CISP_CMD_SCALAR_200D               = 0x200DU,
     FUXI_CISP_CMD_PREPOST_LTM_CFG_SET       = 0x200EU, /* 20 B: PrePostLTMThumbnail config */
@@ -402,6 +406,37 @@ enum FuxiH16CispOpcode {
 #define FUXI_H16_MAKE_POOL_ID(ch, ptype)    ((uint16_t)(((uint32_t)(ch) << 8) | ((uint32_t)(ptype) & 0xFFU)))
 #define FUXI_H16_POOL_CH(pool_id)           (((uint32_t)(pool_id) >> 8) & 0xFFU)
 #define FUXI_H16_POOL_TYPE(pool_id)         ((uint32_t)(pool_id) & 0xFFU)
+
+/* Output colour space. The property ColorSpace (H16ISP 0x24ebb7bf4) sets four commands:
+ *   value  831d 200a 2004 0a48   buffer attachments written by 0x24ebbcfa0
+ *     0     0    0    1    0     BT.709
+ *     1     1    0    1    0     Display P3, transfer BT.709
+ *     2     2    0    1    0     BT.2020, transfer BT.709
+ *     3     1    1    1    0     Display P3, HLG
+ *     4     1    1    1    1     BT.2020, HLG, YCbCr BT.2020; the still image outputs keep Display P3
+ *     5     2    3    0    0     BT.2020, Apple Log
+ *     6     3    3    0    0     Apple Log, no primaries attachment
+ * CMCapture (0x1b047cdac, 0x1b04810dc) selects 4 for the 10-bit formats of an HLG BT.2020 session. */
+typedef enum FuxiH16Primaries {
+    FUXI_H16_PRIMARIES_BT709     = 0,
+    FUXI_H16_PRIMARIES_P3        = 1,
+    FUXI_H16_PRIMARIES_BT2020    = 2,
+    FUXI_H16_PRIMARIES_APPLE_LOG = 3,
+} FuxiH16Primaries;
+
+typedef enum FuxiH16Transfer {
+    FUXI_H16_TRANSFER_BT709     = 0,
+    FUXI_H16_TRANSFER_HLG       = 1,
+    FUXI_H16_TRANSFER_APPLE_LOG = 3,
+} FuxiH16Transfer;
+
+/* YCbCr conversion of an output, +0x14 of 0x0b01 (H16ISP 0x24ebcdfec) */
+typedef enum FuxiH16Ycc {
+    FUXI_H16_YCC_BT601_FULL   = 0,
+    FUXI_H16_YCC_BT601_VIDEO  = 1,
+    FUXI_H16_YCC_BT709_VIDEO  = 2,
+    FUXI_H16_YCC_BT2020_VIDEO = 4,
+} FuxiH16Ycc;
 
 /* Capture paths separating PREVIEW, VIDEO, and STILL behavior */
 typedef enum FuxiH16CapturePath {
@@ -806,6 +841,7 @@ typedef struct FuxiH16ChState {
     uint32_t         out_w;              /* Last 0x0b01 output width */
     uint32_t         out_h;              /* Last 0x0b01 output height */
     uint32_t         out_fmt;            /* Last 0x0b01 pixelFormatId */
+    uint32_t         out_ycc;            /* Last 0x0b01 FuxiH16Ycc */
     uint32_t         max_fps_q8;         /* Last 0x0208 max FPS (Q24.8) */
     uint32_t         min_fps_q8;         /* Last 0x020a min FPS (Q24.8) */
 
@@ -840,6 +876,10 @@ typedef struct FuxiH16ChState {
     uint8_t          lsc_color_locked;   /* 0x0a2b/0x0a2c/0x0a32 */
     uint16_t         color_bias[4];      /* 0x0805/0x0808 */
     uint32_t         manual_awb_tag;     /* 0x0312 */
+    uint32_t         transfer;           /* 0x200a FuxiH16Transfer */
+    uint8_t          primaries;          /* 0x831d FuxiH16Primaries */
+    uint8_t          bt2020_outputs;     /* 0x0a48 */
+    uint16_t         param_2004;         /* 0x2004 */
 
     /* OIS / Sphere / EIS state */
     uint32_t         sphere_mode;        /* 0x0743 enum */
@@ -1084,6 +1124,9 @@ uint32_t fuxi_h16_ctrl_active_stream(const FuxiH16Controller *ctrl, uint32_t ch)
 int      fuxi_h16_ctrl_ch_wants_still(const FuxiH16Controller *ctrl, uint32_t ch,
                                       uint32_t pool_type, int *out_use_flash,
                                       uint32_t *out_warm_permille);
+/* Colour space of a buffer of the channel, as the attachments of H16ISP 0x24ebbcfa0 describe it */
+void     fuxi_h16_ctrl_color_space(const FuxiH16Controller *ctrl, uint32_t ch, uint32_t pixel_fmt, uint32_t width,
+                                   int is_still, QcomCamColorSpace *out);
 void     fuxi_h16_ctrl_record_still_result(FuxiH16Controller *ctrl, uint32_t ch,
                                            uint32_t flash_fired, uint32_t strobe_ma,
                                            uint32_t strobe_cct);

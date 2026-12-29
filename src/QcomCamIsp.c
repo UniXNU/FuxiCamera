@@ -842,32 +842,120 @@ void qcom_cam_isp_interp_ccm_q12(QcomCamSensorId id, uint32_t cct_k, int16_t out
     }
 }
 
-/* cc14_ipe_v2 matrix for the lux index and CCT, Q13, row-major RGB. The captured IPE packets (0x15768) hold the
- * IMX800 245..335 / 4700..5300 K node and the OV13B10 239..349 / 3600..4300 K node of these tables. */
-void qcom_cam_isp_ccm_q13(QcomCamSensorId id, uint32_t lux_idx, uint32_t cct_k, int16_t out_ccm_q13[9])
+/* Values of a lux index -> CCT table between its trigger ranges: nodes n00/n01 of the lower lux range with weight
+ * w0 of n01, n10/n11 of the upper one with weight w1, weight wl of the upper range. Result times 2^24. */
+static int64_t trig_bilerp_q24(int32_t n00, int32_t n01, uint32_t w0, int32_t n10, int32_t n11, uint32_t w1, uint32_t wl)
+{
+    const int64_t a = (int64_t)n00 * (int64_t)(65536U - w0) + (int64_t)n01 * (int64_t)w0;
+    const int64_t b = (int64_t)n10 * (int64_t)(65536U - w1) + (int64_t)n11 * (int64_t)w1;
+    return (a / 256) * (int64_t)(65536U - wl) + (b / 256) * (int64_t)wl;
+}
+
+static inline int32_t round_shift_i64(int64_t v, uint32_t shift)
+{
+    const int64_t half = 1LL << (shift - 1U);
+    return (int32_t)((v >= 0) ? ((v + half) >> shift) : -((half - v) >> shift));
+}
+
+/* BT.709 to BT.2020 primaries, ITU-R BT.2087 table 1, Q14 */
+static const int16_t kBt709ToBt2020Q14[9] QCOM_CAM_RO_DATA = {
+    10279, 5395,   709,
+     1132, 15065,  187,
+      269,  1442, 14673
+};
+
+/* CC14Interpolation of cc14_ipe_v2 with DRC gain 1.0, Q13, row-major RGB. The captured IPE packets (0x15768) hold the
+ * IMX800 245..335 / 4700..5300 K node and the OV13B10 239..349 / 3600..4300 K node of the BT.709 sets. A sensor
+ * without a set for BT.2020 gets its BT.709 matrix multiplied by the conversion between the primaries. */
+void qcom_cam_isp_ccm_q13(QcomCamSensorId id, QcomCamGamut gamut, uint32_t lux_idx, uint32_t cct_k,
+                          int16_t out_ccm_q13[9])
 {
     if (!out_ccm_q13) return;
-    const QcomCamCcmSet *set = &kCc14Sets[sensor_idx(id)];
+    const uint32_t g = ((uint32_t)gamut < QCOM_CAM_GAMUT_COUNT) ? (uint32_t)gamut : (uint32_t)QCOM_CAM_GAMUT_BT709;
+    const uint32_t sid = sensor_idx(id);
+    const int convert = (kCc14Sets[g][sid].count == 0U) ? 1 : 0;
+    const QcomCamCcmSet *set = &kCc14Sets[convert ? (uint32_t)QCOM_CAM_GAMUT_BT709 : g][sid];
     const TrigSel lt = trig_select(set->lux, sizeof(set->lux[0]), set->count, (int32_t)lux_idx, 0);
     const QcomCamCcmLuxTier *l0 = &set->lux[lt.i0];
     const QcomCamCcmLuxTier *l1 = &set->lux[lt.i1];
     const TrigSel c0 = trig_select(l0->cct, sizeof(l0->cct[0]), l0->count, (int32_t)cct_k, 0);
     const TrigSel c1 = trig_select(l1->cct, sizeof(l1->cct[0]), l1->count, (int32_t)cct_k, 0);
-    const int64_t wl = (int64_t)lt.w1_q16;
-    const int64_t w0 = (int64_t)c0.w1_q16;
-    const int64_t w1 = (int64_t)c1.w1_q16;
+    int32_t m[9];
     for (uint32_t k = 0U; k < 9U; k++) {
-        const int64_t a = l0->cct[c0.i0].m[k] * (65536 - w0) + l0->cct[c0.i1].m[k] * w0;
-        const int64_t b = l1->cct[c1.i0].m[k] * (65536 - w1) + l1->cct[c1.i1].m[k] * w1;
-        out_ccm_q13[k] = (int16_t)(((a / 256) * (65536 - wl) + (b / 256) * wl + (1LL << 23)) >> 24);
+        m[k] = round_shift_i64(trig_bilerp_q24(l0->cct[c0.i0].m[k], l0->cct[c0.i1].m[k], c0.w1_q16,
+                                               l1->cct[c1.i0].m[k], l1->cct[c1.i1].m[k], c1.w1_q16, lt.w1_q16), 24U);
     }
+    for (uint32_t k = 0U; k < 9U; k++) {
+        const uint32_t c = k % 3U;
+        const int16_t *p = &kBt709ToBt2020Q14[k - c];
+        out_ccm_q13[k] = (int16_t)(convert ? round_shift_i64((int64_t)p[0] * m[c] + (int64_t)p[1] * m[3U + c] +
+                                                             (int64_t)p[2] * m[6U + c], 14U)
+                                           : m[k]);
+    }
+}
+
+/* CV12Interpolation and IPEChromaEnhancement121Titan780::PackIQRegisterSetting (camera.qcom.so 0xf61f70): Q8
+ * coefficients. The tuning files hold BT.601 full, BT.709 video and BT.2020 video range; the other range of BT.601 and
+ * BT.2020 follows from the factors between the ranges, 219/255 for Y and 224/255 for Cb and Cr. */
+void qcom_cam_isp_cv12_regs(QcomCamSensorId id, QcomCamYcc ycc, uint32_t lux_idx, uint32_t cct_k, uint32_t out_regs[9])
+{
+    if (!out_regs) return;
+    const uint32_t y_off = (ycc == QCOM_CAM_YCC_BT601_FULL || ycc == QCOM_CAM_YCC_BT2020_FULL) ? 0U : 64U;
+    uint32_t n_y = 1U, d_y = 1U, n_c = 1U, d_c = 1U, src = (uint32_t)ycc;
+    if (ycc == QCOM_CAM_YCC_BT601_VIDEO) {
+        src = QCOM_CAM_YCC_BT601_FULL;
+        n_y = 219U; n_c = 224U; d_y = d_c = 255U;
+    } else if (ycc == QCOM_CAM_YCC_BT2020_FULL) {
+        src = QCOM_CAM_YCC_BT2020_VIDEO;
+        d_y = 219U; d_c = 224U; n_y = n_c = 255U;
+    }
+    if (src > QCOM_CAM_YCC_BT2020_VIDEO) return;
+
+    const QcomCamCv12Set *set = &kCv12Sets[src][sensor_idx(id)];
+    const TrigSel lt = trig_select(set->lux, sizeof(set->lux[0]), set->count, (int32_t)lux_idx, 0);
+    const QcomCamCv12LuxTier *l0 = &set->lux[lt.i0];
+    const QcomCamCv12LuxTier *l1 = &set->lux[lt.i1];
+    const TrigSel c0 = trig_select(l0->cct, sizeof(l0->cct[0]), l0->count, (int32_t)cct_k, 0);
+    const TrigSel c1 = trig_select(l1->cct, sizeof(l1->cct[0]), l1->count, (int32_t)cct_k, 0);
+    uint32_t q8[11];
+    for (uint32_t k = 0U; k < 11U; k++) {
+        int64_t v = trig_bilerp_q24(l0->cct[c0.i0].k[k], l0->cct[c0.i1].k[k], c0.w1_q16,
+                                    l1->cct[c1.i0].k[k], l1->cct[c1.i1].k[k], c1.w1_q16, lt.w1_q16);
+        if (k < 3U) {
+            v = (v * (int64_t)n_y) / (int64_t)d_y;
+        } else if (k < 5U || (k >= 7U && k < 9U)) {
+            v = (v * (int64_t)n_c) / (int64_t)d_c;
+        }
+        q8[k] = (uint32_t)round_shift_i64(v, 30U) & 0xFFFU;
+    }
+    out_regs[0] = y_off << 21;
+    out_regs[1] = q8[0] | (q8[1] << 16);
+    out_regs[2] = q8[2];
+    out_regs[3] = q8[3] | (q8[4] << 16);
+    out_regs[4] = q8[5] | (q8[6] << 16);
+    out_regs[5] = q8[7] | (q8[8] << 16);
+    out_regs[6] = q8[9] | (q8[10] << 16);
+    out_regs[7] = 512U << 19;
+    out_regs[8] = 512U << 19;
+}
+
+/* GAMMA151Interpolation with DRC gain 1.0 */
+void qcom_cam_isp_gamma_knots(QcomCamSensorId id, QcomCamTransfer transfer, uint32_t lux_idx, uint16_t out_knots[257])
+{
+    if (!out_knots) return;
+    const uint32_t t = (transfer == QCOM_CAM_TRANSFER_HLG) ? 1U : 0U;
+    const QcomCamGammaSet *set = &kGamma15Sets[t][sensor_idx(id)];
+    const TrigSel lt = trig_select(set->lux, sizeof(set->lux[0]), set->count, (int32_t)lux_idx, 0);
+    const uint16_t *a = kGamma15Curves[set->lux[lt.i0].idx];
+    const uint16_t *b = kGamma15Curves[set->lux[lt.i1].idx];
+    for (uint32_t i = 0U; i < 257U; i++) out_knots[i] = (uint16_t)trig_lerp_u32(a[i], b[i], lt.w1_q16);
 }
 
 /* Same matrix in Q10 with every row adding up to 1024, and in Q12 for the iOS metadata. */
 static void awb_update_ccm(QcomCamAwbState *awb, QcomCamSensorId sid)
 {
     int16_t m13[9];
-    qcom_cam_isp_ccm_q13(sid, awb->lux_idx, awb->cct_k, m13);
+    qcom_cam_isp_ccm_q13(sid, QCOM_CAM_GAMUT_BT709, awb->lux_idx, awb->cct_k, m13);
     for (uint32_t r = 0U; r < 3U; r++) {
         int32_t sum = 0;
         for (uint32_t c = 0U; c < 3U; c++) {
