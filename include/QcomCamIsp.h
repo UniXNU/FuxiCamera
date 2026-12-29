@@ -6,8 +6,7 @@
  *   - BPC / PDPC defective & PD pixel concealment (bpcabf41 + pdpc31)
  *   - 17x13 Bilinear EEPROM Lens Shading Correction (LSC)
  *   - Dual-quality Demosaic: 5x5 Hamilton-Adams directional (demosaic36) + fast 2x2 quad
- *   - Multi-zone 64x48 Chromatix AWB (SFDistWVV1 + SFIlluWVV1 + SFMLCZV1 + temporalAWBV1
- *     + sensorCalV1 golden D50 calibration) + continuous 5-CCT 3x3 CCM (cc14_ipe_v2)
+ *   - AWB of com.qti.stats.awb.so on a 64x48 grid + continuous 5-CCT 3x3 CCM
  *   - Gain-adaptive spatial ANR14 & motion-gated SWAR temporal TF22 denoise
  *   - Fused LTM20 / TMC14 DRC + 257-knot Gamma15 10->8 LUT
  *   - Gain-adaptive ASF35 coring sharpening (with 0.45x Wide/Ultra camxoverridesettings)
@@ -59,34 +58,74 @@ typedef enum QcomCamIspOutputFmt {
     QCOM_CAM_ISP_FMT_YUY2         = 2,
 } QcomCamIspOutputFmt;
 
-/* Persistent multi-zone 64x48 Chromatix AWB state (IIR smoothed, lock & manual capable) */
+#define QCOM_CAM_AWB_MAX_SA        8U
+#define QCOM_CAM_AWB_MAX_SA_ZONES 36U
+#define QCOM_CAM_AWB_MAX_MLC       4U
+#define QCOM_CAM_AWB_GROUPS        4U
+
+/* SFDistWVV1 / SFIlluWVV1 lux tiers of the current frame */
+typedef struct QcomCamAwbWeightCtx {
+    uint8_t  dist_i[2];
+    uint8_t  illu_i[2];
+    uint32_t dist_w1_q16;
+    uint32_t illu_w1_q16;
+} QcomCamAwbWeightCtx;
+
+/* Cells of a statistics grid that fall in one detection group */
+typedef struct QcomCamAwbGroup {
+    uint64_t rg_q16;
+    uint64_t bg_q16;
+    uint32_t count;
+} QcomCamAwbGroup;
+
+/* AWB accumulators of one frame: opened by _frame_begin, fed cell by cell, closed by qcom_cam_isp_awb_step. */
+typedef struct QcomCamAwbFrame {
+    QcomCamSensorId     id;
+    QcomCamAwbWeightCtx weight;
+    int32_t             lux_q16;
+    int32_t             cal_r_q16, cal_b_q16;       /* module R/G, B/G to golden module */
+    uint32_t            region_px;                  /* pixels per cell, 0: saturated pixels are not counted */
+    uint32_t            cells;                      /* cells of the grid */
+    int32_t             scr_min_q16[3];             /* lowest usable 8-bit R, G, B */
+    int32_t             scr_sat_q16;                /* rejected from this percentage of saturated pixels */
+    int32_t             cust_q16;
+    int32_t             sa_zone[QCOM_CAM_AWB_MAX_SA_ZONES][6];
+    int32_t             det_zone[QCOM_CAM_AWB_MAX_MLC][6];
+    int32_t             mlc_zone[QCOM_CAM_AWB_MAX_MLC][6];
+    int32_t             mlc_w_q16[QCOM_CAM_AWB_MAX_MLC];
+    QcomCamAwbGroup     sa_group[QCOM_CAM_AWB_MAX_SA][QCOM_CAM_AWB_GROUPS];
+    uint32_t            det_count[QCOM_CAM_AWB_GROUPS];
+    uint64_t            sum_rg, sum_bg, sum_w;      /* gray world, weights in Q28 */
+    uint32_t            weighted;                   /* cells with a non-zero weight */
+} QcomCamAwbFrame;
+
+/* Persistent AWB state (temporal filter, lock and manual modes) */
 typedef struct QcomCamAwbState {
     uint8_t  initialized;
     uint8_t  locked;
     uint8_t  manual_gains;       /* 1 = use manual_{r,g,b}_q12 gains directly */
-    uint8_t  mlcz_day_active;    /* 1 = SFMLCZV1 daylight detected -> yellow MLC attenuated */
+    uint8_t  gain_tri;           /* triglGAV1 triangle of the previous frame + 1 */
     uint32_t frame_count;
     uint32_t lux_idx;
-    uint32_t raw_rg_q10;         /* Current frame weighted (R/G) in golden space (Q10) */
-    uint32_t raw_bg_q10;         /* Current frame weighted (B/G) in golden space (Q10) */
-    uint32_t prev_in_rg_q10;     /* x[n-1] for temporalAWBV1 IIR */
-    uint32_t prev_in_bg_q10;
-    uint32_t filt_rg_q10;        /* y[n] smoothed golden-space R/G (Q10) */
-    uint32_t filt_bg_q10;        /* y[n] smoothed golden-space B/G (Q10) */
-    uint32_t cct_k;              /* Smoothed continuous CCT in Kelvin */
+    int32_t  raw_rg_q16;         /* Decision of the current frame in golden space */
+    int32_t  raw_bg_q16;
+    int32_t  filt_rg_q16;        /* Decision after the temporal filter */
+    int32_t  filt_bg_q16;
+    uint32_t cct_k;              /* CCT of the gain-adjusted decision */
     uint32_t gain_r_q12;         /* Applied WB R gain (Q12: 4096 = 1.0x) */
     uint32_t gain_g_q12;         /* Applied WB G gain (Q12: 4096 = 1.0x) */
     uint32_t gain_b_q12;         /* Applied WB B gain (Q12: 4096 = 1.0x) */
     uint32_t manual_r_q12;
     uint32_t manual_g_q12;
     uint32_t manual_b_q12;
-    uint32_t valid_zones;        /* Number of valid 64x48 BG zones */
-    uint32_t mlcz_rejected_zones;/* Number of yellow MLC zones attenuated */
+    uint32_t det_count[QCOM_CAM_AWB_GROUPS]; /* SFMLCZV3 detection cells of the previous frame */
+    uint32_t det_cells;
     int16_t  ccm_q10[9];         /* 5-CCT interpolated CCM in Q10 (row-sum == 1024) */
     int16_t  ccm_q12[9];         /* 5-CCT interpolated CCM in Q12 (row-sum == 4096) */
+    QcomCamAwbFrame frame;
 } QcomCamAwbState;
 
-/* Compact stack-safe (~1.9 KiB) single-pass 64x48 BG AWB + 16x16 AE + 64-bin Histogram + 16x12 LTM stats */
+/* Compact stack-safe (~1.9 KiB) 16x16 AE + 64-bin Histogram + 16x12 LTM stats of a 64x48 BG grid */
 typedef struct QcomCamCompactStats {
     uint8_t  valid;
     uint8_t  high_contrast;
@@ -100,16 +139,7 @@ typedef struct QcomCamCompactStats {
     uint8_t  ae_luma8[QCOM_CAM_AE_GRID_CELLS];       /* 16x16 linear Bayer luma (0..255) */
     uint32_t hist64[QCOM_CAM_HIST_BINS];             /* 64-bin 10-bit linear luma histogram */
     uint16_t ltm_luma_16x12[QCOM_CAM_LTM_CELLS];     /* 16x12 local linear luma (0..1023) */
-    uint32_t bg_valid_zones;                         /* Valid 64x48 BG zones */
-    uint32_t bg_day_zones;                           /* SFMLCZV1 daylight-detect zone count */
-    uint32_t bg_fl_zones;                            /* SFMLCZV1 fluorescent-detect zone count */
-    uint32_t bg_mlcz_zones;                          /* SFMLCZV1 yellow MLC candidate zone count */
-    uint64_t awb_sum_rg;                             /* Weighted sum(w * rg_golden_q10) non-MLCZ */
-    uint64_t awb_sum_bg;                             /* Weighted sum(w * bg_golden_q10) non-MLCZ */
-    uint64_t awb_sum_w;                              /* Total weight non-MLCZ */
-    uint64_t awb_mlcz_rg;                            /* Weighted sum(w * rg_golden_q10) yellow MLCZ */
-    uint64_t awb_mlcz_bg;                            /* Weighted sum(w * bg_golden_q10) yellow MLCZ */
-    uint64_t awb_mlcz_w;                             /* Total weight yellow MLCZ */
+    uint32_t bg_valid_zones;                         /* 64x48 BG cells that pass SFStatScrV1 */
     uint64_t raw_sum_r;                              /* Unweighted gray-world R sum */
     uint64_t raw_sum_g;                              /* Unweighted gray-world G sum */
     uint64_t raw_sum_b;                              /* Unweighted gray-world B sum */
@@ -151,7 +181,8 @@ typedef struct QcomCamIspConfig {
     uint32_t        prev_y_stride;
     const uint8_t  *prev_uv;                /* Optional read-only previous UV plane for TF22 TNR */
     uint32_t        prev_uv_stride;
-    QcomCamAwbState *awb_state;             /* Optional persistent AWB state (IIR/lock/manual) */
+    QcomCamAwbState *awb_state;             /* Persistent AWB state, NULL: no AWB statistics */
+    uint32_t        awb_region_px;          /* AWB_BG cell size in pixels, 0: not known */
 } QcomCamIspConfig;
 
 typedef struct QcomCamIspMetrics {
@@ -174,7 +205,6 @@ typedef struct QcomCamIspMetrics {
     uint16_t asf_eff_gain_q8;    /* Effective ASF35 L1 gain (Q8, with 0.45x Wide/Ultra override) */
     uint8_t  used_5x5_demosaic;  /* 1 = 5x5 Hamilton-Adams, 0 = 2x2 fast quad */
     uint8_t  used_remosaic;      /* 1 = Quad-Bayer remosaic active */
-    uint8_t  mlcz_day_active;    /* 1 = SFMLCZV1 daylight yellow rejection active */
     uint8_t  awb_locked;         /* 1 = AWB locked */
 } QcomCamIspMetrics;
 
@@ -299,17 +329,10 @@ void     qcom_cam_chromatix_ae_conv_params(QcomCamSensorId id,
                                            uint16_t *out_settle_tol8);
 uint32_t qcom_cam_chromatix_ev_bias_mult_q10(int32_t ev_bias_q8);
 
-/* AWB weight of a statistics cell: lux tiers are resolved once per frame by _begin. */
-typedef struct QcomCamAwbWeightCtx {
-    QcomCamSensorId id;
-    uint8_t         dist_i[2];
-    uint8_t         illu_i[2];
-    uint32_t        dist_w1_q16;
-    uint32_t        illu_w1_q16;
-} QcomCamAwbWeightCtx;
-
-void     qcom_cam_isp_awb_weight_begin(QcomCamAwbWeightCtx *ctx, QcomCamSensorId id, uint32_t lux_idx);
-uint32_t qcom_cam_isp_awb_cell_weight_q12(const QcomCamAwbWeightCtx *ctx, uint32_t rg_q10, uint32_t bg_q10);
+/* AWB statistics of one frame. Sums are 16-bit samples after black level; region_px is the cell size in pixels, or 0. */
+void qcom_cam_awb_frame_begin(QcomCamAwbState *awb, const QcomCamIspConfig *cfg, uint32_t cells);
+int  qcom_cam_awb_frame_cell(QcomCamAwbState *awb, uint64_t r_sum, uint64_t g_sum, uint64_t b_sum,
+                             uint32_t r_cnt, uint32_t g_cnt, uint32_t b_cnt);
 
 /* Multi-zone 64x48 Chromatix AWB & single-pass 3A stats collection */
 void qcom_cam_awb_init(QcomCamAwbState *awb, QcomCamSensorId id);

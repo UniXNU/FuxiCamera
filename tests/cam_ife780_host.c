@@ -952,12 +952,13 @@ static void test_hw_stats_emit_and_parse(void)
     QcomCamIspConfig isp_cfg;
     qcom_cam_isp_default_config(&isp_cfg, QCOM_CAM_REAR_MAIN);
     QcomCamCompactStats cstats;
-    assert(qcom_cam_ife780_parse_awb_bg(reg_cells, 64U, 48U, 0, QCOM_CAM_REAR_MAIN, &isp_cfg, &cstats) == 0);
-    assert(cstats.valid == 1U && cstats.bg_valid_zones == 3072U);
     QcomCamAwbState awb;
     qcom_cam_awb_init(&awb, QCOM_CAM_REAR_MAIN);
+    isp_cfg.awb_state = &awb;
+    assert(qcom_cam_ife780_parse_awb_bg(reg_cells, 64U, 48U, 0, &isp_cfg, &cstats) == 0);
+    assert(cstats.valid == 1U && cstats.bg_valid_zones == 3072U);
     qcom_cam_isp_awb_step(&awb, &isp_cfg, &cstats);
-    assert(awb.cct_k >= 4700U && awb.cct_k <= 5400U);
+    assert(awb.cct_k >= 4700U && awb.cct_k <= 5700U); /* triglGAV1 makes D50 slightly warmer */
     free(reg_cells);
 
     /* Parse CAF10 ROI sharpness & drive AF FSM via qcom_cam_af_step_from_hw_caf() */
@@ -1250,7 +1251,10 @@ int main(void)
         QcomCamIspConfig icfg40;
         qcom_cam_isp_default_config(&icfg40, QCOM_CAM_REAR_MAIN);
         QcomCamCompactStats cs40;
-        assert(qcom_cam_ife780_parse_awb_bg(awb40, 64U, 48U, 1, QCOM_CAM_REAR_MAIN, &icfg40, &cs40) == 0);
+        QcomCamAwbState awb_st40;
+        qcom_cam_awb_init(&awb_st40, QCOM_CAM_REAR_MAIN);
+        icfg40.awb_state = &awb_st40;
+        assert(qcom_cam_ife780_parse_awb_bg(awb40, 64U, 48U, 1, &icfg40, &cs40) == 0);
         assert(cs40.valid == 1U && cs40.bg_valid_zones == 3072U);
         free(awb40);
         printf("  [PASS] test_dual_ife_4000x3000_aa_and_40b_awb\n");

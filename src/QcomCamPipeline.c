@@ -1195,6 +1195,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             awb_cfg.rgn_width      = (uint16_t)awb_rw;
             awb_cfg.rgn_height     = (uint16_t)awb_rh;
             awb_cfg.sat_thresh_14b = 15424U;
+            s->isp_cfg.awb_region_px = awb_rw * awb_rh;
             awb_cfg.dma_iova       = hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_AWB_BG;
             if (awb_cfg.rgn_width >= 2U && awb_cfg.rgn_height >= 2U) {
                 (void)qcom_cam_ife780_emit_bg_stats(&cbuf, &awb_cfg);
@@ -2579,8 +2580,7 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t 
     /* 2. Hardware AWB_BG (WM[14]) -> multi-zone Chromatix AWB (80-byte unsaturated + saturated cells) */
     if ((groups & (1U << IFE780_COMP_GRP_STATS_BG)) != 0U &&
         qcom_cam_ife780_parse_awb_bg(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AWB_BG,
-                                     QCOM_CAM_BG_GRID_W, QCOM_CAM_BG_GRID_H, 1,
-                                     s->sensor_id, &s->isp_cfg, &s->last_stats) == 0) {
+                                     QCOM_CAM_BG_GRID_W, QCOM_CAM_BG_GRID_H, 1, &s->isp_cfg, &s->last_stats) == 0) {
         qcom_cam_isp_awb_step(&s->awb, &s->isp_cfg, &s->last_stats);
         pipeline_update_lsc(p, idx, 0);
         s->last_metrics.est_cct_k       = s->awb.cct_k;
