@@ -124,6 +124,16 @@ static int pipeline_done_push(QcomCamPipeline *p, uint32_t stream_idx,
                               const QcomCamZeroCopyTarget *target, int32_t status)
 {
     if (!p || !target) return 0;
+    if (target->pair != 0U && stream_idx < QCOM_CAM_ACTIVE_STREAMS) {
+        /* The frame is returned once, by the request that ends last */
+        QcomCamStreamHwState *hw = &p->streams[stream_idx].hw;
+        const uint32_t n = ((uint32_t)target->pair - 1U) / 2U, part = ((uint32_t)target->pair - 1U) & 1U;
+        if (status != 0) __atomic_store_n(&hw->ipe_pair[n].status, status, __ATOMIC_RELAXED);
+        if (part == 0U) hw->ipe_pair[n].first = *target;
+        if (__atomic_sub_fetch(&hw->ipe_pair[n].left, 1U, __ATOMIC_ACQ_REL) != 0U) return 1;
+        target = &hw->ipe_pair[n].first;
+        status = __atomic_load_n(&hw->ipe_pair[n].status, __ATOMIC_RELAXED);
+    }
     uint32_t tail = __atomic_load_n(&p->done_tail, __ATOMIC_ACQUIRE);
     for (;;) {
         const uint32_t head = __atomic_load_n(&p->done_head, __ATOMIC_ACQUIRE);
@@ -214,7 +224,9 @@ static void pipeline_icp_on_frame_done(void *ctx, uint32_t session_idx, uint64_t
         return;
     }
 
-    __atomic_add_fetch(&hw->ipe_frames, 1U, __ATOMIC_RELAXED);
+    if (hw->inflight_ipe[slot_idx].pair == 0U || (hw->inflight_ipe[slot_idx].pair & 1U) != 0U) {
+        __atomic_add_fetch(&hw->ipe_frames, 1U, __ATOMIC_RELAXED);
+    }
     __atomic_add_fetch(&p->dbg_ipe_done_cnt, 1U, __ATOMIC_RELAXED);
     __atomic_store_n(&p->dbg_ipe_done_err, err, __ATOMIC_RELAXED);
     /* Claim slot exclusively (1 -> 2), copy payload BEFORE releasing slot (2 -> 0) so worker cannot stomp it! */
@@ -1569,7 +1581,7 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
         mo->disp_out.uv_iova     = target->uv_iova;
     }
 
-    if (target && target->video_y_iova != 0ULL && target->video_uv_iova != 0ULL) {
+    if (target && target->pair == 0U && target->video_y_iova != 0ULL && target->video_uv_iova != 0ULL) {
         mo->video_out.enabled     = 1U;
         mo->video_out.full_range  = (uint8_t)qcom_cam_px_full_range(target->video_pixel_format, 0);
         mo->video_out.format      = qcom_cam_px_is_p010(target->video_pixel_format) ? QCOM_CAM_ICP_FMT_LINEAR_P010
@@ -1884,7 +1896,8 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     }
     /* Stills have a handle of their own, so the configuration of the preview stays. Its scratch buffer is slot 0 of the
      * TNR ring, which is free while TNR is off (tnr_en below). */
-    int offline = (target->is_still != 0U && !use_bps_tp10 && hw->ipe_still_failed == 0U &&
+    int offline = ((target->is_still != 0U || (target->pair != 0U && (target->pair & 1U) == 0U)) &&
+                   !use_bps_tp10 && hw->ipe_still_failed == 0U &&
                    hw->bufs.tnr_slots != 0U && hw->bufs.tnr_iova[0] != 0ULL &&
                    (__atomic_load_n(&p->dbg_flags2, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG2_STILL_SHARED) == 0U) ? 1 : 0;
     int cfg_rc = pipeline_ensure_ipe_configured(p, idx, target, use_bps_tp10, offline);
@@ -3803,6 +3816,8 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
         hw->inflight_ipe_tp10_slot[k]   = 0U;
         hw->inflight_ipe_is_bps_still[k] = 0U;
     }
+    hw->ipe_pair[0].left = 0U;
+    hw->ipe_pair[1].left = 0U;
     s->hw_frames     = 0U;
     s->pd_frames     = 0U;
     s->sensor_wr_ok  = 0U;
@@ -4540,6 +4555,45 @@ int qcom_cam_pipeline_submit_bps_still(QcomCamPipeline *p, uint32_t idx,
  * Hard ISRs (100% Lock-Free — ZERO IOLock or SMMU Lock!)
  * ============================================================================ */
 
+/* A frame with an enlarged output and a second output. The stripes of the enlarged ones come from the official library for
+ * the output alone, so the second one gets a request of its own on the other handle. The frame returns to the client when both
+ * requests have ended. */
+static int pipeline_submit_ipe_target(QcomCamPipeline *p, uint32_t idx, uint32_t slot, const QcomCamZeroCopyTarget *target)
+{
+    QcomCamStreamHwState *hw = &p->streams[idx].hw;
+    __atomic_store_n(&p->dbg_ipe_vid_wh, (target->video_width << 16) | (target->video_height & 0xFFFFU), __ATOMIC_RELAXED);
+    __atomic_store_n(&p->dbg_ipe_vid_fmt, target->video_pixel_format, __ATOMIC_RELAXED);
+    if (target->video_y_iova == 0ULL ||
+        (target->width <= hw->tp10_layout.width && target->height <= hw->tp10_layout.height)) {
+        return pipeline_submit_ipe_frame(p, idx, slot, target, 0, QCOM_CAM_IPE_OP_RT, 0);
+    }
+    const uint32_t n = hw->ipe_pair_next & 1U;
+    if (__atomic_load_n(&hw->ipe_pair[n].left, __ATOMIC_ACQUIRE) != 0U) return -3;
+    QcomCamZeroCopyTarget part = *target;
+    part.pair = (uint8_t)(1U + 2U * n);
+    hw->ipe_pair[n].status = 0;
+    __atomic_store_n(&hw->ipe_pair[n].left, 2U, __ATOMIC_RELEASE);
+    const int rc = pipeline_submit_ipe_frame(p, idx, slot, &part, 0, QCOM_CAM_IPE_OP_RT, 0);
+    if (rc != 0) {
+        __atomic_store_n(&hw->ipe_pair[n].left, 0U, __ATOMIC_RELEASE);
+        return rc;
+    }
+    hw->ipe_pair_next++;
+    part.pair          = (uint8_t)(2U + 2U * n);
+    part.y_iova        = target->video_y_iova;
+    part.uv_iova       = target->video_uv_iova;
+    part.y_stride      = target->video_y_stride;
+    part.uv_stride     = target->video_uv_stride;
+    part.width         = target->video_width;
+    part.height        = target->video_height;
+    part.pixel_format  = target->video_pixel_format;
+    part.video_y_iova  = 0ULL;
+    part.video_uv_iova = 0ULL;
+    const int rc2 = pipeline_submit_ipe_frame(p, idx, slot, &part, 0, QCOM_CAM_IPE_OP_RT, 0);
+    if (rc2 != 0) (void)pipeline_done_push(p, idx, &part, -5);
+    return 0;
+}
+
 static uint32_t pipeline_consumed_tp10_slot(const QcomCamPipeline *p, const QcomCamStreamHwState *hw)
 {
     if (p->ops.rd32) {
@@ -4984,7 +5038,7 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
                 tgt.still_idx = (tgt.on_capture != 0U) ? (uint8_t)still : 0U;
                 tgt.still_gen = hw->still_gen;
                 tgt.still_try = hw->still_try;
-                const int ipe_rc = pipeline_submit_ipe_frame(p, idx, slot, &tgt, 0, QCOM_CAM_IPE_OP_RT, 0);
+                const int ipe_rc = pipeline_submit_ipe_target(p, idx, slot, &tgt);
                 __atomic_store_n(&p->dbg_ipe_sub_rc, (int32_t)ipe_rc, __ATOMIC_RELAXED);
                 if (ipe_rc != 0) (void)pipeline_done_push(p, idx, &tgt, -5);
             }

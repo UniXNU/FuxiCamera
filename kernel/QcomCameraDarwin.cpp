@@ -3628,7 +3628,7 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             "path=%u icp_rdy=%u sys=%u sess=%u st=%u fwh=%#x inf=%u serr=%#x io_cfg=%u\n"
             "cnt: ife=%u ipe=%u zc=%u zcq=%u sdrop=%u bdrop=%u cfg_cnt=%u sub_cnt=%u done_cnt=%u\n"
             "rc: cfg_rc=%d sub_rc=%d cfg_err=%#x done_err=%#x sreq=%#x creq=%#x\n"
-            "buf: tp10=%#x work=%#x/%#x is_scr=%u y=%#llx uv=%#llx wh=%ux%u fmt=%#x\n"
+            "buf: tp10=%#x work=%#x/%#x is_scr=%u y=%#llx uv=%#llx wh=%ux%u fmt=%#x vid=%ux%u/%#x\n"
             "hfi: tx=%u rx=%u q0=%u/%u q1=%u/%u q2=%u/%u\n"
             "smmu_icp: cb=%u asid=%u fsr=%#x s0=%#x s1=%#x far=%#llx sctlr=%#x tcr=%#x tt0=%#x:%08x gf=%#x/%#x:%08x\n",
             static_cast<unsigned>(hw.exec_path),
@@ -3653,6 +3653,9 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             (__atomic_load_n(&gCam.pipe.dbg_ipe_tgt_wh, __ATOMIC_RELAXED) >> 16),
             (__atomic_load_n(&gCam.pipe.dbg_ipe_tgt_wh, __ATOMIC_RELAXED) & 0xFFFFu),
             __atomic_load_n(&gCam.pipe.dbg_ipe_tgt_fmt, __ATOMIC_RELAXED),
+            (__atomic_load_n(&gCam.pipe.dbg_ipe_vid_wh, __ATOMIC_RELAXED) >> 16),
+            (__atomic_load_n(&gCam.pipe.dbg_ipe_vid_wh, __ATOMIC_RELAXED) & 0xFFFFu),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_vid_fmt, __ATOMIC_RELAXED),
             gCam.pipe.icp.tx_packets, gCam.pipe.icp.rx_packets,
             qr[0], qw[0], qr[1], qw[1], qr[2], qw[2],
             fi.cb_idx, fi.asid, cb_fsr, cb_syn, cb_sy1,
