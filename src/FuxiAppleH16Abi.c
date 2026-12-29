@@ -1425,6 +1425,7 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u8(s2,  0x000CU, snap->bracketing_active);
         wr_u8(s2,  0x000DU, snap->bracketing_count);
         wr_u8(s2,  0x000EU, snap->bracketing_last);
+        wr_u8(s2,  0x000FU, snap->bracketing_pre); /* H16ISP 0x24ebc04b4: PreBracketFrameCaptureParams frame */
         wr_u32(s2, 0x0010U, snap->t3a.ae_settled ? 1U : 0U);
         const uint32_t flicker_q16 = (snap->t3a.antibanding_mode == (uint8_t)QCOM_CAM_ANTIBAND_50HZ)
                                          ? (50U << 16)
@@ -2259,15 +2260,18 @@ static void ctrl_begin_stills(FuxiH16Controller *ctrl, uint32_t ch, const uint8_
     FuxiH16ChState *cs = &ctrl->ch[ch];
     QcomCamStillFrame frames[QCOM_CAM_STILL_FRAMES];
     memset(frames, 0, sizeof(frames));
-    if (count == 0U) count = 1U;
-    if (count > QCOM_CAM_STILL_FRAMES) count = QCOM_CAM_STILL_FRAMES;
+    const uint32_t pre = cs->prebracket; /* One frame with the running exposure */
+    if (count == 0U && pre == 0U) count = 1U;
+    if (count > QCOM_CAM_STILL_FRAMES - pre) count = QCOM_CAM_STILL_FRAMES - pre;
     for (uint32_t i = 0U; recs != NULL && i < count; i++) {
-        const uint8_t *r   = recs + i * FUXI_H16_STILL_REC_BYTES;
-        frames[i].bias_q8  = rd_i16(r, 0x00U);
-        frames[i].manual   = (r[0x04U] == 3U) ? 1U : 0U;
-        frames[i].gain_q8  = f32_bits_to_q8(rd_u32(r, 0x08U));
-        frames[i].time_us  = rd_u32(r, 0x0CU);
+        const uint8_t *r = recs + i * FUXI_H16_STILL_REC_BYTES;
+        QcomCamStillFrame *f = &frames[i + pre];
+        f->bias_q8 = rd_i16(r, 0x00U);
+        f->manual  = (r[0x04U] == 3U) ? 1U : 0U;
+        f->gain_q8 = f32_bits_to_q8(rd_u32(r, 0x08U));
+        f->time_us = rd_u32(r, 0x0CU);
     }
+    count += pre;
     cs->still_pending_frames = (uint16_t)count;
     cs->still_use_flash      = (cs->strobe_armed || cs->flash_armed) ? 1U : 0U;
     cs->bracketing_total     = (uint8_t)count;
@@ -3899,7 +3903,13 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
         }
         break;
     case FUXI_CISP_CMD_STILL_CAPTURE_PARAMS: /* 0x0a3f (1948 B) */
-        if (cs != NULL) cs->still_params_loaded = 1U;
+        /* +0x0c u8 record count, 0x40-byte records at +0x10 with u32 type at +0x14 (2: the frame that precedes
+         * the bracket), +0x790 u32: that frame goes to the streaming outputs instead (H16ISP 0x24ec22318). */
+        if (cs != NULL) {
+            cs->still_params_loaded = 1U;
+            cs->prebracket = (size >= 0x794U && buf[0x0CU] != 0U && rd_u32(buf, 0x24U) == 2U &&
+                              rd_u32(buf, 0x790U) != 1U) ? 1U : 0U;
+        }
         break;
     case FUXI_CISP_CMD_STILL_FLASH_TRIGGER: /* 0x3003 (100 B) */
         if (cs != NULL && size >= 18U) {
@@ -4331,8 +4341,10 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
     }
 
     if (cs->bracketing_total > 0U && snap.is_still) {
-        snap.bracketing_active = 1U;
-        snap.bracketing_count  = cs->bracketing_idx;
+        const uint32_t pre = cs->prebracket;
+        snap.bracketing_pre    = (pre != 0U && cs->bracketing_idx == 0U) ? 1U : 0U;
+        snap.bracketing_active = snap.bracketing_pre ? 0U : 1U;
+        snap.bracketing_count  = snap.bracketing_pre ? 0U : (uint8_t)(cs->bracketing_idx - pre);
         snap.bracketing_last   = ((uint32_t)cs->bracketing_idx + 1U >= (uint32_t)cs->bracketing_total) ? 1U : 0U;
     }
 
@@ -4388,6 +4400,7 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
             if (cs->bracketing_idx >= cs->bracketing_total) {
                 cs->bracketing_total = 0U;
                 cs->bracketing_idx   = 0U;
+                cs->prebracket       = 0U;
             }
         }
         cs->last_flash_fired = 0U;

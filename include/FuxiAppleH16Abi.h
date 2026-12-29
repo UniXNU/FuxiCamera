@@ -747,6 +747,7 @@ typedef struct FuxiH16MetaSnapshot {
     uint8_t               bracketing_active;
     uint8_t               bracketing_count;
     uint8_t               bracketing_last;
+    uint8_t               bracketing_pre;
     uint8_t               sync_is_primary;  /* Slot 0 +0x153: SynchronizedStreamsIsPrimaryStream */
     uint32_t              sync_word;        /* Slot 0 +0x1F8: bit31=valid | [27:24]=cnt | [23:0]=CaptureID */
     uint8_t               sync_primary_ch;  /* Sync group primary channel index */
@@ -911,6 +912,7 @@ typedef struct FuxiH16ChState {
     uint8_t          still_params_loaded;
     uint8_t          bracketing_total;
     uint8_t          bracketing_idx;
+    uint8_t          prebracket;         /* 0x0a3f lists an EV0 frame that precedes the bracket */
     uint8_t          last_flash_fired;
     uint16_t         last_strobe_ma;
     uint16_t         last_strobe_cct;
