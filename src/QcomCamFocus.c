@@ -2301,7 +2301,6 @@ static int ae_step_frame(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256],
     if (lux_idx < 0)    lux_idx = 0;
     if (lux_idx > 1000) lux_idx = 1000;
     ae->lux_idx = (uint32_t)lux_idx;
-    ae->flash_needed = qcom_cam_chromatix_ae_flash_needed(ae->sensor_id, ae->lux_idx, ae->flash_needed);
 
     const uint64_t exp_us_q8 = ((app_ns / 1000ULL) ? (app_ns / 1000ULL) : 1ULL) * (uint64_t)app_gain;
     /* The constant belongs to a luma scale two stops above that of the statistics. */

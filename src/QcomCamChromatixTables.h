@@ -950,20 +950,6 @@ static const QcomCamAeSatMinPt kChromatixAeSatMin[QCOM_CAM_SENSOR_COUNT][4] QCOM
     [QCOM_CAM_REAR_TELE]  = { { 0U, 83U, 77U }, { 93U, 423U, 77U }, { 443U, 523U, 141U }, { 543U, 1000U, 115U } },
 };
 
-/* 21b. Lux index below which automatic flash is off and above which it is on (aecxextension, 0x30 and 0x34 of the module
- * data; the exposure library compares them with the index at 0x57774..0x577a0 and keeps the state in between) */
-typedef struct QcomCamAeFlashPt {
-    uint16_t off_below;
-    uint16_t on_above;
-} QcomCamAeFlashPt;
-
-static const QcomCamAeFlashPt kChromatixAeFlash[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
-    [QCOM_CAM_REAR_MAIN]  = { 400U, 410U },
-    [QCOM_CAM_FRONT]      = { 410U, 420U },
-    [QCOM_CAM_REAR_ULTRA] = { 400U, 410U },
-    [QCOM_CAM_REAR_TELE]  = { 410U, 420U },
-};
-
 /* 22. Dark-region shadow floor guard (DarkPrevSA, floor in Q4 linear 0..255) */
 static const QcomCamAeDarkPrevTable kChromatixAeDarkPrev[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
     /* QCOM_CAM_REAR_MAIN: IMX800 */

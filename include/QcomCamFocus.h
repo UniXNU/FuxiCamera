@@ -384,7 +384,7 @@ typedef struct QcomCamAeState {
     uint8_t                roi_active;
     uint8_t                steady;               /* Commanded exposure equal to that of the frame for some frames */
     uint8_t                steady_cnt;
-    uint8_t                flash_needed;         /* Dark enough for automatic flash */
+    uint8_t                pad;
     int32_t                ev_bias_q8;           /* EV exposure bias in Q7.8 (-1536..+1536) */
     uint32_t               cur_lines;            /* Latest commanded sensor exposure lines */
     uint32_t               cur_gain_q8;          /* Latest commanded sensor analog gain (Q8) */
