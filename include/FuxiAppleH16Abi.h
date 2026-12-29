@@ -98,9 +98,9 @@ extern "C" {
 #define FUXI_H16_ZOOM_1X_Q8              256U
 #define FUXI_H16_ZOOM_2X_ISZ_Q8          512U /* 2.0x -> IMX800 M06 2x ISZ remosaic */
 
-/* SensorConfig (+0x6c) ISOBase: plain unsigned integer (H16ISP converts via ucvtf s0, s0). */
-#define FUXI_H16_ISO_BASE_DEFAULT        50U
-#define FUXI_H16_ISO_BASE_TELE           100U
+/* SensorConfig (+0x6c) ISOBase: plain unsigned integer (H16ISP converts via ucvtf s0, s0). ISO at gain 1: 100 over
+ * ISO100Gain (aecxarbitration +0x160), which is 2.0 in the tuning of all four sensors. */
+#define FUXI_H16_ISO_BASE                50U
 
 /* SensorConfig (+0x08/+0x0a) log2 binning enum (0=1x unbinned, 1=2x binned, 2=4x binned). */
 #define FUXI_H16_BIN_1X                  0U
