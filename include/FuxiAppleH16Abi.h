@@ -905,7 +905,7 @@ typedef struct FuxiH16ChState {
     uint8_t          ae_matrix_meta_en;  /* 0x820b: 0=disable, 1=enable */
     uint8_t          pad_ae_meta;
     uint16_t         lsc_ideal_pct;      /* 0x0a4e: LSC idealPct (e.g. 100) */
-    int16_t          exp_bias_q8;        /* 0x0204 */
+    int16_t          exp_bias_q8;        /* EV in Q7.8, from 0x0204 */
     uint16_t         ae_range_lo;        /* 0x0235 */
     uint16_t         ae_range_hi;        /* 0x0237 */
     uint16_t         pad_ae;

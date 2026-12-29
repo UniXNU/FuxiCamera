@@ -2350,6 +2350,19 @@ static uint32_t f32_bits_to_q8(uint32_t bits)
     return man >> (142U - (exp < 142U ? exp : 142U)); /* value * 256 = man * 2^(exp - 127 - 23 + 8) */
 }
 
+/* CMCapture sends the exposure compensation as 2^EV x 256 (0x1b05e4f80), 256 at 0 EV. The nearest EV in Q7.8, by the
+ * EV table of the Chromatix. */
+static int16_t ev_q8_of_ratio(uint32_t ratio_q8)
+{
+    int32_t lo = -1536, hi = 1536;
+    while (lo < hi) {
+        const int32_t mid = lo + (hi - lo) / 2;
+        if (qcom_cam_chromatix_ev_bias_mult_q10(mid) < ratio_q8 * 4U) lo = mid + 1;
+        else hi = mid;
+    }
+    return (int16_t)lo;
+}
+
 static void ctrl_begin_stills(FuxiH16Controller *ctrl, uint32_t ch, const uint8_t *recs, uint32_t count)
 {
     FuxiH16ChState *cs = &ctrl->ch[ch];
@@ -3377,9 +3390,9 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             }
         }
         break;
-    case FUXI_CISP_CMD_AE_EXPOSURE_BIAS: /* 0x0204 (20 B, Q7.8 EV stops) */
+    case FUXI_CISP_CMD_AE_EXPOSURE_BIAS: /* 0x0204 (20 B, u16 ratio Q8 at +0x0c: H16ISP 0x24ec0af84) */
         if (cs != NULL && size >= 20U) {
-            cs->exp_bias_q8  = rd_i16(buf, 0x0CU);
+            cs->exp_bias_q8  = ev_q8_of_ratio(rd_u16(buf, 0x0CU));
             cs->exp_bias_tag = rd_u32(buf, 0x10U);
             if (ctrl->ops.set_ae_bias != NULL) {
                 (void)ctrl->ops.set_ae_bias(ctrl->ops.ctx, st, (int32_t)cs->exp_bias_q8);
