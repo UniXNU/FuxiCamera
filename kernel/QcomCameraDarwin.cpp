@@ -2228,7 +2228,7 @@ extern "C" int qcom_camera_capture_still_zero_copy(uint32_t idx, const QcomCamZe
     QcomCamStreamState &s = gCam.pipe.streams[idx];
     const QcomCamFlashMode fm    = gCam.flashMode[idx];
     const uint32_t sceneCct      = s.awb.cct_k ? s.awb.cct_k : s.last_metrics.est_cct_k;
-    const uint32_t sceneLuma     = s.last_metrics.avg_luma10;
+    const bool sceneDark         = (s.ae.flash_needed != 0u);
     const bool afActive          = (s.af.auto_enabled != 0u);
     const QcomCamSensorId sid    = s.sensor_id;
     const bool hasOis            = (qcom_cam_sensor_has_ois(sid) != 0) &&
@@ -2240,7 +2240,7 @@ extern "C" int qcom_camera_capture_still_zero_copy(uint32_t idx, const QcomCamZe
     IOLockUnlock(gCam.streamLock[idx]);
 
     const bool isRear = (idx != 1u);
-    const bool autoWantsFlash = (fm == QCOM_CAM_FLASH_AUTO) && (sceneLuma > 0u && sceneLuma < 80u);
+    const bool autoWantsFlash = (fm == QCOM_CAM_FLASH_AUTO) && sceneDark;
     const bool doFlash = isRear && flashHookAvailable() &&
                          (target->use_flash != 0u || fm == QCOM_CAM_FLASH_ON || autoWantsFlash);
     const uint32_t warmPermille = (target->warm_permille <= 1000u && target->warm_permille > 0u)

@@ -360,6 +360,8 @@ uint16_t qcom_cam_chromatix_ae_center_weight_q8(uint32_t row, uint32_t col);
 uint8_t  qcom_cam_chromatix_ae_target_luma8(QcomCamSensorId id, uint32_t lux_idx, int readout_2x);
 uint8_t  qcom_cam_chromatix_ae_sat_upper8(QcomCamSensorId id, uint32_t lux_idx, uint32_t sat_ratio_q10);
 uint32_t qcom_cam_chromatix_ae_sat_min_q8(QcomCamSensorId id, uint32_t lux_idx);
+/* Whether automatic flash fires at this lux index, given the previous answer */
+uint8_t  qcom_cam_chromatix_ae_flash_needed(QcomCamSensorId id, uint32_t lux_idx, uint8_t needed);
 void     qcom_cam_chromatix_ae_dark_floor(QcomCamSensorId id, uint32_t lux_idx,
                                           uint16_t *out_floor_q4, uint8_t *out_ceil);
 uint32_t qcom_cam_chromatix_ae_exp_knee_count(QcomCamSensorId id);

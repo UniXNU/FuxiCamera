@@ -636,6 +636,13 @@ uint32_t qcom_cam_chromatix_ae_sat_min_q8(QcomCamSensorId id, uint32_t lux_idx)
     return trig_lerp_u32(p[t.i0].min_q8, p[t.i1].min_q8, t.w1_q16);
 }
 
+uint8_t qcom_cam_chromatix_ae_flash_needed(QcomCamSensorId id, uint32_t lux_idx, uint8_t needed)
+{
+    const QcomCamAeFlashPt *t = &kChromatixAeFlash[sensor_idx(id)];
+    if (needed) return (lux_idx < t->off_below) ? 0U : 1U;
+    return (lux_idx > t->on_above) ? 1U : 0U;
+}
+
 void qcom_cam_chromatix_ae_dark_floor(QcomCamSensorId id, uint32_t lux_idx,
                                       uint16_t *out_floor_q4, uint8_t *out_ceil)
 {
