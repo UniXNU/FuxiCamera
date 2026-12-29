@@ -2362,6 +2362,12 @@ static void ctrl_apply_af_windows(FuxiH16Controller *ctrl, FuxiH16ChState *cs, c
         for (uint32_t k = 0U; k < 4U; k++) cs->af_win[i][k] = rd_u16(rec, 0x08U + i * 8U + k * 2U);
     }
     cs->af_win_cnt = count;
+    g_fuxi_h16_af_windows.channel = (uint16_t)(cs - ctrl->ch);
+    g_fuxi_h16_af_windows.count   = count;
+    g_fuxi_h16_af_windows.face    = rd_u16(rec, 0x04U);
+    g_fuxi_h16_af_windows.mask    = rd_u16(rec, 0x9AU);
+    memcpy(g_fuxi_h16_af_windows.rect, cs->af_win, sizeof(cs->af_win));
+    memcpy(g_fuxi_h16_af_windows.weight, rec + 0x8AU, sizeof(g_fuxi_h16_af_windows.weight));
 
     /* The focus statistics have one region: the box around the weighted windows. */
     uint32_t any = 0U;

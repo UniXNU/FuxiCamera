@@ -4083,10 +4083,10 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
 
     if (qcom_cam_sensor_has_vcm(s->sensor_id)) {
         if (qcom_cam_vcm_init(&p->ops, s->sensor_id) == 0U) {
-            qcom_cam_af_stream_start(&s->af, pipeline_peer_distance(p, idx));
+            const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
+            const int use_pdaf = (s->pd_active && pdaf_cal_usable(pcal, &s->pd_mode)) ? 1 : 0;
+            qcom_cam_af_stream_start(&s->af, pipeline_peer_distance(p, idx), use_pdaf);
             if (s->af.auto_enabled || s->af.continuous) {
-                const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
-                const int use_pdaf = (s->pd_active && pdaf_cal_usable(pcal, &s->pd_mode)) ? 1 : 0;
                 qcom_cam_af_trigger_hybrid(&s->af, use_pdaf);
             }
             if (qcom_cam_vcm_set_dac_ex(&p->ops, s->sensor_id, s->af.cur_dac, s->af.vcm_data_bits) == 0U) {
@@ -5690,7 +5690,7 @@ int qcom_cam_pipeline_start_mode(QcomCamPipeline *p, uint32_t idx, QcomCamModeId
         if (qcom_cam_vcm_init(&p->ops, s->sensor_id) == 0U) {
             const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
             const int use_pdaf = (pd_active && pdaf_cal_usable(pcal, &s->pd_mode)) ? 1 : 0;
-            qcom_cam_af_stream_start(&s->af, pipeline_peer_distance(p, idx));
+            qcom_cam_af_stream_start(&s->af, pipeline_peer_distance(p, idx), use_pdaf);
             if (s->af.auto_enabled || s->af.continuous) {
                 qcom_cam_af_trigger_hybrid(&s->af, use_pdaf);
             }
