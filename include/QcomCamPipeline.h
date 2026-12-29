@@ -544,6 +544,7 @@ typedef struct QcomCamHwDoneItem {
 
 #define QCOM_CAM_TP10_SOF_SLOTS 16U
 #define QCOM_CAM_TP10_NONE      0xFFFFFFFFU
+#define QCOM_CAM_EXP_HIST       8U
 
 /* CoreVideo formats the IPE writes directly: NV12, and P010 with the 10 bits in the high end */
 #define QCOM_CAM_PX_420F 0x34323066U
@@ -649,6 +650,17 @@ typedef struct QcomCamStreamHwState {
     uint64_t                 prev_sof_qtimer;
     uint64_t                 done_sof_qtimer;   /* SOF of the frame whose BUF_DONE is being handled */
     uint64_t                 tp10_sof[QCOM_CAM_TP10_SOF_SLOTS];
+
+    /* Exposure bookkeeping by frame number, which is the count of SOFs. Registers written after SOF n
+     * take effect in frame n + 2. */
+    uint32_t                 sof_id;            /* Number of the current frame */
+    uint32_t                 done_frame_id;     /* Frame whose BUF_DONE is being handled */
+    uint32_t                 stats_be_frame;    /* Frame of the newest AEC_BE statistics */
+    uint32_t                 stats_groups;      /* Finished statistics groups the worker has not used */
+    uint32_t                 exp_hist_last;     /* Newest frame number in exp_hist */
+    uint8_t                  exp_write_due;     /* The AE decided on new sensor registers */
+    uint8_t                  pad_exp[3];
+    QcomCamAePending         exp_hist[QCOM_CAM_EXP_HIST];
 
     /* OIS Hall samples, oldest first. The chip FIFO is read here only; EIS and metadata share the copy. */
     QcomCamOisHallSample     hall_hist[QCOM_CAM_HALL_HIST];

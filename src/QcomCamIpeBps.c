@@ -1358,8 +1358,10 @@ int qcom_cam_ipe_build_iq_blob(const QcomCamIpeIqParams *params, const QcomCamIp
         w[0x1508U / 4U] = 240U;
     }
 
-    /* LTM20 v2 (+0x1464): moduleCfg.EN (+0x00), ltmImgProcessEn (+0x18) */
-    const uint32_t ltm_on = (params->ltm_enable && params->lux_idx <= 460U) ? 1U : 0U;
+    /* LTM20 v2 (+0x1464): moduleCfg.EN (+0x00), ltmImgProcessEn (+0x18). The stripes and the firmware command
+     * lists are built for an enabled LTM; with this flag at 0 every frame ends in timeout 0xa0007. In the
+     * dark (lux index above 460) the compiled curve is neutral instead. */
+    const uint32_t ltm_on = params->ltm_enable ? 1U : 0U;
     w[0x1464U / 4U] = ltm_on;
     w[0x147CU / 4U] = ltm_on;
 

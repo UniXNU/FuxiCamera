@@ -2866,6 +2866,8 @@ public:
                 if (!pm) {
                     const IOReturn pm_rc = preMapSurface(it.surface_id, task);
                     if (pm_rc != kIOReturnSuccess) {
+                        IOLog("[fuxi-h16] sendBuffers: pool %#x surface %u cannot be mapped, rc %#x\n",
+                              it.pool_id, it.surface_id, pm_rc);
                         result = pm_rc;
                         break;
                     }
@@ -2883,6 +2885,8 @@ public:
                 uint32_t pm_idx = kPreMapCap;
                 PreMappedSurface *pm = findPreMappedLocked(it.surface_id, task, &pm_idx);
                 if (!pm || pm->is_meta_surface || pm->iova_base == 0ULL || pm->pending_unmap) {
+                    rejected = { it.pool_id, pm ? pm->pixel_format : 1U, 0U, 0U, pm ? pm->is_meta_surface : 0U,
+                                 pm ? pm->pending_unmap : 0U };
                     result = kIOReturnNoResources;
                     break;
                 }

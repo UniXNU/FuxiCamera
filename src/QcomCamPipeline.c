@@ -2283,7 +2283,57 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     return 0;
 }
 
-static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx)
+static void pipeline_exposure_reset(QcomCamStreamState *s)
+{
+    QcomCamStreamHwState *hw = &s->hw;
+    hw->sof_id         = 0U;
+    hw->done_frame_id  = 0U;
+    hw->stats_be_frame = 0U;
+    hw->stats_groups   = 0U;
+    hw->exp_hist_last  = 0U;
+    hw->exp_write_due  = 0U;
+    for (uint32_t k = 0U; k < QCOM_CAM_EXP_HIST; k++) hw->exp_hist[k] = s->ae.pending[0];
+}
+
+/* ISP gain and white balance state of the frame the next register update is for */
+static void pipeline_exposure_for_next_frame(QcomCamPipeline *p, uint32_t idx)
+{
+    QcomCamStreamState *s = &p->streams[idx];
+    const uint32_t f = __atomic_load_n(&s->hw.sof_id, __ATOMIC_ACQUIRE) + 1U;
+    s->ae.pending[f & 3U] = s->hw.exp_hist[f % QCOM_CAM_EXP_HIST];
+    qcom_cam_pipeline_sync_frame_isp_cfg(p, idx, f);
+}
+
+/* After SOF n: write the exposure the AE decided on and note it for frame n + 2. Writing at a fixed point of
+ * the frame keeps the delay constant; the ultra wide sensor reads out for 31.5 of its 33.3 ms, so registers
+ * written when the statistics arrive land before or after the next SOF by chance. */
+static void pipeline_exposure_at_sof(QcomCamPipeline *p, uint32_t idx, const QcomCamSensorModeDesc *m)
+{
+    QcomCamStreamState   *s  = &p->streams[idx];
+    QcomCamStreamHwState *hw = &s->hw;
+    const uint32_t n = __atomic_load_n(&hw->sof_id, __ATOMIC_ACQUIRE);
+    if (hw->exp_write_due != 0U) {
+        hw->exp_write_due = 0U;
+        (void)qcom_cam_sensor_set_exposure_gain(&p->ops, s->sensor_id, m, s->ae.cur_lines, s->ae.cur_gain_q8);
+    }
+    /* Frames whose SOF was handled together with this one still have the previous exposure. */
+    const QcomCamAePending prev = hw->exp_hist[hw->exp_hist_last % QCOM_CAM_EXP_HIST];
+    for (uint32_t f = hw->exp_hist_last + 1U; f < n + 2U && n + 2U - f < QCOM_CAM_EXP_HIST; f++) {
+        hw->exp_hist[f % QCOM_CAM_EXP_HIST] = prev;
+    }
+    QcomCamAePending *e = &hw->exp_hist[(n + 2U) % QCOM_CAM_EXP_HIST];
+    e->frame_seq       = n + 2U;
+    e->shutter_lines   = s->ae.cur_lines;
+    e->shutter_ns      = s->ae.cur_shutter_ns;
+    e->analog_gain_q8  = s->ae.cur_gain_q8;
+    e->sensor_dgain_q8 = s->ae.cur_sensor_dgain_q8;
+    e->isp_dgain_q8    = s->ae.cur_isp_dgain_q8;
+    hw->exp_hist_last  = n + 2U;
+}
+
+/* groups: the statistics that are new. Each one is used once; a second pass over the same AEC_BE data would
+ * apply the same correction again. */
+static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t groups)
 {
     QcomCamStreamState   *s  = &p->streams[idx];
     QcomCamStreamHwState *hw = &s->hw;
@@ -2292,7 +2342,8 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx)
 
     /* 1. Hardware AEC_BE (WM[11]) -> unified N+2 AE controller (80-byte unsaturated + saturated cells) */
     QcomCamIfe780AecBeParsed aec;
-    if (qcom_cam_ife780_parse_aec_be(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AEC_BE,
+    if ((groups & (1U << IFE780_COMP_GRP_STATS_BE0)) != 0U &&
+        qcom_cam_ife780_parse_aec_be(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AEC_BE,
                                      QCOM_CAM_AE_GRID_W, QCOM_CAM_AE_GRID_H, 1, &aec) == 0 && aec.valid) {
         s->last_metrics.avg_luma10    = aec.avg_luma10;
         s->last_metrics.p05_luma8     = aec.p05_luma8;
@@ -2300,19 +2351,16 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx)
         s->last_metrics.sat_ratio_q10 = aec.sat_ratio_q10;
 
         QcomCamAeDecision dec;
-        const int changed = qcom_cam_ae_step_from_hw_be(&s->ae, aec.ae_grid_luma8,
-                                                        aec.p05_luma8, aec.p98_luma8,
-                                                        aec.sat_ratio_q10, hw->ife_frames, &dec);
-        qcom_cam_pipeline_sync_frame_isp_cfg(p, idx, hw->ife_frames + 1U);
-        if (changed) {
-            (void)qcom_cam_sensor_set_exposure_gain(&p->ops, s->sensor_id,
-                                                    qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id),
-                                                    dec.shutter_lines, dec.analog_gain_q8);
+        const uint32_t f = hw->stats_be_frame;
+        s->ae.pending[f & 3U] = hw->exp_hist[f % QCOM_CAM_EXP_HIST];
+        if (qcom_cam_ae_step_from_hw_be(&s->ae, aec.ae_grid_luma8, aec.p05_luma8, aec.p98_luma8,
+                                        aec.sat_ratio_q10, f, &dec) != 0) {
+            hw->exp_write_due = 1U;
         }
     }
 
     /* Thermal meter output is settled a few frames after stream-on and changes slowly. */
-    if ((hw->ife_frames % 60U) == 30U) {
+    if ((groups & (1U << IFE780_COMP_GRP_STATS_BE0)) != 0U && (hw->ife_frames % 60U) == 30U) {
         int32_t temp_c = 0;
         if (qcom_cam_sensor_read_temperature(&p->ops, s->sensor_id, &temp_c) == 0U) {
             s->sensor_temp_c     = temp_c;
@@ -2321,7 +2369,8 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx)
     }
 
     /* 2. Hardware AWB_BG (WM[14]) -> multi-zone Chromatix AWB (80-byte unsaturated + saturated cells) */
-    if (qcom_cam_ife780_parse_awb_bg(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AWB_BG,
+    if ((groups & (1U << IFE780_COMP_GRP_STATS_BG)) != 0U &&
+        qcom_cam_ife780_parse_awb_bg(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AWB_BG,
                                      QCOM_CAM_BG_GRID_W, QCOM_CAM_BG_GRID_H, 1,
                                      s->sensor_id, &s->isp_cfg, &s->last_stats) == 0) {
         qcom_cam_isp_awb_step(&s->awb, &s->isp_cfg, &s->last_stats);
@@ -2352,7 +2401,8 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx)
     const QcomCamIfe780Rs16Word *rs_words =
         (const QcomCamIfe780Rs16Word *)(const void *)(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_RS16);
     QcomCamIfe780AfdResult afd_res;
-    if (qcom_cam_ife780_afd_process_rs16(&hw->afd, rs_words, IFE780_RS16_MAX_H_NUM, NULL, 0U,
+    if ((groups & (1U << IFE780_COMP_GRP_STATS_RS)) != 0U &&
+        qcom_cam_ife780_afd_process_rs16(&hw->afd, rs_words, IFE780_RS16_MAX_H_NUM, NULL, 0U,
                                          v_num, rgn_w, rgn_h * 2U, m->pixel_clk_hz, m->line_length_pclk,
                                          sof_ns, &afd_res) == 0) {
         if (afd_res.state == IFE780_AFD_LOCKED_50HZ) {
@@ -2365,6 +2415,7 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx)
     }
 
     /* 4. Hardware LTM_STATS (WM[26]) -> LTM20 DC mean + 16x12 feed */
+    if ((groups & (1U << IFE780_COMP_GRP_LTM_RAW)) == 0U) return;
     const QcomCamIfe780LtmDcStats *ltm =
         (const QcomCamIfe780LtmDcStats *)(const void *)(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_LTM_DC);
     hw->ltm_dc_mean = qcom_cam_ife780_parse_ltm_dc_mean(ltm);
@@ -3139,6 +3190,7 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
     if (awb_man) qcom_cam_awb_set_manual_gains(&s->awb, awb_mr, awb_mg, awb_mb);
     sync_stream_isp_calibration(p, idx);
     qcom_cam_pipeline_sync_frame_isp_cfg(p, idx, 0U);
+    pipeline_exposure_reset(s);
     qcom_cam_ife780_afd_init(&hw->afd);
     qcom_cam_eis_init(&hw->eis, s->sensor_id, 6554U, 20000000ULL);
     hw->hall_cnt        = 0U;
@@ -3826,6 +3878,10 @@ static uint32_t pipeline_dispatch_ife_comp_done(QcomCamPipeline *p, QcomCamStrea
                                        (1U << IFE780_COMP_GRP_STATS_RS))
                                     : (1U << IFE780_COMP_GRP_STATS_3A);
     if ((comp_mask & stats_mask) != 0U) {
+        /* The bus IRQ of the VFE reports all statistics as one group. */
+        const uint32_t groups = is_titan780_csid_bd ? (comp_mask & stats_mask) : 0x0FFFU;
+        if ((groups & (1U << IFE780_COMP_GRP_STATS_BE0)) != 0U) hw->stats_be_frame = hw->done_frame_id;
+        __atomic_or_fetch(&hw->stats_groups, groups, __ATOMIC_RELEASE);
         ev_bits |= QCOM_CAM_HWEVT_IFE_STATS;
     }
     /* AF clock without PD data: CAF10 done, or AWB_BG done on routes that run without CAF10 */
@@ -3888,6 +3944,7 @@ int qcom_cam_pipeline_hw_csid_isr(QcomCamPipeline *p, uint32_t csid_region, uint
 
         if (is_pri && !is_lite && ev.ipp_sof) {
             __atomic_add_fetch(&p->csid_sof_cnt, 1U, __ATOMIC_RELAXED);
+            __atomic_add_fetch(&hw->sof_id, 1U, __ATOMIC_RELEASE);
             uint64_t curr_t = 0ULL, prev_t = 0ULL;
             if (qcom_cam_csid_read_sof_qtimer(&p->ops, csid_region, QCOM_CAM_CSID_PATH_IPP,
                                               &curr_t, &prev_t) == 0) {
@@ -3918,6 +3975,7 @@ int qcom_cam_pipeline_hw_csid_isr(QcomCamPipeline *p, uint32_t csid_region, uint
         if (is_pri && !is_lite && (ev.buf_done_status & 0x0FFFU) != 0U) {
             /* An IRQ that reports SOF and BUF_DONE together finishes the previous frame. */
             hw->done_sof_qtimer = ev.ipp_sof ? hw->prev_sof_qtimer : hw->last_sof_qtimer;
+            hw->done_frame_id   = ev.ipp_sof ? (hw->sof_id - 1U) : hw->sof_id;
             if (pipeline_dispatch_ife_comp_done(p, s, ev.buf_done_status & 0x0FFFU, 1) != 0U) {
                 if (out_stream_mask) *out_stream_mask |= (1U << i);
             }
@@ -4138,6 +4196,7 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
                 __atomic_store_n(&hw->tp10_next_armed, 1U, __ATOMIC_RELEASE);
                 hw->arm_cnt++;
                 hw->arm_sof = hw->sof_steps;
+                pipeline_exposure_for_next_frame(p, idx);
                 hw->arm_rc = pipeline_emit_and_submit_ife_cdm(p, idx, 0, NULL, next_slot);
                 /* The second request is the first one with the steady bandwidth. */
                 if (hw->arm_cnt == 2U) {
@@ -4154,9 +4213,14 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
         work_done = 1;
     }
 
+    if ((ev & QCOM_CAM_HWEVT_CSID_SOF) != 0U) {
+        pipeline_exposure_at_sof(p, idx, m);
+        work_done = 1;
+    }
+
     /* 3. Run hardware AE / AWB / AFD / LTM closed loop from WM11/14/18/26 stats */
     if ((ev & QCOM_CAM_HWEVT_IFE_STATS) != 0U) {
-        pipeline_run_hw_3a_stats(p, idx);
+        pipeline_run_hw_3a_stats(p, idx, __atomic_exchange_n(&hw->stats_groups, 0U, __ATOMIC_ACQ_REL));
         work_done = 1;
     }
 
