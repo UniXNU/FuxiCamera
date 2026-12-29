@@ -152,8 +152,8 @@ extern "C" {
 #define QCOM_CAM_SMMU_TLBIVAL_MAX_PAGES 512ULL
 
 /* Static capacities (freestanding zero-malloc kernel design) */
-#define QCOM_CAM_SMMU_MAX_PT_PAGES      512U
-#define QCOM_CAM_SMMU_PT_HASH_SIZE      1024U /* power of 2 >= 2 * MAX_PT_PAGES */
+#define QCOM_CAM_SMMU_MAX_PT_PAGES      1024U /* 2 MiB each; SHARED_ICP and SURFACE_IO32 alone need 508 */
+#define QCOM_CAM_SMMU_PT_HASH_SIZE      2048U /* power of 2 >= 2 * MAX_PT_PAGES */
 #define QCOM_CAM_SMMU_MAX_INTERVALS     128U
 
 /* Error codes */
