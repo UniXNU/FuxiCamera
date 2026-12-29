@@ -1443,6 +1443,16 @@ class AppleH16CamIn : public IOService {
                     IOLog("[fuxi-h16] still meta ch=%u seq=%u wrote=%lu slots=%#x/%#x/%#x ae=%08x %08x %08x %08x va=%p\n", ch, frame_seq,
                           static_cast<unsigned long>(wrote), so[0], so[1], so[2], w[0], w[1], w[2], w[3], va);
                 }
+                if ((frame_seq % 60U) == 1U && !is_still && wrote > 0x13000U) {
+                    uint32_t o13 = 0U; uint64_t cap_ts = 0ULL, t0 = 0ULL, t1 = 0ULL; uint16_t hc = 0U, mc = 0U;
+                    memcpy(&o13, va + 0x14U + 13U * 4U, 4U); memcpy(&cap_ts, va + 4U, 8U);
+                    memcpy(&hc, va + o13 + 2U, 2U); memcpy(&mc, va + o13 + 4U, 2U);
+                    if (mc != 0U && mc < 142U) {
+                        memcpy(&t0, va + o13 + 0xB750U + 8U, 8U); memcpy(&t1, va + o13 + 0xB750U + 100U * (mc - 1U) + 8U, 8U);
+                    }
+                    IOLog("[fuxi-h16] motion ch=%u seq=%u off=%#x hall=%u motion=%u cap=%llu first=%lld last=%lld\n", ch, frame_seq, o13, hc, mc, cap_ts,
+                          static_cast<long long>(t0 - cap_ts), static_cast<long long>(t1 - cap_ts));
+                }
                 flushMetaForClient(va, static_cast<uint64_t>(wrote));
             }
         }
