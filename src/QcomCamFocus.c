@@ -1398,7 +1398,7 @@ uint32_t qcom_cam_eeprom_read_lsc(const QcomCamOps *ops, QcomCamSensorId id, Qco
 }
 
 /* =========================================================================
- * Xiaomi 13 PDAF2D (17x13 GainMaps + 8x6 DCC + Q29 OffsetMaps),
+ * Xiaomi 13 PDAF2D (17x13 GainMaps + 8x6 DCC + float OffsetMaps),
  * IMX800 LRC/SPC (432B -> 0x7E00) & QSC (3456B -> 0x1000) EEPROM Parsers
  *
  * CRITICAL GUARD: S5K3K1 has SPCSettings.isAvailable = 0 (inert template
@@ -1415,6 +1415,20 @@ static inline uint32_t bswap32(uint32_t v)
 {
     return ((v & 0x000000FFU) << 24) | ((v & 0x0000FF00U) << 8) |
            ((v & 0x00FF0000U) >> 8)  | ((v & 0xFF000000U) >> 24);
+}
+
+/* IEEE 754 single -> Q16. Values below 2^-16 give 0, values from 32 up set *bad. */
+static int32_t f32_bits_to_q16(uint32_t bits, int *bad)
+{
+    const uint32_t exp = (bits >> 23) & 0xFFU;
+    if (exp >= 132U) {
+        *bad = 1;
+        return 0;
+    }
+    if (exp < 111U) return 0;
+    const uint32_t man = (bits & 0x7FFFFFU) | 0x800000U;
+    const int32_t  v   = (int32_t)((exp >= 134U) ? (man << (exp - 134U)) : (man >> (134U - exp)));
+    return (bits >> 31) ? -v : v;
 }
 
 typedef struct PdafStreamParser {
@@ -1496,13 +1510,13 @@ static void pdaf_parser_feed(PdafStreamParser *p, uint32_t off, uint8_t b)
         } else if (off >= 0x0756U && off < 0x07B6U) {
             pdaf_feed_i16_arr(p->map->dcc_v_q, off - 0x0756U, b, p->cur_bytes);
         } else if (off >= 0x0943U && off < 0x0A03U) {
-            pdaf_feed_i32_arr(p->map->off_cal1_h_q29, off - 0x0943U, b, p->cur_bytes);
+            pdaf_feed_i32_arr(p->map->off_cal1_h_q16, off - 0x0943U, b, p->cur_bytes);
         } else if (off >= 0x0A03U && off < 0x0AC3U) {
-            pdaf_feed_i32_arr(p->map->off_cal2_h_q29, off - 0x0A03U, b, p->cur_bytes);
+            pdaf_feed_i32_arr(p->map->off_cal2_h_q16, off - 0x0A03U, b, p->cur_bytes);
         } else if (off >= 0x0AC3U && off < 0x0B83U) {
-            pdaf_feed_i32_arr(p->map->off_cal2_v_q29, off - 0x0AC3U, b, p->cur_bytes);
+            pdaf_feed_i32_arr(p->map->off_cal2_v_q16, off - 0x0AC3U, b, p->cur_bytes);
         } else if (off >= 0x0B83U && off < 0x0C43U) {
-            pdaf_feed_i32_arr(p->map->off_cal0_h_q29, off - 0x0B83U, b, p->cur_bytes);
+            pdaf_feed_i32_arr(p->map->off_cal0_h_q16, off - 0x0B83U, b, p->cur_bytes);
         }
     } else {
         if (off >= 0x037CU && off <= 0x0381U) {
@@ -1549,10 +1563,10 @@ static int pdaf_parser_finish(PdafStreamParser *p)
             m->dcc_h_q[i] = (int16_t)bswap16((uint16_t)m->dcc_h_q[i]);
             if (p->is_imx800) {
                 m->dcc_v_q[i]        = (int16_t)bswap16((uint16_t)m->dcc_v_q[i]);
-                m->off_cal0_h_q29[i] = (int32_t)bswap32((uint32_t)m->off_cal0_h_q29[i]);
-                m->off_cal1_h_q29[i] = (int32_t)bswap32((uint32_t)m->off_cal1_h_q29[i]);
-                m->off_cal2_h_q29[i] = (int32_t)bswap32((uint32_t)m->off_cal2_h_q29[i]);
-                m->off_cal2_v_q29[i] = (int32_t)bswap32((uint32_t)m->off_cal2_v_q29[i]);
+                m->off_cal0_h_q16[i] = (int32_t)bswap32((uint32_t)m->off_cal0_h_q16[i]);
+                m->off_cal1_h_q16[i] = (int32_t)bswap32((uint32_t)m->off_cal1_h_q16[i]);
+                m->off_cal2_h_q16[i] = (int32_t)bswap32((uint32_t)m->off_cal2_h_q16[i]);
+                m->off_cal2_v_q16[i] = (int32_t)bswap32((uint32_t)m->off_cal2_v_q16[i]);
             }
         }
     }
@@ -1568,6 +1582,14 @@ static int pdaf_parser_finish(PdafStreamParser *p)
         return -5;
     }
 
+    /* The offset maps hold floats: isUnitTransformNeed is 0 in PDAF2D of both IMX800 sensor modules, and
+     * camera.qcom.so 0x15b7010..0x15b7028 then takes the 32 bits as a float in phase units. */
+    int bad = p->is_imx800 ? 0 : 1;
+    int32_t *const maps[4] = { m->off_cal0_h_q16, m->off_cal1_h_q16, m->off_cal2_h_q16, m->off_cal2_v_q16 };
+    for (uint32_t k = 0U; p->is_imx800 && k < 4U; k++) {
+        for (uint32_t i = 0U; i < FUXI_EEPROM_PDAF_DCC_NODES; i++) maps[k][i] = f32_bits_to_q16((uint32_t)maps[k][i], &bad);
+    }
+
     m->version      = ver;
     m->gm_w         = gm_w;
     m->gm_h         = gm_h;
@@ -1575,7 +1597,7 @@ static int pdaf_parser_finish(PdafStreamParser *p)
     m->dcc_h        = dcc_h;
     m->le_fallback  = le_fallback;
     m->has_vert     = p->is_imx800 ? 1U : 0U;
-    m->has_offsets  = p->is_imx800 ? 1U : 0U;
+    m->has_offsets  = bad ? 0U : 1U;
     m->dcc_q_format = (qfmt >= 1U && qfmt <= 12U) ? (uint8_t)qfmt : 4U;
     m->valid        = 1U;
     return 0;
@@ -3018,12 +3040,12 @@ int qcom_cam_pdaf_compute_defocus(QcomCamSensorId id, const uint8_t *pd_buf, uin
     pdaf_map_nodes(pd_mode, &w, nodes);
     int32_t offset_q8 = (int32_t)pd_mode->pd_offset_q8;
     if (map->has_offsets) {
-        const int32_t *tbl = map->off_cal1_h_q29;
-        if (pd_mode->cal_type == 0U)      tbl = map->off_cal0_h_q29;
-        else if (pd_mode->cal_type == 2U) tbl = map->off_cal2_h_q29;
+        const int32_t *tbl = map->off_cal1_h_q16;
+        if (pd_mode->cal_type == 0U)      tbl = map->off_cal0_h_q16;
+        else if (pd_mode->cal_type == 2U) tbl = map->off_cal2_h_q16;
         int64_t sum = 0;
         for (uint32_t i = 0U; i < 4U; i++) sum += tbl[nodes[i]];
-        offset_q8 = (int32_t)(sum / (4LL << 21));
+        offset_q8 = (int32_t)(sum / (4LL << 8));
     }
     int32_t dcc = 0;
     for (uint32_t i = 0U; i < 4U; i++) dcc += iabs32((int32_t)map->dcc_h_q[nodes[i]]);
@@ -3323,6 +3345,30 @@ uint16_t qcom_cam_af_set_manual(QcomCamAfState *af, uint16_t dac)
     return dac;
 }
 
+/* The phase offset seen at the focus the contrast chose is the reference of the monitoring that follows. */
+static void af_lock(QcomCamAfState *af, uint16_t dac, uint64_t score)
+{
+    af->phase               = QCOM_CAM_AF_LOCKED;
+    af->cur_dac             = dac;
+    af->best_dac            = dac;
+    af->locked_score        = score;
+    af->stable_frames       = 0U;
+    af->pd_retrigger_frames = 0U;
+    af->touch_scene_frames  = 0U;
+    af->pd_ref_dac          = 0;
+    af->pd_ref_wait         = (score > 0ULL) ? 3U : 0U;
+}
+
+/* Highest point of the parabola through three positions, x[1] holding the highest score. */
+static uint16_t af_parabola_peak(const QcomCamAfState *af, const uint16_t x[3], const uint64_t f[3])
+{
+    const int64_t da = (int64_t)x[1] - x[0], dc = (int64_t)x[1] - x[2];
+    const int64_t fa = (int64_t)(f[1] - f[0]), fc = (int64_t)(f[1] - f[2]);
+    const int64_t den = 2 * (da * fc - dc * fa);
+    if (den == 0) return x[1];
+    return af_clamp_dac(af, (int32_t)((int64_t)x[1] - (da * da * fc - dc * dc * fa) / den));
+}
+
 static void af_enter_fine_verify(QcomCamAfState *af, uint16_t center_dac, int32_t verify_step,
                                  uint64_t cur_cdaf_score, int already_at_center)
 {
@@ -3375,11 +3421,7 @@ int qcom_cam_af_step(QcomCamAfState *af, uint64_t score, uint16_t *out_next_dac)
         if (af->best_score == 0ULL) {
             /* No sharpness signal anywhere in the range: return to the rest position. PDAF, touch
              * or a new trigger still starts another search from here. */
-            af->phase         = QCOM_CAM_AF_LOCKED;
-            af->cur_dac       = af->inf_dac;
-            af->best_dac      = af->inf_dac;
-            af->locked_score  = 0ULL;
-            af->stable_frames = 0U;
+            af_lock(af, af->inf_dac, 0ULL);
             if (out_next_dac) *out_next_dac = af->cur_dac;
             return 1;
         }
@@ -3412,10 +3454,7 @@ int qcom_cam_af_step(QcomCamAfState *af, uint64_t score, uint16_t *out_next_dac)
             return 1;
         }
         /* Lock at fine peak */
-        af->phase         = QCOM_CAM_AF_LOCKED;
-        af->cur_dac       = af->best_dac;
-        af->locked_score  = af->best_score;
-        af->stable_frames = 0U;
+        af_lock(af, af->best_dac, af->best_score);
         if (out_next_dac) *out_next_dac = af->cur_dac;
         return 1;
     }
@@ -3452,7 +3491,9 @@ int qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
     const int32_t scale       = (af->vcm_data_bits == 12U) ? 4 : 1;
     const int32_t fine_tol    = ((af->sensor_id == QCOM_CAM_REAR_TELE) ? 12 : 18) * scale;
     const int32_t retrig_tol  = ((af->sensor_id == QCOM_CAM_REAR_TELE) ? 16 : 24) * scale;
-    const int32_t verify_step = ((af->sensor_id == QCOM_CAM_REAR_TELE) ? 4 : 6) * scale;
+    /* Coarse and fine contrast step: ContrastAF of the AF core tuning, node 204 (IMX800) and 24 (S5K3K1). */
+    const int32_t coarse_step = 24 * scale;
+    const int32_t verify_step = 8 * scale;
 
     if (af->phase == QCOM_CAM_AF_IDLE) {
         qcom_cam_af_trigger_hybrid(af, (pd && pd->valid) ? 1 : 0);
@@ -3548,53 +3589,63 @@ int qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
     if (af->phase == QCOM_CAM_AF_CDAF_FINE_VERIFY) {
         if (af->verify_idx < 3U) {
             af->verify_scores[af->verify_idx] = cdaf_score;
-        }
-        if (af->verify_idx < 2U) {
-            af->verify_idx++;
-            af->cur_dac = af->verify_dacs[af->verify_idx];
-            if (out_next_dac) *out_next_dac = af->cur_dac;
-            return 1;
-        }
-        /* All 3 micro-bracket points evaluated: pick parabolic peak & lock! */
-        const uint64_t sc = af->verify_scores[0];
-        const uint64_t sm = af->verify_scores[1];
-        const uint64_t sp = af->verify_scores[2];
-        uint16_t best_dac   = af->verify_dacs[0];
-        uint64_t best_score = sc;
-        if (sc >= sm && sc >= sp) {
-            const int64_t den = (int64_t)sm + (int64_t)sp - 2LL * (int64_t)sc;
-            if (den < 0) {
-                int64_t off = (((int64_t)sm - (int64_t)sp) * (int64_t)verify_step) / (2LL * den);
-                const int64_t lim = (int64_t)(verify_step / 2);
-                if (off >  lim) off =  lim;
-                if (off < -lim) off = -lim;
-                best_dac = af_clamp_dac(af, (int32_t)af->verify_dacs[0] + (int32_t)off);
+            if (af->verify_idx < 2U) {
+                af->verify_idx++;
+                af->cur_dac = af->verify_dacs[af->verify_idx];
+                if (out_next_dac) *out_next_dac = af->cur_dac;
+                return 1;
             }
-        } else if (sm >= sp) {
-            best_dac   = af->verify_dacs[1];
-            best_score = sm;
+            const uint64_t sc = af->verify_scores[0], sm = af->verify_scores[1], sp = af->verify_scores[2];
+            if (sc < sm || sc < sp) {
+                /* The peak lies outside of the bracket: climb from its higher end in coarse steps. The slots then
+                 * hold the previous, the highest and the new position. */
+                const uint32_t up = (sp > sm) ? 2U : 1U;
+                af->verify_step      = (int16_t)((up == 2U) ? coarse_step : -coarse_step);
+                const uint16_t top   = af->verify_dacs[up];
+                const uint64_t top_s = af->verify_scores[up];
+                af->verify_dacs[1]   = top;
+                af->verify_scores[1] = top_s;
+                af->verify_dacs[2]   = af_clamp_dac(af, (int32_t)top + af->verify_step);
+                af->verify_idx       = 3U;
+                if (af->verify_dacs[2] == top) af_lock(af, top, top_s);
+                else af->cur_dac = af->verify_dacs[2];
+                if (out_next_dac) *out_next_dac = af->cur_dac;
+                return 1;
+            }
+            const uint16_t x[3] = { af->verify_dacs[1], af->verify_dacs[0], af->verify_dacs[2] };
+            const uint64_t f[3] = { sm, sc, sp };
+            af_lock(af, af_parabola_peak(af, x, f), sc);
+        } else if (cdaf_score > af->verify_scores[1]) {
+            af->verify_dacs[0]   = af->verify_dacs[1];
+            af->verify_scores[0] = af->verify_scores[1];
+            af->verify_dacs[1]   = af->verify_dacs[2];
+            af->verify_scores[1] = cdaf_score;
+            af->verify_dacs[2]   = af_clamp_dac(af, (int32_t)af->verify_dacs[1] + af->verify_step);
+            if (af->verify_dacs[2] == af->verify_dacs[1]) af_lock(af, af->verify_dacs[1], cdaf_score);
+            else af->cur_dac = af->verify_dacs[2];
         } else {
-            best_dac   = af->verify_dacs[2];
-            best_score = sp;
+            af->verify_scores[2] = cdaf_score;
+            af_lock(af, af_parabola_peak(af, af->verify_dacs, af->verify_scores), af->verify_scores[1]);
         }
-        af->phase               = QCOM_CAM_AF_LOCKED;
-        af->cur_dac             = best_dac;
-        af->best_dac            = best_dac;
-        af->locked_score        = best_score;
-        af->locked_luma10       = avg_luma10;
-        af->stable_frames       = 0U;
-        af->pd_retrigger_frames = 0U;
-        af->touch_scene_frames  = 0U;
-        if (out_next_dac) *out_next_dac = best_dac;
+        af->locked_luma10 = avg_luma10;
+        if (out_next_dac) *out_next_dac = af->cur_dac;
         return 1;
     }
 
     /* QCOM_CAM_AF_LOCKED */
+    if (af->pd_ref_wait > 0U && pd && pd->valid) {
+        af->pd_ref_wait--;
+        if (pd_ok) {
+            af->pd_ref_dac  = pd->delta_dac;
+            af->pd_ref_wait = 0U;
+        }
+    }
+    const int32_t pd_shift = pd_ok ? iabs32(pd->delta_dac - af->pd_ref_dac) : 0;
     if (af->check) {
         /* Requested check: the lens moves only for a confident defocus, or for a lower contrast without phase data. */
         if (pd_ok) {
             af->check = 0U;
-            if (iabs32(pd->delta_dac) > retrig_tol) qcom_cam_af_trigger_hybrid(af, 1);
+            if (pd_shift > retrig_tol) qcom_cam_af_trigger_hybrid(af, 1);
             return 0;
         }
         if (++af->low_conf_frames < 2U) return 0;
@@ -3611,7 +3662,7 @@ int qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
     if (af->roi.source == QCOM_CAM_AF_ROI_TOUCH) {
         const int luma_changed = (af->locked_luma10 > 0U &&
                                   u32_abs_diff(avg_luma10, af->locked_luma10) * 5U > af->locked_luma10);
-        const int pd_big = (pd_ok && iabs32(pd->delta_dac) * 2 > fine_tol * 5);
+        const int pd_big = (pd_shift * 2 > fine_tol * 5);
         if (luma_changed || pd_big) {
             af->touch_scene_frames++;
             if (af->touch_scene_frames >= 4U) {
@@ -3632,8 +3683,8 @@ int qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
         }
     }
 
-    /* Re-trigger (b): confident PD defocus > retrig_tol for 3 consecutive frames */
-    if (pd_ok && iabs32(pd->delta_dac) > retrig_tol) {
+    /* Re-trigger (b): the defocus moved by more than retrig_tol since the lock, for 3 consecutive frames */
+    if (pd_shift > retrig_tol) {
         af->pd_retrigger_frames++;
         af->stable_frames = 0U;
         if (af->pd_retrigger_frames >= 3U) {
@@ -3667,7 +3718,8 @@ int qcom_cam_af_step_from_hw_caf(QcomCamAfState *af, uint64_t hw_caf_score,
                                  uint16_t *out_next_dac)
 {
     if (!af) return 0;
-    if (opt_pd) {
+    /* The contrast bracket and climb need no phase data. */
+    if (opt_pd || af->phase == QCOM_CAM_AF_CDAF_FINE_VERIFY) {
         return qcom_cam_af_step_hybrid(af, opt_pd, hw_caf_score, avg_luma10, out_next_dac);
     }
     return qcom_cam_af_step(af, hw_caf_score, out_next_dac);

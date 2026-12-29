@@ -2842,10 +2842,10 @@ static int pipeline_af_begin(QcomCamPipeline *p, uint32_t idx, QcomCamAfJob *job
         s->af.settle_frames--;
         return 0;
     }
-    if (!s->af.auto_enabled) return 0;
-    /* Scene monitoring with a locked lens runs on every third frame to limit the CPU cost of the IMX800
-     * phase correlation. */
-    if (s->af.phase == QCOM_CAM_AF_LOCKED && !s->af.rebaseline && !s->af.check && s->pd_active && (hw->ife_frames % 3U) != 0U) {
+    /* Monitoring with a lens that is locked or held runs on every third frame to limit the CPU cost of the IMX800
+     * phase correlation. A held lens is measured, never moved. */
+    const int monitor = !s->af.auto_enabled || (s->af.phase == QCOM_CAM_AF_LOCKED && !s->af.rebaseline && !s->af.check);
+    if (monitor && s->pd_active && (hw->ife_frames % 3U) != 0U) {
         return 0;
     }
     /* The job of an earlier frame still owns the PD buffer. */
@@ -2890,10 +2890,17 @@ static int pipeline_af_finish(QcomCamPipeline *p, uint32_t idx, const QcomCamAfJ
 {
     QcomCamStreamState *s = &p->streams[idx];
     /* A tap, a new window or a moved lens meanwhile makes the measurement void. */
-    if (!s->af.auto_enabled || s->sensor_id != job->sensor_id || s->af.phase != job->phase ||
+    if (s->sensor_id != job->sensor_id || s->af.phase != job->phase ||
         s->af.cur_dac != job->cur_dac || s->af.settle_frames != 0U ||
         s->af.roi.x_q16 != job->roi.x_q16 || s->af.roi.y_q16 != job->roi.y_q16 ||
         s->af.roi.w_q16 != job->roi.w_q16 || s->af.roi.h_q16 != job->roi.h_q16) {
+        return 0;
+    }
+
+    if (!s->af.auto_enabled) {
+        s->af.last_score = job->caf_score;
+        if (job->pd_valid) s->af.last_pdaf = job->pd;
+        else               s->af.last_pdaf.valid = 0U;
         return 0;
     }
 
@@ -5777,6 +5784,7 @@ int qcom_cam_pipeline_set_focus_dac(QcomCamPipeline *p, uint32_t idx, uint16_t d
     const uint16_t prev = s->af.cur_dac;
     const uint16_t clamped = qcom_cam_af_set_manual(&s->af, dac);
     if (__atomic_load_n(&s->streaming, __ATOMIC_ACQUIRE)) {
+        if (s->af.settle_frames == 0U) s->af.settle_frames = 1U;
         const uint32_t err = qcom_cam_vcm_step_to_ex(&p->ops, s->sensor_id, prev, clamped, s->af.vcm_data_bits);
         if (err != 0U) return -3;
         (void)qcom_cam_ois_apply_af_drift(&p->ops, s->sensor_id, &p->ois[s->sensor_id],
@@ -5865,11 +5873,12 @@ int qcom_cam_pipeline_step_af(QcomCamPipeline *p, uint32_t idx)
 {
     if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
     QcomCamStreamState *s = &p->streams[idx];
-    if (!qcom_cam_sensor_has_vcm(s->sensor_id) || !s->af.auto_enabled) return 0;
+    if (!qcom_cam_sensor_has_vcm(s->sensor_id)) return 0;
 
     if (s->hw.hw_active && s->hw.bufs.stats_va && s->hw.bufs.stats_bytes >= QCOM_CAM_STATS_SLAB_BYTES) {
         return pipeline_run_hw_af(p, idx);
     }
+    if (!s->af.auto_enabled) return 0;
 
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(s->sensor_id);
     const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);

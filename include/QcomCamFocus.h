@@ -242,11 +242,11 @@ typedef struct QcomCamEepromCal {
     QcomCamOisCal ois_cal;
 } QcomCamEepromCal;
 
-/* Parsed EEPROM PDAF2D map (17x13 GainMaps + 8x6 DCC + optional IMX800 Q29 OffsetMaps) */
+/* Parsed EEPROM PDAF2D map (17x13 GainMaps + 8x6 DCC + optional IMX800 OffsetMaps) */
 typedef struct QcomCamPdafMap {
     uint8_t  valid;
     uint8_t  has_vert;        /* 1 on IMX800 (QPD up/down GainMaps + vert DCC) */
-    uint8_t  has_offsets;     /* 1 on IMX800 (8x6 signed Q29 OffsetMaps) */
+    uint8_t  has_offsets;     /* 1 on IMX800 (8x6 OffsetMaps) */
     uint8_t  dcc_q_format;    /* 4 on IMX800; EEPROM [0x0ADC] (1..12, fallback 4) on S5K3K1 */
     uint8_t  le_fallback;     /* 1 if runtime endianness self-check detected LE16 swapped header */
     uint8_t  pad[3];
@@ -261,10 +261,10 @@ typedef struct QcomCamPdafMap {
     uint16_t down_gm[FUXI_EEPROM_PDAF_GM_NODES];
     int16_t  dcc_h_q[FUXI_EEPROM_PDAF_DCC_NODES];
     int16_t  dcc_v_q[FUXI_EEPROM_PDAF_DCC_NODES];
-    int32_t  off_cal0_h_q29[FUXI_EEPROM_PDAF_DCC_NODES];
-    int32_t  off_cal1_h_q29[FUXI_EEPROM_PDAF_DCC_NODES];
-    int32_t  off_cal2_h_q29[FUXI_EEPROM_PDAF_DCC_NODES];
-    int32_t  off_cal2_v_q29[FUXI_EEPROM_PDAF_DCC_NODES];
+    int32_t  off_cal0_h_q16[FUXI_EEPROM_PDAF_DCC_NODES];
+    int32_t  off_cal1_h_q16[FUXI_EEPROM_PDAF_DCC_NODES];
+    int32_t  off_cal2_h_q16[FUXI_EEPROM_PDAF_DCC_NODES];
+    int32_t  off_cal2_v_q16[FUXI_EEPROM_PDAF_DCC_NODES];
 } QcomCamPdafMap;
 
 /* Complete cached PDAF + sensor SRAM calibration for Wide (IMX800) or Tele (S5K3K1) */
@@ -482,6 +482,9 @@ typedef struct QcomCamAfState {
     uint16_t          sweep_end;
     uint16_t          sweep_step;
     uint16_t          verify_dacs[3];
+    int16_t           verify_step;         /* Signed step of the contrast climb */
+    uint8_t           pd_ref_wait;         /* Measurements left to take the phase reference of the lock */
+    int32_t           pd_ref_dac;          /* Defocus reported by the phase at the contrast peak */
     uint64_t          verify_scores[3];
     uint64_t          best_score;
     uint64_t          locked_score;

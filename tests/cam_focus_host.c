@@ -1151,7 +1151,7 @@ static void put_le16_u(uint8_t *p, uint16_t v)
     p[1] = (uint8_t)(v >> 8);
 }
 
-static void fill_imx800_pdaf_block(uint8_t *blk, uint16_t base_gm, int16_t dcc_h_q4, int32_t off1_q29)
+static void fill_imx800_pdaf_block(uint8_t *blk, uint16_t base_gm, int16_t dcc_h_q4, uint32_t off1_f32)
 {
     memset(blk, 0, FUXI_EEPROM_IMX800_PDAF_BYTES);
     blk[0] = 0x01U;
@@ -1169,8 +1169,8 @@ static void fill_imx800_pdaf_block(uint8_t *blk, uint16_t base_gm, int16_t dcc_h
     for (uint32_t i = 0U; i < FUXI_EEPROM_PDAF_DCC_NODES; i++) {
         put_be16(blk + 0x06F6U + i * 2U, (uint16_t)dcc_h_q4);
         put_be16(blk + 0x0756U + i * 2U, (uint16_t)dcc_h_q4);
-        put_be32(blk + 0x0943U + i * 4U, (uint32_t)off1_q29);
-        put_be32(blk + 0x0A03U + i * 4U, (uint32_t)off1_q29);
+        put_be32(blk + 0x0943U + i * 4U, off1_f32);
+        put_be32(blk + 0x0A03U + i * 4U, off1_f32);
         put_be32(blk + 0x0AC3U + i * 4U, 0U);
         put_be32(blk + 0x0B83U + i * 4U, 0U);
     }
@@ -1364,8 +1364,8 @@ static void test_eeprom_pdaf_lrc_qsc_and_spc_guard(void)
     /* 1. IMX800 (0x51): Primary (0x0E70) + Ext OTP (+0x3B61 = 0x49D1) + LRC (0x2572) + QSC (0x3C4C) */
     uint8_t *wmem = bus->eeprom_mem[QCOM_CAM_REAR_MAIN];
     fill_eeprom_valid(wmem, FUXI_MOD_ID_WIDE_SEMCO, 200U, 800U, 510U, 620U, 1020U);
-    fill_imx800_pdaf_block(wmem + FUXI_EEPROM_IMX800_PDAF_PRI_BASE, 512U, 480, (int32_t)(1LL << 27)); /* +0.25 px */
-    fill_imx800_pdaf_block(wmem + FUXI_EEPROM_IMX800_PDAF_EXT_BASE, 520U, 512, -(int32_t)(1LL << 27));
+    fill_imx800_pdaf_block(wmem + FUXI_EEPROM_IMX800_PDAF_PRI_BASE, 512U, 480, 0x3E800000U); /* 0.25 */
+    fill_imx800_pdaf_block(wmem + FUXI_EEPROM_IMX800_PDAF_EXT_BASE, 520U, 512, 0xBE800000U);
 
     /* LRC 0x2572..0x272F (432B payload @ 0x2578) */
     wmem[FUXI_EEPROM_IMX800_LRC_FLAG] = 0x01U;
@@ -1462,8 +1462,8 @@ static void test_hybrid_pdaf_convergence_and_rois(void)
     QcomCamPdafCal *wcal = (QcomCamPdafCal *)calloc(1U, sizeof(*wcal));
     assert(wcal != NULL);
     uint8_t blk_w[FUXI_EEPROM_IMX800_PDAF_BYTES];
-    /* DCC = 480 in Q4 = 30.0 DAC/px, OffsetMap = +0.25 px (Q29 = 2^27) */
-    fill_imx800_pdaf_block(blk_w, 512U, 480, (int32_t)(1LL << 27));
+    /* DCC = 480 in Q4 = 30.0 DAC/px, OffsetMap = +0.25 */
+    fill_imx800_pdaf_block(blk_w, 512U, 480, 0x3E800000U);
     assert(qcom_cam_eeprom_parse_pdaf(QCOM_CAM_REAR_MAIN, blk_w, sizeof(blk_w), &wcal->primary) == 0);
     fill_imx800_pdaf_block(blk_w, 512U, 480, 0);
     assert(qcom_cam_eeprom_parse_pdaf(QCOM_CAM_REAR_MAIN, blk_w, sizeof(blk_w), &wcal->ext) == 0);
