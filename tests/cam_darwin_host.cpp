@@ -147,7 +147,7 @@ static void testPipelineP0UnitGuards()
     static_assert(QCOM_CAM_HW_DONE_RING_CAP == 512U, "done_ring must hold >= 512 completions");
 
     /* P0-6: Static layout proof that BPS scratch, BPS FW CDM, IPE scratch, DMI, and all 4 IPE FW CDM slices
-     * are strictly non-overlapping and fill the exact 66.5 MiB 4096x3072 QCOM_CAM_ICP_WORK_SLAB_BYTES! */
+     * are strictly non-overlapping and fill QCOM_CAM_ICP_WORK_SLAB_BYTES */
     static_assert(QCOM_CAM_ICPW_OFF_BPS_SCRATCH + QCOM_CAM_ICPW_CAP_BPS_SCRATCH <= QCOM_CAM_ICPW_OFF_BPS_FW_CDM, "BPS scratch disjoint from BPS FW CDM");
     static_assert(QCOM_CAM_ICPW_OFF_BPS_FW_CDM + QCOM_CAM_ICPW_CAP_BPS_FW_CDM <= QCOM_CAM_ICPW_OFF_IPE_SCRATCH, "BPS FW CDM disjoint from IPE scratch");
     static_assert(QCOM_CAM_ICPW_OFF_IPE_SCRATCH + QCOM_CAM_ICPW_CAP_IPE_SCRATCH <= QCOM_CAM_ICPW_OFF_IPE_DMI, "IPE scratch disjoint from IPE DMI");

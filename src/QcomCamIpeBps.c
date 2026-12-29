@@ -1511,6 +1511,12 @@ int qcom_cam_ipe_build_iq_blob(const QcomCamIpeIqParams *params, const QcomCamIp
         w[0x0CBCU / 4U] = 0U; /* lut2dParameters.moduleCfg.EN */
         w[0x0CC4U / 4U] = 0U; /* chromaSupressionParameters.moduleCfg.EN */
         w[0x0CC8U / 4U] = 0U; /* skinEnhancementParameters.moduleCfg.EN */
+        if (!params->anr_enable) {
+            /* Every pass has its own enable. The two small passes exist for the noise reduction of the full one, so
+             * without them the frame has one pass, as the first request of every official session. */
+            w[0x04D0U / 4U] = 0U; /* anrParameters.parameters[1], quarter size */
+            w[0x0508U / 4U] = 0U; /* anrParameters.parameters[2], 1/16 size */
+        }
     }
 
     return 0;
@@ -2614,7 +2620,8 @@ static int ipe_unpack_still_stripes(const QcomCamStripingCfg *cfg, const QcomCam
     const uint32_t stripes   = (uint32_t)t->stripes[0] + t->stripes[1] + t->stripes[2];
     const uint32_t total     = hdr_bytes + stripes * (uint32_t)sizeof(QcomCamIpeStripingOutStripe);
     if (out_total_bytes)  *out_total_bytes  = total;
-    if (out_full_stripes) *out_full_stripes = t->stripes[2];
+    const uint32_t passes    = (t->stripes[1] != 0U) ? 3U : 1U;
+    if (out_full_stripes) *out_full_stripes = t->stripes[passes - 1U];
     if (cap_bytes < total) return -3;
 
     ipe_memzero(out_buf, total);
@@ -2628,7 +2635,7 @@ static int ipe_unpack_still_stripes(const QcomCamStripingCfg *cfg, const QcomCam
     mf->numStripesMax       = (uint16_t)((stripes < 22U) ? 22U : stripes);
     mf->totalSize           = total;
     mf->stripingOutSize     = total;
-    mf->frame.numPassesUsed = 3U;
+    mf->frame.numPassesUsed = passes;
     const uint32_t mf_end   = hdr_bytes + (uint32_t)mf->numStripesMax * (uint32_t)sizeof(QcomCamIpeStripingOutStripe);
     mf->stripingOutMultiFrameOffset = mf_end;
     mf->stripingOutOffset[0]        = mf_end;
@@ -2637,8 +2644,9 @@ static int ipe_unpack_still_stripes(const QcomCamStripingCfg *cfg, const QcomCam
     const QcomCamIpeStripingOutPass   *prev_p = NULL;
     const QcomCamIpeStripingOutStripe *prev_s = NULL;
     QcomCamIpeStripingOutStripe *st = (QcomCamIpeStripingOutStripe *)(void *)(out_buf + hdr_bytes);
-    for (uint32_t p = 0U; p < 3U; p++) {
-        QcomCamIpeStripingOutPass *pp = &mf->frame.passes[p];
+    for (uint32_t k0 = 0U; k0 < passes; k0++) {
+        const uint32_t p = k0 + 3U - passes; /* 0, 1, 2: 1/16, quarter and full size */
+        QcomCamIpeStripingOutPass *pp = &mf->frame.passes[k0];
         rec    = ipe_unpack_record(rec, prev_p, pp, (uint32_t)sizeof(*pp));
         prev_p = pp;
         /* Radius scale and ANR ellipse as for the other surfaces, which use the 1920x1440 capture by default */
@@ -2664,11 +2672,11 @@ static int ipe_unpack_still_stripes(const QcomCamStripingCfg *cfg, const QcomCam
         *(uint32_t *)(void *)(pp->module1d + 0x19CU) = radius_cfg;
         const int32_t anr_base = (p == 0U) ? (int32_t)0xFFE77756U : (int32_t)0xFFCEC284U;
         const int32_t anr_step = (pw > 0U) ? (int32_t)(((int64_t)(-anr_base) * 2) / (int64_t)pw) : 0;
-        for (uint32_t k = 0U; k < t->stripes[p]; k++, st++) {
+        for (uint32_t k = 0U; k < t->stripes[k0]; k++, st++) {
             rec    = ipe_unpack_record(rec, prev_s, st, (uint32_t)sizeof(*st));
             prev_s = st;
         }
-        for (uint32_t k = 1U; k <= t->stripes[p]; k++) {
+        for (uint32_t k = 1U; k <= t->stripes[k0]; k++) {
             QcomCamIpeStripingOutStripe *q = st - k;
             const uint32_t in_first = q->pixelRange[0][0];
             const uint32_t anr_off  = (in_first == 0U) ? 0U : (in_first + 6U);

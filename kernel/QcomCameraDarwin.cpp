@@ -71,7 +71,7 @@ namespace {
 
 /* Multi-cam simultaneous DMA budget: ch0 (~153 MiB) + ch4 (~143 MiB) + icpHfiUncached (7 MiB)
  * = ~303 MiB, plus Tele pre-warm (~120 MiB) = ~423 MiB. */
-constexpr size_t   kMaxTotalCamDmaBytes = 528u * 1024u * 1024u; /* 4 cameras: 504 MiB workspaces + 12.4 MiB PDAF rings */
+constexpr size_t   kMaxTotalCamDmaBytes = 528u * 1024u * 1024u; /* Wide, ultra-wide and telephoto in 4:3 use 489 MiB */
 constexpr uint64_t kDmaMask36Page       = 0x0000000FFFFFF000ull; /* 36-bit PA (SM8550 apps_smmu OAS=36), 4 KiB aligned */
 constexpr uint64_t kDmaMask40Page       = 0x000000FFFFFFF000ull; /* 40-bit PA, 4 KiB aligned */
 constexpr uint32_t kDefaultTcsIdx       = 2u;
@@ -1129,21 +1129,15 @@ bool allocAndAttachHwWorkspace(uint32_t idx, const QcomCamSensorModeDesc *m)
                 bufs.tp10_slots      = allocated;
                 bufs.tp10_slot_bytes = static_cast<uint32_t>(tp_sz);
 
-                /* Dedicated 2-slot ping-pong TF22 TNR ring (strictly disjoint from tp10[0..3]!) */
-                uint32_t tnr_alloc = 0u;
-                for (uint32_t t = 0u; t < 2u; t++) {
-                    if (allocMappedDmaBuf(w.tnr[t], tp_sz,
-                                          QCOM_CAM_SMMU_CB_MASK_ICP,
-                                          QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
-                        bufs.tnr_iova[t] = w.tnr[t].iova;
-                        tnr_alloc++;
-                    } else {
-                        break;
-                    }
+                /* Scratch buffer of the still handle. */
+                if (allocMappedDmaBuf(w.tnr[0], tp_sz,
+                                      QCOM_CAM_SMMU_CB_MASK_ICP,
+                                      QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
+                    bufs.tnr_iova[0]    = w.tnr[0].iova;
+                    bufs.tnr_slot_bytes = static_cast<uint32_t>(tp_sz);
+                    bufs.tnr_slots      = 1u;
+                    w.tnr_slots         = 1u;
                 }
-                w.tnr_slots         = tnr_alloc;
-                bufs.tnr_slots      = tnr_alloc;
-                bufs.tnr_slot_bytes = static_cast<uint32_t>(tp_sz);
             } else {
                 /* 4th concurrent camera routes to IFE_LITE (Path C): only allocate dedicated BPS TP10 */
                 if (allocMappedDmaBuf(w.bps_tp10, tp_sz,
@@ -1164,6 +1158,12 @@ bool allocAndAttachHwWorkspace(uint32_t idx, const QcomCamSensorModeDesc *m)
             bufs.icp_work_va    = w.icp_work.va;
             bufs.icp_work_iova  = static_cast<uint32_t>(w.icp_work.iova);
             bufs.icp_work_bytes = QCOM_CAM_ICP_WORK_SLAB_BYTES;
+        }
+        if (full_active < 3u && (bufs.tp10_slots < QCOM_CAM_TP10_RING_SLOTS || bufs.tnr_slots == 0u || !bufs.icp_work_va)) {
+            IOLog("[fuxi-cam] st=%u %ux%u: no memory for the IPE path, tp10=%u/%u still=%u work=%u, %zu of %zu MiB in use\n",
+                  idx, m->raw_width, m->raw_height, bufs.tp10_slots, QCOM_CAM_TP10_RING_SLOTS, bufs.tnr_slots,
+                  bufs.icp_work_va ? 1u : 0u, __atomic_load_n(&gCam.totalDmaBytes, __ATOMIC_ACQUIRE) >> 20,
+                  kMaxTotalCamDmaBytes >> 20);
         }
     }
 
@@ -2437,6 +2437,11 @@ extern "C" int qcom_camera_set_manual_awb(uint32_t idx, uint32_t r_gain_q12,
     return rc;
 }
 
+extern "C" void qcom_camera_set_three_rear(int on)
+{
+    gCam.pipe.three_rear = on ? 1u : 0u;
+}
+
 extern "C" int qcom_camera_set_frame_skip(uint32_t idx, uint32_t ratio)
 {
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
@@ -3007,7 +3012,7 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         };
         const uint32_t tg = static_cast<uint32_t>((static_cast<uint64_t>(st.ae.cur_gain_q8) * dg) >> 8);
         snprintf(out, cap, "dbg_iq=0x%x sensor=%u ife=0x%x gamma=%u ipe frames=%u avg_us=%u max_us=%u gain_q8=%u node=%u lux=%u cct=%u\n"
-                 "still: ok=%u bad=%u err=%#x us=%u sess=%d st=%u fallback=%u linear=%u tone=%#x/%#x "
+                 "still: ok=%u bad=%u err=%#x us=%u sess=%d st=%u fallback=%u retry=%u linear=%u tone=%#x/%#x "
                  "fmt=%c%c%c%c in=%ux%u out=%ux%u why=%u\n",
                  __atomic_load_n(&gCam.pipe.dbg_iq, __ATOMIC_ACQUIRE), static_cast<uint32_t>(st.sensor_id), st.hw.ife_iq_mask, st.hw.ife_gamma, cnt,
                  cnt != 0u ? static_cast<uint32_t>(sum * 10u / (192u * static_cast<uint64_t>(cnt))) : 0u,
@@ -3015,7 +3020,7 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
                  static_cast<uint32_t>(st.ae.lux_idx), static_cast<uint32_t>(st.awb.cct_k),
                  st.hw.still_ipe_ok, st.hw.still_ipe_bad, st.hw.still_ipe_err, st.hw.still_ipe_us, static_cast<int>(ss),
                  (ss < QCOM_CAM_ICP_MAX_SESSIONS) ? static_cast<uint32_t>(gCam.pipe.icp.sessions[ss].state) : 0xFFu,
-                 st.hw.ipe_still_failed, st.hw.still_linear, st.hw.still_tone_req, st.hw.still_tone_out,
+                 st.hw.ipe_still_failed, st.hw.still_retries, st.hw.still_linear, st.hw.still_tone_req, st.hw.still_tone_out,
                  fcc(24u), fcc(16u), fcc(8u),
                  fcc(0u), st.hw.still_in[0], st.hw.still_in[1], st.hw.still_out[0],
                  st.hw.still_out[1], st.hw.still_tone_why);
