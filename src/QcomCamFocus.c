@@ -1781,10 +1781,10 @@ static uint32_t ae_log2_q8(uint64_t v)
     return (msb << 8) + frac_q8 + corr;
 }
 
-static uint32_t ae_lux_idx_to_lux(uint32_t lux_idx)
+static uint32_t ae_ev40_to_lux(uint32_t ev40)
 {
-    /* Calibrated so lux_idx=60 -> 10,000 lux (outdoor sun), +40 lux_idx = -1 EV */
-    const int32_t diff = (int32_t)lux_idx - 60;
+    /* ev40 = 60 -> 10,000 lux (outdoor sun), +40 = -1 EV */
+    const int32_t diff = (int32_t)ev40 - 60;
     const int32_t ev_q8 = -(diff * 256) / 40;
     const uint32_t mult_q10 = qcom_cam_chromatix_ev_bias_mult_q10(ev_q8);
     const uint32_t lux = (uint32_t)(((10000ULL * (uint64_t)mult_q10) + 512ULL) >> 10);
@@ -1849,7 +1849,7 @@ void qcom_cam_ae_init(QcomCamAeState *ae, QcomCamSensorId id, QcomCamModeId mode
     ae->cur_sensor_dgain_q8 = 256U;
     ae->cur_isp_dgain_q8    = 256U;
     ae->lux_idx             = 240U;
-    ae->est_lux             = ae_lux_idx_to_lux(240U);
+    ae->est_lux             = ae_ev40_to_lux(240U);
     ae->target_luma8        = qcom_cam_chromatix_ae_target_luma8(id, 240U, 0);
     if (!d || !m) {
         ae->line_time_ns = 10000U;
@@ -2089,16 +2089,29 @@ int qcom_cam_ae_step_unified(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256
     if (y_w > 255U) y_w = 255U;
     ae->measured_luma8 = y_w;
 
-    /* Step 2: Chromatix Lux Index (0..1000) calibrated to FrameSA/LTM20/SFIlluWVV1 scale */
-    const uint64_t exp_us_q8 = ((app_ns / 1000ULL) ? (app_ns / 1000ULL) : 1ULL) * (uint64_t)app_gain;
-    const uint32_t l_exp  = ae_log2_q8(exp_us_q8);
-    const uint32_t l_luma = ae_log2_q8((y_raw >= 1U) ? (uint64_t)y_raw : 1ULL);
-    const int32_t  ldiff  = (int32_t)l_exp - (int32_t)l_luma;
-    int32_t lux_idx = ((ldiff * 40) >> 8) - 430;
+    /* Step 2: Chromatix lux index (com.qti.stats.aecxcore.so, metering SA algorithm 001, 0x6c490..0x6c664):
+     *   77.8985 * (log10(exposure / reference) + log10(target / luma)), i.e. 1.03 per step, 23.45 steps per EV.
+     * exposure = time in ns * total gain. The reference is the shortest exposure of DefaultExpTable: IMX800 35627
+     * and S5K3K1 45000 are written out in aecxmetering, the other two take the first knee of the table. */
+    uint32_t ref_ns = 0U;
+    qcom_cam_chromatix_ae_exp_knee(ae->sensor_id, 0U, NULL, &ref_ns);
+    const uint32_t tgt_luma = ae->target_luma8 ? ae->target_luma8
+                                               : qcom_cam_chromatix_ae_target_luma8(ae->sensor_id, 240U, 0);
+    const uint64_t exp_q8  = (((app_ns ? app_ns : 1ULL) * (uint64_t)app_gain) >> 8) * (uint64_t)app_sdg;
+    const int32_t  l_luma  = (int32_t)ae_log2_q8((y_raw >= 1U) ? (uint64_t)y_raw : 1ULL);
+    const int32_t  l_ratio = (int32_t)ae_log2_q8(exp_q8 ? exp_q8 : 1ULL) - 8 * 256 -
+                             (int32_t)ae_log2_q8(ref_ns ? ref_ns : 1U) +
+                             (int32_t)ae_log2_q8(tgt_luma ? tgt_luma : 1U) - l_luma;
+    int32_t lux_idx = (l_ratio * 6003) / 65536;
     if (lux_idx < 0)    lux_idx = 0;
     if (lux_idx > 1000) lux_idx = 1000;
     ae->lux_idx = (uint32_t)lux_idx;
-    ae->est_lux = ae_lux_idx_to_lux(ae->lux_idx);
+
+    const uint64_t exp_us_q8 = ((app_ns / 1000ULL) ? (app_ns / 1000ULL) : 1ULL) * (uint64_t)app_gain;
+    int32_t ev40 = ((((int32_t)ae_log2_q8(exp_us_q8) - l_luma) * 40) >> 8) - 430;
+    if (ev40 < 0)    ev40 = 0;
+    if (ev40 > 1000) ev40 = 1000;
+    ae->est_lux = ae_ev40_to_lux((uint32_t)ev40);
 
     /* Step 3: Lock / Manual / Disabled AE holds hardware & queues current exposure unchanged */
     if (ae->locked || ae->manual_mode || !ae->auto_enabled) {
