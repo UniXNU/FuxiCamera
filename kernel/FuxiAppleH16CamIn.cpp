@@ -9,7 +9,7 @@
  *   - Operates in clean non-Exclave IOSurface streaming mode (plat=0x63, ver=0x12,
  *     rev=0x18a, SEL 91=0, SEL 92=0, SEL 88=Unsupported, SEL 89=Error).
  *   - Delegates all V57AP protocol state, authentic Apple sensor IDs (0x0904/0x0914/
- *     0x0972), seamless 1x Wide / 2x ISZ / 3.2x physical S5K3K1 Telephoto zoom handoff,
+ *     0x0972/0x0973), the telephoto as channel 1 on platform 0x61 (h16-plat=0x61),
  *     212 B SensorConfig, 16-field 0x010d/SEL 14, 8,476 B SEL 95 LSC NVM, 7x int64 Q7.56
  *     SEL 102 LSC poly, 79-slot META/STILL_META writer, and 64-entry diag ring to the
  *     pure-C heap-allocated FuxiH16Controller so sizeof(AppleH16CamIn) stays << 4 KiB.
@@ -491,13 +491,6 @@ int opsChannelProbed(void *, uint32_t ch, uint32_t *out_chip_id)
     }
 }
 
-int opsTeleHwProbed(void *)
-{
-    QcomCameraInfo info{};
-    qcom_camera_get_info(&info);
-    return info.tele_probed ? 1 : 0;
-}
-
 int opsGetEeprom(void *, QcomCamSensorId sid, QcomCamEepromCal *out) { return qcom_camera_get_eeprom(sid, out); }
 int opsGetLsc(void *, QcomCamSensorId sid, QcomCamLscTable *out)     { return qcom_camera_get_lsc(sid, out); }
 int opsStartStream(void *, uint32_t st, QcomCamModeId mode)          { return qcom_camera_start_stream(st, mode); }
@@ -670,7 +663,7 @@ class AppleH16CamIn : public IOService {
             const bool has_cal = (qcom_camera_get_eeprom(sid, &cal) == 0);
 
             FuxiH16ChannelInfo ci{};
-            if (!fuxi_h16_fill_channel_info_plat(fCtrl->platform_id, ch, 1U, chip_id,
+            if (!fuxi_h16_fill_channel_info(ch, 1U, chip_id,
                                                  has_cal ? &cal : nullptr, &ci)) {
                 continue;
             }
@@ -1588,7 +1581,6 @@ public:
         FuxiH16Ops ops{};
         ops.ctx                = this;
         ops.channel_probed     = opsChannelProbed;
-        ops.tele_hw_probed     = opsTeleHwProbed;
         ops.get_eeprom         = opsGetEeprom;
         ops.get_lsc            = opsGetLsc;
         ops.start_stream       = opsStartStream;
@@ -3828,7 +3820,7 @@ public:
             QcomCamEepromCal cal{};
             const bool has_cal = (qcom_camera_get_eeprom(sid, &cal) == 0);
             FuxiH16ChannelInfo ci{};
-            if (!fuxi_h16_fill_channel_info_plat(ctrl->platform_id, ch, 1U, chip_id,
+            if (!fuxi_h16_fill_channel_info(ch, 1U, chip_id,
                                                  has_cal ? &cal : nullptr, &ci)) {
                 return recordAndReturn(selector, static_cast<uint8_t>(ch), kIOReturnNoMedia);
             }

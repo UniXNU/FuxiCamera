@@ -41,8 +41,7 @@ extern "C" {
 #define FUXI_H16_PLATFORM_15PRO        0x0042U /* 15 Pro platform */
 
 /* Authentic V57AP CMCapture.framework/V57/ & appleh16camerad Apple sensor_id values. */
-#define FUXI_H16_APPLE_SID_V57_WIDE       0x0904U /* 2308: PortTypeBack ('rear', ch0) on V57AP 0x63 */
-#define FUXI_H16_APPLE_SID_V57_PRO_WIDE   0x0903U /* 2307: PortTypeBack ('rear', ch0) on 0x61/0x62 */
+#define FUXI_H16_APPLE_SID_V57_WIDE       0x0904U /* 2308: PortTypeBack ('rear', ch0), the only wide sensor of the V57 tuning files */
 #define FUXI_H16_APPLE_SID_V57_TELE       0x0973U /* 2419: PortTypeBackTele ('retl', ch1) on 0x61/0x62 */
 #define FUXI_H16_APPLE_SID_V57_FRONT      0x0914U /* 2324: PortTypeFrontSuperWide ('frsw', ch2) */
 #define FUXI_H16_APPLE_SID_V57_FIRC       0x5068U /* 20584: PortTypeFrontInfrared ('firc', ch3) */
@@ -95,12 +94,9 @@ extern "C" {
 #define FUXI_H16_SPHERE_STILL_PREVIEW    9U
 #define FUXI_H16_SPHERE_VIDEO_HIGH_RANGE 10U
 
-/* Seamless ch0 zoom thresholds in Q8 (256 = 1.0x) */
+/* ch0 zoom in Q8 (256 = 1.0x) */
 #define FUXI_H16_ZOOM_1X_Q8              256U
 #define FUXI_H16_ZOOM_2X_ISZ_Q8          512U /* 2.0x -> IMX800 M06 2x ISZ remosaic */
-#define FUXI_H16_ZOOM_TELE_PREWARM_Q8    691U /* ~2.7x -> pre-warm S5K3K1 stream 3 */
-#define FUXI_H16_ZOOM_TELE_SWITCH_Q8     768U /* 3.0x -> switch ch0 backing to physical S5K3K1 stream 3 */
-#define FUXI_H16_ZOOM_TELE_OPTICAL_Q8    819U /* ~3.2x optical tele */
 
 /* SensorConfig (+0x6c) ISOBase: plain unsigned integer (H16ISP converts via ucvtf s0, s0). */
 #define FUXI_H16_ISO_BASE_DEFAULT        50U
@@ -151,12 +147,9 @@ extern "C" {
 #define FUXI_H16_GDC_VERSION_TAG         0x0000C306U           /* 0x7002 +0x10 format tag */
 #define FUXI_H16_GDC_VALID_RAD_REAR_F64  0x40A44A0000000000ULL /* 2597.0 (4224x3024 half-diag) */
 #define FUXI_H16_GDC_VALID_RAD_FRONT_F64 0x40AB0C0000000000ULL /* 3462.0 (4896x4896 half-diag) */
-#define FUXI_H16_GDC_VALID_RAD_TELE_F64  0x40A1D00000000000ULL /* 2280.0 (3648x2736 half-diag) */
 #define FUXI_H16_GDC_CX_REAR_F32         0x45040000U           /* 2112.0f */
 #define FUXI_H16_GDC_CY_REAR_F32         0x44BD0000U           /* 1512.0f */
 #define FUXI_H16_GDC_CXY_FRONT_F32       0x45190000U           /* 2448.0f */
-#define FUXI_H16_GDC_CX_TELE_F32         0x44E40000U           /* 1824.0f */
-#define FUXI_H16_GDC_CY_TELE_F32         0x44AB0000U           /* 1368.0f */
 
 /* Xiaomi 13 (fuxi) physical sensor minimum object distances in signed Q24.8 cm
  * (CISP 0x07ae GetAFMinimumObjectDistance / sCIspChLCAFMOD, H16ISP 0x24eb9a240..0x24eb9a330,
@@ -780,7 +773,6 @@ typedef struct FuxiH16MetaSnapshot {
 typedef struct FuxiH16Ops {
     void *ctx;
     int      (*channel_probed)(void *ctx, uint32_t ch, uint32_t *out_chip_id);
-    int      (*tele_hw_probed)(void *ctx); /* Physical S5K3K1 Tele availability for 3.2x zoom */
     int      (*get_eeprom)(void *ctx, QcomCamSensorId sid, QcomCamEepromCal *out);
     int      (*get_lsc)(void *ctx, QcomCamSensorId sid, QcomCamLscTable *out);
 
@@ -842,13 +834,10 @@ typedef struct FuxiH16PropEntry {
 typedef struct FuxiH16ChState {
     uint32_t         selected_cfg;
     uint32_t         setfile_size;
-    uint32_t         backing_stream;     /* Active stream index (0..3); ch0 switches 0 <-> 3 on >=3.0x zoom */
+    uint32_t         backing_stream;     /* Stream index (0..3) */
     QcomCamModeId    base_mode;          /* User/FPS selected mode before zoom override */
     QcomCamModeId    active_mode;        /* Currently programmed hardware sensor mode */
     uint8_t          capture_path;       /* FuxiH16CapturePath */
-    uint8_t          tele_zoom_active;   /* 1 when ch0 is backed by physical S5K3K1 stream 3 */
-    uint8_t          tele_prewarmed;     /* 1 when ch0 pre-warmed stream 3 near 2.7x..3.0x */
-    uint8_t          isz_2x_active;      /* 1 when ch0 is using IMX800 M06 2x ISZ */
     uint16_t         zoom_q8;            /* Current zoom factor in Q8 (256 = 1.0x) */
     uint16_t         crop[4];            /* Active 0x0801 crop {x, y, w, h} */
     uint32_t         out_w;              /* Last 0x0b01 output width */
@@ -1056,7 +1045,7 @@ const FuxiH16SelectorSpec *fuxi_h16_selector_spec(uint32_t selector);
 int      fuxi_h16_channel_to_sensor(uint32_t ch, QcomCamSensorId *out_sensor, uint32_t *out_stream_idx);
 
 /* Authentic V57AP / Pro Apple sensor_id lookup for channel ch under platform plat_id. */
-uint16_t fuxi_h16_apple_sensor_id(uint32_t plat_id, uint32_t ch);
+uint16_t fuxi_h16_apple_sensor_id(uint32_t ch);
 
 /* Default h16-tele enablement for platform (0 on V57AP 0x63, 1 on 0x61/0x62/0x45/0x42). */
 uint32_t fuxi_h16_platform_default_tele(uint32_t plat_id);
@@ -1076,15 +1065,9 @@ QcomCamModeId fuxi_h16_select_mode_for_fps(QcomCamSensorId sid, uint32_t fps, in
 QcomCamOisMode fuxi_h16_sphere_mode_to_ois(uint32_t sphere_mode);
 
 /* ---- SEL 14 / 0x010d / SEL 28 / 0x0106 / SEL 95 / SEL 102 / 0x0116 Builders ---- */
-int      fuxi_h16_fill_channel_info_plat(uint32_t plat_id, uint32_t ch, uint32_t probed,
-                                         uint32_t chip_id, const QcomCamEepromCal *eeprom,
-                                         FuxiH16ChannelInfo *out);
 int      fuxi_h16_fill_channel_info(uint32_t ch, uint32_t probed, uint32_t chip_id,
                                     const QcomCamEepromCal *eeprom, FuxiH16ChannelInfo *out);
 
-uint16_t fuxi_h16_fill_ch_info_cmd_plat(uint32_t plat_id, uint32_t ch, uint32_t probed,
-                                        uint32_t chip_id, const QcomCamEepromCal *eeprom,
-                                        uint8_t *buf, uint32_t size);
 uint16_t fuxi_h16_fill_ch_info_cmd(uint32_t ch, uint32_t probed, uint32_t chip_id,
                                    const QcomCamEepromCal *eeprom, uint8_t *buf, uint32_t size);
 

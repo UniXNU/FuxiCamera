@@ -288,7 +288,6 @@ static int mockAll4ChProbed(void *, uint32_t ch, uint32_t *out_id)
     default:                         if (out_id) *out_id = 0U; return 0;
     }
 }
-static int mockAll4TeleProbed(void *) { return 1; }
 
 static IOReturn callScalarMethod(AppleH16CamInUserClient *uc, uint32_t sel,
                                  const uint64_t *inSc, uint32_t inCnt,
@@ -322,7 +321,6 @@ int main()
     assert(svc != nullptr && native_h16_stats[0] == 1);
     /* Mark all 4 Xiaomi 13 sensors as probed on the protocol controller */
     svc->fCtrl->ops.channel_probed = mockAll4ChProbed;
-    svc->fCtrl->ops.tele_hw_probed = mockAll4TeleProbed;
 
     /* Attach a real AppleH16CamInUserClient ("cameracaptured", cls=2) */
     task_t clientTask = reinterpret_cast<task_t>(0x1234);
