@@ -1592,10 +1592,13 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         int32_t focus_state = 0;
         if (af_moving) focus_state = (contrast_scan || snap->af.now_active) ? 2 : 1;
 
-        /* focusingMethod: 0 NONE, 1 PDAF, 2 CBAF_ONESHOT, 3 CBAF_PEAKTRACKING (H16ISP table 0x269344588) */
+        /* focusingMethod: 0 NONE, 1 PDAF, 2 CBAF_ONESHOT, 3 CBAF_PEAKTRACKING (H16ISP table 0x269344588).
+         * CMCapture takes a frame with a contrast method (CMCaptureCore 0x256d84e0c) as one of a running scan without
+         * reading the state: 0x1b04eba4c keeps it out of the metadata history, 0x1b062bcb8 rejects it as a reference. */
         int32_t focus_method = 0;
         if (snap->af.phase != QCOM_CAM_AF_MANUAL && snap->af.phase != QCOM_CAM_AF_IDLE) {
-            focus_method = (contrast_scan || !snap->pdaf_active) ? 2 : 1;
+            if (contrast_scan || (af_moving && !snap->pdaf_active)) focus_method = 2;
+            else if (snap->pdaf_active) focus_method = 1;
         }
 
         /* FocusPeakSumArray (H16ISP 0x24ebd5be4). CMCapture 0x1b04df95c..0x1b04df9dc keeps limits around each sum
