@@ -3600,11 +3600,20 @@ void qcom_cam_af_set_exposure(QcomCamAfState *af, const QcomCamAeState *ae, uint
     af->ae_settled = (ae->steady || ae->locked || ae->manual_mode || !ae->auto_enabled) ? 1U : 0U;
     af->ae_error   = (uint16_t)u32_abs_diff(ae->measured_luma8, ae->target_luma8);
     af->gain_q8    = gain_q8 ? gain_q8 : 256U;
-    /* 2^BV = (N^2 / t) / (S / 3.125), f-number and ISO at gain 1 of the sensor module */
-    const uint64_t n2 = (af->sensor_id == QCOM_CAM_REAR_TELE) ? 400ULL : 324ULL; /* N^2 x 100 */
-    const uint64_t s  = (uint64_t)((af->sensor_id == QCOM_CAM_REAR_TELE) ? 100U : 50U) * af->gain_q8; /* Q8 */
-    const uint64_t ts = (ae->applied_shutter_ns ? ae->applied_shutter_ns : 1ULL) * s;
-    const uint64_t bv = n2 * 2048000000000ULL / ts; /* 3.125 x 1e9 / 100, Q8 twice */
+    /* BV as the exposure library reports it (com.qti.stats.aec.so 0x22dc4..0x22e70): log2(N^2) + log2(1 / t) -
+     * log2(0.3 ISO) - log2(E / Ef). Time and ISO are those of the new exposure E, Ef is the exposure of the frame, and the
+     * last term is 0 once the exposure rests. ISO is 50 at gain 1 on every camera (ISO100Gain 2.0, aecxarbitration). The
+     * f-numbers are those of the sensor modules. */
+    const uint64_t n2  = (af->sensor_id == QCOM_CAM_REAR_TELE) ? 400ULL : 324ULL; /* N^2 x 100 */
+    const uint64_t g   = ((uint64_t)ae->cur_gain_q8 * ae->cur_isp_dgain_q8) >> 8;
+    const uint64_t cmd = (uint64_t)ae->cur_lines * ae->cur_gain_q8 * ae->cur_isp_dgain_q8;
+    const uint64_t app = (uint64_t)ae->applied_lines * ae->applied_gain_q8 * ae->applied_isp_dgain_q8;
+    const uint64_t tg  = (ae->cur_shutter_ns ? ae->cur_shutter_ns : 1ULL) * (g ? g : 256ULL);
+    uint64_t bv = n2 * 43690666667ULL / tg; /* 1e9 x 256^2 / (100 x 0.3 x 50) */
+    if (cmd >= 1024ULL && app != 0ULL) {
+        const uint64_t part = app / (cmd >> 10); /* Ef / E, Q10 */
+        bv = (bv * ((part > 65536ULL) ? 65536ULL : part)) >> 10;
+    }
     af->bv_q8 = (bv > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (uint32_t)bv;
 }
 

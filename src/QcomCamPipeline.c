@@ -3018,10 +3018,11 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t 
     }
 }
 
-static uint32_t pipeline_sensor_gain_q8(const QcomCamAeState *ae)
+static uint32_t pipeline_total_gain_q8(const QcomCamAeState *ae)
 {
     const uint32_t dg = ae->applied_sensor_dgain_q8 ? ae->applied_sensor_dgain_q8 : 256U;
-    return (uint32_t)(((uint64_t)ae->applied_gain_q8 * dg) >> 8);
+    const uint32_t ig = ae->applied_isp_dgain_q8 ? ae->applied_isp_dgain_q8 : 256U;
+    return (uint32_t)(((uint64_t)ae->applied_gain_q8 * dg * ig) >> 16);
 }
 
 /* One AF step per frame: CAF10 score (WM16) + PDAF defocus (RDI1) -> FSM -> AK7314 + OIS drift. The step
@@ -3066,7 +3067,7 @@ static int pipeline_af_begin(QcomCamPipeline *p, uint32_t idx, QcomCamAfJob *job
     job->cur_dac   = s->af.cur_dac;
     job->dcc_sign  = s->af.dcc_sign;
     job->luma10    = s->last_metrics.avg_luma10;
-    job->gain_q8   = pipeline_sensor_gain_q8(&s->ae);
+    job->gain_q8   = pipeline_total_gain_q8(&s->ae);
     qcom_cam_af_set_exposure(&s->af, &s->ae, job->gain_q8);
     job->caf_score = 0ULL;
     if (hw->caf_active) {
@@ -6175,7 +6176,7 @@ int qcom_cam_pipeline_step_af(QcomCamPipeline *p, uint32_t idx)
         uint32_t pd_bytes = 0U;
         if (qcom_cam_pipeline_acquire_pd_slot(p, idx, &pd_va, &pd_bytes) == 0 && pd_va) {
             if (qcom_cam_pdaf_compute_defocus(s->sensor_id, pd_va, pd_bytes, &s->pd_mode, pcal,
-                                              &s->af.roi, pipeline_sensor_gain_q8(&s->ae), s->af.dcc_sign,
+                                              &s->af.roi, pipeline_total_gain_q8(&s->ae), s->af.dcc_sign,
                                               &p->pdaf_scratch, &pd_res) == 0) {
                 pd_ptr = &pd_res;
             }
