@@ -829,6 +829,19 @@ typedef struct QcomCamLscState {
 #define QCOM_CAM_AF_JOB_QUEUED    1U
 #define QCOM_CAM_AF_JOB_COMPUTING 2U
 #define QCOM_CAM_AF_JOB_DONE      3U
+/* Focus windows of the last 0x841b or 0x841c for each stream as the client sent them, for camdbg af win. They are in
+ * thousandths of the frame of their own camera: the client scales one area by zoom over base zoom of each camera
+ * (CMCapture 0x1b044d918, 0x1b044dbb4), so the same area is 1.558 times as large on the main camera as on the ultra wide. */
+typedef struct FuxiH16AfWindows {
+    uint16_t channel;
+    uint16_t count;
+    uint16_t face;             /* Window that follows the largest face, 0xffff for none */
+    uint16_t mask;
+    uint16_t rect[16][4];      /* x, y, width, height in thousandths */
+    uint8_t  weight[16];
+} FuxiH16AfWindows;
+extern FuxiH16AfWindows g_fuxi_h16_af_windows[QCOM_CAM_ACTIVE_STREAMS];
+
 typedef struct QcomCamAfJob {
     uint32_t              state;
     QcomCamSensorId       sensor_id;

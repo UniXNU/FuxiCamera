@@ -89,6 +89,8 @@ static void pipeline_vote_hf_bandwidth(QcomCamPipeline *p)
     (void)qcom_cam_hw_vote_hf_bandwidth(&p->ops, &p->power, (uint32_t)kbps);
 }
 
+FuxiH16AfWindows g_fuxi_h16_af_windows[QCOM_CAM_ACTIVE_STREAMS];
+
 const QcomCamPdafCal *qcom_cam_pipeline_pdaf_cal(const QcomCamPipeline *p, QcomCamSensorId id)
 {
     if (!p) return NULL;

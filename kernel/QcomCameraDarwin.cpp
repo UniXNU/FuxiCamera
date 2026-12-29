@@ -3172,7 +3172,7 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             return 0;
         }
         if (nt >= 3 && strcmp(tok[2], "win") == 0) {
-            const FuxiH16AfWindows &w = g_fuxi_h16_af_windows;
+            const FuxiH16AfWindows &w = g_fuxi_h16_af_windows[st];
             uint32_t pos = static_cast<uint32_t>(snprintf(out, cap, "ch=%u count=%u mask=%#x face=%#x\n", w.channel, w.count, w.mask, w.face));
             for (uint32_t i = 0u; i < w.count && i < 16u && pos + 40u < cap; i++) {
                 pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%u,%u %ux%u w=%u\n", w.rect[i][0], w.rect[i][1],
