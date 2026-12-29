@@ -1580,11 +1580,10 @@ static void ife780_calc_ds_geom(uint32_t full_w, uint32_t full_h,
     /* DS4 / DSX (4x downscale of MNDS output, R2PD 2x2 packed into 64-bit words) */
     uint32_t ds4_in_w = ((mnds_w + 7U) / 8U) * 2U;
     if (ds4_in_w < 8U) ds4_in_w = 8U;
-    uint32_t ds4_h = ((full_h + 3U) / 4U) & ~1U;
-    if (ds4_h < 4U) ds4_h = 4U;
-
-    uint32_t ds4_full_y = ((full_w + 3U) / 4U) & ~1U;
-    if (ds4_full_y < 4U) ds4_full_y = 4U;
+    /* The IPE firmware rejects CONFIG_IO (0xA0001) unless DS4 is the full size rounded up to 8, divided by 4
+     * (CAMERA_ICP.elf CalculateDS4 0x4cee4), e.g. 608 lines for 2428. */
+    const uint32_t ds4_h      = ((full_h + 7U) / 8U) * 2U;
+    const uint32_t ds4_full_y = ((full_w + 7U) / 8U) * 2U;
     uint32_t ds4_crop_first_y = (crop_first_y / 4U) & ~1U;
     uint32_t ds4_crop_w = 0U;
     uint32_t ds4_h_init_y = 0U;
