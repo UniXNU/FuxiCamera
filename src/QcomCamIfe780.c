@@ -3133,6 +3133,10 @@ int qcom_cam_ife780_emit_rs16_stats(QcomCamCdmBuf *buf, const QcomCamIfe780Rs16C
 #define IFE780_CAF10_CELL_MIN              8U          /* camera.qcom.so 0x9a45ac, 0x9a47f4 */
 #define IFE780_CAF10_CELL_MAX              1024U       /* camera.qcom.so 0x9a45bc, 0x9a4808 */
 #define IFE780_CAF10_H_OFFSET_MIN          6U          /* camera.qcom.so 0x9a4528 */
+/* Widest active window without the downscaler: the official check takes ceil(log2((width + 12) / 1824)) as the needed
+ * downscale power (camera.qcom.so ValidateDependenceParams 0x9a1434..0x9a1470), and the downscaler is off here. A wider
+ * window adds a constant energy to one column of the grid. */
+#define IFE780_CAF10_ACTIVE_W_MAX          (1824U - 12U)
 #define IFE780_CAF10_LEAD_IN               50U         /* Filter lead-in left of / above the grid: 1352 - 1302, 1204 - 1154 */
 
 /* 0xC668..0xC6E4: luma weights off, FIR off, H and V IIR coefficients (Q14), coring thresholds and LUTs */
@@ -3165,6 +3169,12 @@ int qcom_cam_ife780_caf10_layout(uint32_t raw_w, uint32_t raw_h, const QcomCamAf
     uint32_t y = (uint32_t)(((uint64_t)roi->y_q16 * raw_h + 32768ULL) >> 16) & ~1U;
     uint32_t w = (uint32_t)(((uint64_t)roi->w_q16 * raw_w + 32768ULL) >> 16);
     uint32_t h = (uint32_t)(((uint64_t)roi->h_q16 * raw_h + 32768ULL) >> 16);
+
+    const uint32_t w_max = IFE780_CAF10_ACTIVE_W_MAX - IFE780_CAF10_LEAD_IN;
+    if (w > w_max) {
+        x += (w - w_max) / 2U;
+        w = w_max;
+    }
 
     uint32_t cell_w = w / n;
     uint32_t cell_h = (h / n) & ~1U;

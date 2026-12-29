@@ -508,7 +508,9 @@ typedef struct QcomCamAfState {
     QcomCamAfRoi      roi;
     QcomCamAfRoi      face_roi;
     QcomCamPdafResult last_pdaf;
-    uint64_t          cell_sum[QCOM_CAM_AF_CELL_GRID * QCOM_CAM_AF_CELL_GRID]; /* Sharpness sum per cell of the region */
+    uint64_t          cell_sum[QCOM_CAM_AF_CELL_GRID * QCOM_CAM_AF_CELL_GRID]; /* Sharpness sum per cell of the grid */
+    uint32_t          grid_x_q16;          /* Columns the grid covers; a width of 0 stands for the region */
+    uint32_t          grid_w_q16;
 } QcomCamAfState;
 
 /* Distance in focus at a lens position in cm Q8, 0 when the module has no factory points */
