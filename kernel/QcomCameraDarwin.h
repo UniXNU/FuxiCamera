@@ -172,6 +172,7 @@ int      qcom_camera_update_face_roi(uint32_t idx, const QcomCamAfRoi *face_roi,
 int      qcom_camera_get_focus_state(uint32_t idx, QcomCamAfState *out_state);
 int      qcom_camera_get_pdaf_telemetry(uint32_t idx, QcomCamPdafTelemetry *out);
 int      qcom_camera_trigger_af(uint32_t idx);
+int      qcom_camera_hint_af(uint32_t idx);
 int      qcom_camera_capture_stills(uint32_t idx, const QcomCamStillFrame *frames, uint32_t count);
 int      qcom_camera_frame_exposure(uint32_t idx, uint64_t sof_qtimer, QcomCamAePending *out);
 int      qcom_camera_set_ois_mode(uint32_t idx, QcomCamOisMode mode);

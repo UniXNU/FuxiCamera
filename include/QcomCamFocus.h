@@ -125,10 +125,8 @@ extern "C" {
 #define FUXI_EEPROM_S5K3K1_PDAF_CSUM      0x0B42U
 #define FUXI_EEPROM_S5K3K1_PDAF_BYTES     (FUXI_EEPROM_S5K3K1_PDAF_CSUM - FUXI_EEPROM_S5K3K1_PDAF_BASE + 1U) /* 995 B */
 
-/* Hybrid PDAF confidence & ROI hysteresis thresholds */
-#define FUXI_PDAF_CONF_HIGH               220U    /* Direct 90% open-loop PDAF jump */
-#define FUXI_PDAF_CONF_MED                120U    /* Damped 60% PDAF jump; <120 -> CDAF fallback */
-#define FUXI_PDAF_CONF_RETRIG             200U    /* Passive LOCKED scene-change re-trigger floor */
+#define FUXI_AF_PDAF_MOVES_MAX            6U      /* Phase-driven lens moves before the contrast bracket */
+/* Face region hysteresis */
 #define FUXI_AF_FACE_HOLD_FRAMES          15U     /* Hold last face ROI 15 frames (~500 ms @ 30fps) */
 #define FUXI_AF_FACE_DEADBAND_POS_Q16     1966U   /* 3% of 65536 center deadband */
 #define FUXI_AF_FACE_DEADBAND_SIZE_Q16    5243U   /* 8% of 65536 size deadband */
@@ -413,18 +411,24 @@ typedef struct QcomCamAfRoi {
 typedef struct QcomCamPdafResult {
     uint8_t  valid;          /* 1 if PD buffer + calibration produced a valid measurement */
     uint8_t  edge_saturated; /* 1 if |d_min| == D_max */
-    uint8_t  subwin_used;    /* Number of valid sub-windows fused */
     uint8_t  used_ext_otp;   /* 1 if IMX800 Ext OTP (+0x3B61) was used */
-    int32_t  pd_raw_q8;      /* Raw sub-pixel disparity (256 = 1.0 PD pixel) */
-    int32_t  pd_corr_q8;     /* Zero-point corrected disparity (raw - off_map - mode_off) */
-    int32_t  dcc_q;          /* Interpolated DCC coefficient in dcc_q_format */
+    uint8_t  pad;
+    int32_t  pd_raw_q8;      /* Phase in the unit of the EEPROM offset map, Q8 */
+    int32_t  pd_corr_q8;     /* Offset - phase, Q8 */
+    int32_t  dcc_q;          /* DCC coefficient in dcc_q_format */
     uint32_t dcc_q_format;   /* Q-format shift of dcc_q */
     int32_t  delta_dac;      /* Signed defocus in VCM DAC codes (with dcc_sign applied) */
-    uint32_t conf_q10;       /* Confidence score [0..1024] */
-    uint64_t energy;         /* Horizontal gradient energy in chosen window */
-    uint32_t roi_u_q16;      /* Calibration-space normalized X [0..65536] */
-    uint32_t roi_v_q16;      /* Calibration-space normalized Y [0..65536] */
+    uint32_t conf_q10;       /* Confidence [0..1023] */
+    uint32_t conf_min;       /* Lowest usable confidence at the gain of the frame */
 } QcomCamPdafResult;
+
+/* Line buffers of the phase correlation. */
+#define QCOM_CAM_PDAF_LINE_MAX 2192U  /* Pairs per row in the 16:9 modes of IMX800 */
+typedef struct QcomCamPdafScratch {
+    uint32_t sum[2][QCOM_CAM_PDAF_LINE_MAX];
+    uint16_t gain[2][QCOM_CAM_PDAF_LINE_MAX];
+    int16_t  line[2][QCOM_CAM_PDAF_LINE_MAX];
+} QcomCamPdafScratch;
 
 typedef enum QcomCamAfPhase {
     QCOM_CAM_AF_IDLE             = 0,
@@ -445,7 +449,7 @@ typedef struct QcomCamAfState {
     uint8_t           auto_enabled;
     uint8_t           has_vcm;
     uint8_t           vcm_data_bits;       /* 10 or 12 */
-    int8_t            dcc_sign;            /* +1 or -1 (auto-verified on first move) */
+    int8_t            dcc_sign;            /* +1, or -1 after the first move of the telephoto lens raised the defocus */
     uint8_t           dcc_sign_verified;
     uint8_t           pd_iters;
     uint8_t           low_conf_frames;
@@ -457,7 +461,7 @@ typedef struct QcomCamAfState {
     uint8_t           now_active;          /* A requested focus operation is running */
     uint8_t           settle_frames;       /* Frames still exposed during a lens move or with the previous grid */
     uint8_t           rebaseline;          /* Take the next score as the locked score (window changed while locked) */
-    uint8_t           pad;
+    uint8_t           check;               /* Measure the defocus of the locked lens on the next frame */
     uint16_t          dac_max;             /* 1023 or 4095 */
     uint16_t          min_dac;             /* Honoring infinityMargin */
     uint16_t          max_dac;             /* Honoring macroMargin */
@@ -604,14 +608,17 @@ uint64_t qcom_cam_cdaf_score_raw10(const uint8_t *raw, uint32_t raw_w, uint32_t 
                                    uint32_t raw_stride, QcomCamBayerFmt fmt);
 int      qcom_cam_pdaf_compute_defocus(QcomCamSensorId id, const uint8_t *pd_buf, uint32_t pd_bytes,
                                        const QcomCamPdModeInfo *pd_mode, const QcomCamPdafCal *cal,
-                                       const QcomCamAfRoi *roi, int8_t dcc_sign,
-                                       QcomCamPdafResult *out_res);
+                                       const QcomCamAfRoi *roi, uint32_t gain_q8, int8_t dcc_sign,
+                                       QcomCamPdafScratch *scratch, QcomCamPdafResult *out_res);
+uint32_t qcom_cam_pdaf_conf_min(QcomCamSensorId id, uint32_t gain_q8);
 void     qcom_cam_af_init(QcomCamAfState *af, QcomCamSensorId id, const QcomCamEepromCal *cal);
 void     qcom_cam_af_trigger(QcomCamAfState *af);
 void     qcom_cam_af_trigger_hybrid(QcomCamAfState *af, int use_pdaf);
 void     qcom_cam_af_set_auto(QcomCamAfState *af, int auto_enable);
 /* Requested one-time focus. With continuous AF off, the lens stays where the search locks. */
 void     qcom_cam_af_start_now(QcomCamAfState *af, int use_pdaf);
+/* The client suspects a changed scene: check the focus of the locked lens and refocus only when needed. */
+void     qcom_cam_af_hint(QcomCamAfState *af, int use_pdaf);
 void     qcom_cam_af_finish_now(QcomCamAfState *af);
 int      qcom_cam_af_set_roi(QcomCamAfState *af, const QcomCamAfRoi *roi);
 int      qcom_cam_af_update_face_roi(QcomCamAfState *af, const QcomCamAfRoi *face_roi, int face_present);

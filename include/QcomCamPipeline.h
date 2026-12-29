@@ -789,6 +789,8 @@ typedef struct QcomCamAfJob {
     uint16_t              cur_dac;
     int8_t                dcc_sign;
     uint8_t               pd_valid;
+    uint32_t              gain_q8;   /* sensor gain of the frame */
+    uint32_t              time_us;   /* duration of the last computation */
     QcomCamPdafResult     pd;
 } QcomCamAfJob;
 
@@ -888,6 +890,7 @@ typedef struct QcomCamPipeline {
     QcomCamIcpCtx          icp;
 
     QcomCamAfJob           af_jobs[QCOM_CAM_ACTIVE_STREAMS];
+    QcomCamPdafScratch     pdaf_scratch;    /* one focus thread computes all jobs */
     uint32_t               af_async;
     QcomCamGyroWindowFn    gyro_fn;
     void                  *gyro_ctx;
@@ -1090,11 +1093,12 @@ int  qcom_cam_pipeline_set_af_roi(QcomCamPipeline *p, uint32_t idx, const QcomCa
 int  qcom_cam_pipeline_update_face_roi(QcomCamPipeline *p, uint32_t idx,
                                        const QcomCamAfRoi *face_roi, int face_present);
 int  qcom_cam_pipeline_trigger_af(QcomCamPipeline *p, uint32_t idx);
+int  qcom_cam_pipeline_hint_af(QcomCamPipeline *p, uint32_t idx);
 int  qcom_cam_pipeline_step_af(QcomCamPipeline *p, uint32_t idx);
 /* With af_async set the worker only queues the job of a frame. The focus thread moves it from QUEUED to
  * COMPUTING, calls af_compute without the stream lock, sets DONE and calls af_complete under the lock. The
  * PD buffer must stay allocated while the state is COMPUTING. */
-void qcom_cam_pipeline_af_compute(QcomCamAfJob *job);
+void qcom_cam_pipeline_af_compute(QcomCamPipeline *p, QcomCamAfJob *job);
 int  qcom_cam_pipeline_af_complete(QcomCamPipeline *p, uint32_t idx);
 int  qcom_cam_pipeline_set_ae_auto(QcomCamPipeline *p, uint32_t idx, int auto_enable);
 int  qcom_cam_pipeline_set_ae_lock(QcomCamPipeline *p, uint32_t idx, int lock);

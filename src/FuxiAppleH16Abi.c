@@ -3246,8 +3246,11 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
         }
         break;
     case FUXI_CISP_CMD_AF_HINT_NOW: /* 0x8413 (12 B) */
-        if (cs != NULL && ctrl->ops.trigger_af != NULL) {
-            (void)ctrl->ops.trigger_af(ctrl->ops.ctx, st);
+        /* The client sends it every 1 to 2 s while its scene monitor reports a change (CMCapture 0x1b04df97c), without a
+         * completion tag. H16ISP names the results focusNowHintFW_PDAFCorrAccSearchPosCount and
+         * focusNowHintFW_RangeRestrictedRemapSearchPos (0x24ecf21dc..0x24ecf30ec): a check by phase correlation. */
+        if (cs != NULL && ctrl->ops.hint_af != NULL) {
+            (void)ctrl->ops.hint_af(ctrl->ops.ctx, st);
         }
         break;
     case FUXI_CISP_CMD_AF_WINDOW_PARAMS: /* 0x841b (164 B): one window record at +0x08 */

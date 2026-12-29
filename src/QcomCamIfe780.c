@@ -3636,23 +3636,17 @@ uint64_t qcom_cam_ife780_parse_caf10(const QcomCamIfe780CafRoiCell *cells,
         if (y1 <= y0)    y1 = y0 + 1U;
     }
 
+    /* Energy per cell. Bits 39..61 of the first word (camera.qcom.so 0xcc431c..0xcc4370) hold a sample count that is
+     * 5000 to 9200 for cells of 58380 pixels and changes with the picture content. A mean over that count stays
+     * nearly level while the energy falls with the blur, so the count is not part of the score. */
     uint64_t sum_sq = 0ULL;
-    uint64_t px_cnt = 0ULL;
     for (uint32_t y = y0; y < y1; y++) {
         for (uint32_t x = x0; x < x1; x++) {
             const QcomCamIfe780CafRoiCell *c = &cells[y * h_num + x];
-            const uint64_t h_sat = (c->h1_meta_sum >> 63) & 1ULL;
-            const uint64_t v_sat = (c->v_meta_sum  >> 63) & 1ULL;
-            if (h_sat && v_sat) continue;
-            const uint64_t h_cnt = (c->h1_meta_sum >> 39) & 0x7FFFFFULL;
-            const uint64_t v_cnt = (c->v_meta_sum  >> 39) & 0x7FFFFFULL;
-            const uint64_t h_sq  = c->h1_sum_sq & 0xFFFFFFFFFFULL;
-            const uint64_t v_sq  = c->v_sum_sq  & 0xFFFFFFFFFFULL;
-            if (!h_sat) { sum_sq += h_sq; px_cnt += h_cnt; }
-            if (!v_sat) { sum_sq += v_sq; px_cnt += v_cnt; }
+            sum_sq += (c->h1_sum_sq & 0xFFFFFFFFFFULL) + (c->v_sum_sq & 0xFFFFFFFFFFULL);
         }
     }
-    return (px_cnt > 0ULL) ? (sum_sq / px_cnt) : sum_sq;
+    return sum_sq / ((uint64_t)(x1 - x0) * (uint64_t)(y1 - y0));
 }
 
 void qcom_cam_ife780_merge_ihist(const QcomCamIfe780IHistOutput *left,

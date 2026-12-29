@@ -786,6 +786,7 @@ typedef struct FuxiH16Ops {
     int      (*set_af_roi)(void *ctx, uint32_t stream_idx, const QcomCamAfRoi *roi);
     int      (*update_face_roi)(void *ctx, uint32_t stream_idx, const QcomCamAfRoi *roi, int present);
     int      (*trigger_af)(void *ctx, uint32_t stream_idx);
+    int      (*hint_af)(void *ctx, uint32_t stream_idx);
     int      (*capture_stills)(void *ctx, uint32_t stream_idx, const QcomCamStillFrame *frames, uint32_t count);
     int      (*frame_exposure)(void *ctx, uint32_t stream_idx, uint64_t sof_qtimer, QcomCamAePending *out);
 

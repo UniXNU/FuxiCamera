@@ -1479,7 +1479,9 @@ void afWorkerEntry(void *, wait_result_t)
             uint32_t expect = QCOM_CAM_AF_JOB_QUEUED;
             if (!__atomic_compare_exchange_n(&job.state, &expect, QCOM_CAM_AF_JOB_COMPUTING, false,
                                              __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
-            qcom_cam_pipeline_af_compute(&job);
+            const uint64_t t0 = qcom_camera_qtimer_ticks();
+            qcom_cam_pipeline_af_compute(&gCam.pipe, &job);
+            job.time_us = static_cast<uint32_t>((qcom_camera_qtimer_ticks() - t0) * 10u / 192u);
             __atomic_store_n(&job.state, QCOM_CAM_AF_JOB_DONE, __ATOMIC_RELEASE);
             IOLockLock(gCam.streamLock[i]);
             (void)qcom_cam_pipeline_af_complete(&gCam.pipe, i);
@@ -2600,6 +2602,15 @@ extern "C" int qcom_camera_trigger_af(uint32_t idx)
     return rc;
 }
 
+extern "C" int qcom_camera_hint_af(uint32_t idx)
+{
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    IOLockLock(gCam.streamLock[idx]);
+    const int rc = qcom_cam_pipeline_hint_af(&gCam.pipe, idx);
+    IOLockUnlock(gCam.streamLock[idx]);
+    return rc;
+}
+
 extern "C" int qcom_camera_capture_stills(uint32_t idx, const QcomCamStillFrame *frames, uint32_t count)
 {
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
@@ -3106,17 +3117,17 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         uint32_t pos = static_cast<uint32_t>(snprintf(out, cap,
             "st=%u live=%d phase=%u auto=%u cont=%u now=%u dac=%u hall=%u(err=%#x) inf=%u macro=%u best=%u\n"
             "roi src=%u %u,%u %ux%u score=%llu best_score=%llu locked=%llu luma=%u frames=%u\n"
-            "caf=%u pd=%u ring=%u pd_frames=%u valid=%u conf=%u raw=%d corr=%d dcc=%d delta=%d sign=%d/%u energy=%llu\n",
+            "caf=%u pd=%u ring=%u pd_frames=%u valid=%u conf=%u/%u raw=%d corr=%d dcc=%d delta=%d sign=%d/%u us=%u\n",
             st, live ? 1 : 0, static_cast<unsigned>(s.af.phase), s.af.auto_enabled, s.af.continuous, s.af.now_active,
             s.af.cur_dac, hall, herr, s.af.inf_dac, s.af.macro_dac, s.af.best_dac,
             static_cast<unsigned>(s.af.roi.source), s.af.roi.x_q16, s.af.roi.y_q16, s.af.roi.w_q16, s.af.roi.h_q16,
             static_cast<unsigned long long>(s.af.last_score), static_cast<unsigned long long>(s.af.best_score),
             static_cast<unsigned long long>(s.af.locked_score), s.last_metrics.avg_luma10, s.hw.ife_frames,
             s.hw.caf_active, s.pd_active, s.pd_ring_count, s.pd_frames,
-            s.af.last_pdaf.valid, s.af.last_pdaf.conf_q10, static_cast<int>(s.af.last_pdaf.pd_raw_q8),
+            s.af.last_pdaf.valid, s.af.last_pdaf.conf_q10, s.af.last_pdaf.conf_min, static_cast<int>(s.af.last_pdaf.pd_raw_q8),
             static_cast<int>(s.af.last_pdaf.pd_corr_q8), static_cast<int>(s.af.last_pdaf.dcc_q),
             static_cast<int>(s.af.last_pdaf.delta_dac), static_cast<int>(s.af.dcc_sign), s.af.dcc_sign_verified,
-            static_cast<unsigned long long>(s.af.last_pdaf.energy)));
+            gCam.pipe.af_jobs[st].time_us));
         if (live && s.hw.caf_active && s.hw.bufs.stats_va) {
             const auto *c = reinterpret_cast<const QcomCamIfe780CafRoiCell *>(s.hw.bufs.stats_va + QCOM_CAM_STATS_OFF_CAF10);
             for (uint32_t i = 0u; i < IFE780_CAF10_ROI_CELLS && pos + 64u < cap; i++) {

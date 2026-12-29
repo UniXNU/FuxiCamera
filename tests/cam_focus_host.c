@@ -1490,20 +1490,25 @@ static void test_hybrid_pdaf_convergence_and_rois(void)
     uint8_t *pd_buf = (uint8_t *)calloc(1U, pm_w.pd_bytes);
     assert(pd_buf != NULL);
 
-    /* Inject +3.50 px shift (+896 Q8): pd_corr = 896 - 0 - 20 = 876 Q8 (~3.42 px) -> delta_dac ≈ +103 */
+    QcomCamPdafScratch *scratch = (QcomCamPdafScratch *)calloc(1U, sizeof(*scratch));
+    assert(scratch != NULL);
+
+    const QcomCamAfRoi whole = { QCOM_CAM_AF_ROI_WINDOW, 0U, 0U, 65536U, 65536U, 1000U, 0U };
+
+    /* +3.50 columns between the pictures = phase 7.0, offset map 0 -> -7.0 * 30 DAC = -210 */
     fill_imx800_pd_2x1(pd_buf, pm_w.pd_width, pm_w.pd_height, pm_w.pd_stride, 896, 0);
     QcomCamPdafResult res;
     assert(qcom_cam_pdaf_compute_defocus(QCOM_CAM_REAR_MAIN, pd_buf, pm_w.pd_bytes,
-                                         &pm_w, wcal, NULL, 1, &res) == 0);
-    assert(res.valid == 1U && res.used_ext_otp == 1U && res.conf_q10 >= FUXI_PDAF_CONF_HIGH);
-    assert(res.pd_raw_q8 >= 864 && res.pd_raw_q8 <= 928); /* within +/- 0.125 px of +3.50 */
-    assert(res.delta_dac >= 98 && res.delta_dac <= 108);
+                                         &pm_w, wcal, &whole, 256U, 1, scratch, &res) == 0);
+    assert(res.valid == 1U && res.used_ext_otp == 1U && res.conf_q10 >= res.conf_min);
+    assert(res.pd_raw_q8 >= 1728 && res.pd_raw_q8 <= 1856);
+    assert(res.delta_dac >= -218 && res.delta_dac <= -202);
 
-    /* Blank flat wall -> low confidence (< 120), triggers CDAF fallback cleanly */
+    /* A blank wall gives no usable confidence */
     fill_imx800_pd_2x1(pd_buf, pm_w.pd_width, pm_w.pd_height, pm_w.pd_stride, 0, 1);
     assert(qcom_cam_pdaf_compute_defocus(QCOM_CAM_REAR_MAIN, pd_buf, pm_w.pd_bytes,
-                                         &pm_w, wcal, NULL, 1, &res) == 0);
-    assert(res.conf_q10 < FUXI_PDAF_CONF_MED);
+                                         &pm_w, wcal, &whole, 256U, 1, scratch, &res) == 0);
+    assert(res.conf_q10 < res.conf_min);
 
     /* 2. S5K3K1 1x8 sparse PD extraction (VC=1 DT=0x2B, 160x64 -> 160x16 L/R grid) */
     QcomCamPdafCal *tcal = (QcomCamPdafCal *)calloc(1U, sizeof(*tcal));
@@ -1531,13 +1536,13 @@ static void test_hybrid_pdaf_convergence_and_rois(void)
 
     uint8_t *tpd = (uint8_t *)calloc(1U, pm_t.pd_bytes);
     assert(tpd != NULL);
-    /* Inject -2.25 px shift (-576 Q8): pd_corr = -576 - 46 = -622 Q8 -> delta_dac ≈ -49 */
+    /* -2.25 columns = phase -18.0 -> (0.18 + 18.0) * 20 DAC = 363 */
     fill_s5k3k1_pd_1x8(tpd, pm_t.pd_width, pm_t.pd_height, pm_t.pd_stride, -576);
     assert(qcom_cam_pdaf_compute_defocus(QCOM_CAM_REAR_TELE, tpd, pm_t.pd_bytes,
-                                         &pm_t, tcal, NULL, 1, &res) == 0);
-    assert(res.valid == 1U && res.conf_q10 >= FUXI_PDAF_CONF_HIGH);
-    assert(res.pd_raw_q8 >= -608 && res.pd_raw_q8 <= -544);
-    assert(res.delta_dac >= -54 && res.delta_dac <= -44);
+                                         &pm_t, tcal, &whole, 256U, 1, scratch, &res) == 0);
+    assert(res.valid == 1U && res.conf_q10 >= res.conf_min);
+    assert(res.pd_raw_q8 >= -4864 && res.pd_raw_q8 <= -4352);
+    assert(res.delta_dac >= 344 && res.delta_dac <= 382);
 
     /* 3. Closed-loop 6-state Hybrid PDAF -> 3-point CDAF fine-verify -> LOCKED convergence! */
     QcomCamEepromCal ecal;
@@ -1557,23 +1562,23 @@ static void test_hybrid_pdaf_convergence_and_rois(void)
     uint32_t frames = 0U;
     uint16_t next_dac = af.cur_dac;
     for (; frames < 10U && af.phase != QCOM_CAM_AF_LOCKED; frames++) {
-        /* Synthesize live PD buffer whose shift matches (target_dac - cur_dac) / 30 px + mode offset */
+        /* 30 DAC per phase unit, two units per column; the phase rises with the DAC code */
         const int32_t err_dac  = target_dac - (int32_t)af.cur_dac;
-        const int32_t shift_q8 = (err_dac * 256) / 30 + pm_w.pd_offset_q8;
+        const int32_t shift_q8 = -(err_dac * 256) / 60;
         fill_imx800_pd_2x1(pd_buf, pm_w.pd_width, pm_w.pd_height, pm_w.pd_stride, shift_q8, 0);
         assert(qcom_cam_pdaf_compute_defocus(QCOM_CAM_REAR_MAIN, pd_buf, pm_w.pd_bytes,
-                                             &pm_w, wcal, &af.roi, af.dcc_sign, &res) == 0);
+                                             &pm_w, wcal, &whole, 256U, af.dcc_sign, scratch, &res) == 0);
         const uint64_t cdaf = 1000000ULL / (uint64_t)(25 + err_dac * err_dac);
         (void)qcom_cam_af_step_hybrid(&af, &res, cdaf, 256U, &next_dac);
     }
     assert(af.phase == QCOM_CAM_AF_LOCKED);
-    assert(frames <= 6U); /* 1-2 PDAF jumps + 3-pt micro-bracket verify -> fast lock! */
+    assert(frames <= 9U); /* phase-driven moves, then the three-point contrast bracket */
     assert(af.cur_dac >= (uint16_t)(target_dac - 4) && af.cur_dac <= (uint16_t)(target_dac + 4));
     assert(af.dcc_sign_verified == 1U && af.dcc_sign == 1);
 
     /* 4. Sign self-verification hook: inverted polarity flips dcc_sign to -1 cleanly */
     QcomCamAfState af_inv;
-    qcom_cam_af_init(&af_inv, QCOM_CAM_REAR_MAIN, &ecal);
+    qcom_cam_af_init(&af_inv, QCOM_CAM_REAR_TELE, &ecal);
     qcom_cam_af_trigger_hybrid(&af_inv, 1);
     QcomCamPdafResult fake_pd;
     memset(&fake_pd, 0, sizeof(fake_pd));
@@ -1581,7 +1586,7 @@ static void test_hybrid_pdaf_convergence_and_rois(void)
     fake_pd.pd_corr_q8 = 512; fake_pd.delta_dac = 60;
     assert(qcom_cam_af_step_hybrid(&af_inv, &fake_pd, 1000ULL, 256U, &next_dac) == 1);
     assert(af_inv.phase == QCOM_CAM_AF_PDAF_JUMP_2 && af_inv.dcc_sign == 1);
-    /* Moving +54 DAC INCREASED disparity from +512 to +768 -> sign inverted! */
+    /* Moving +48 DAC INCREASED disparity from +512 to +768 -> sign inverted! */
     fake_pd.pd_corr_q8 = 768; fake_pd.delta_dac = 90;
     assert(qcom_cam_af_step_hybrid(&af_inv, &fake_pd, 1000ULL, 256U, &next_dac) == 1);
     assert(af_inv.dcc_sign == -1 && af_inv.dcc_sign_verified == 1U);
@@ -1646,6 +1651,7 @@ static void test_hybrid_pdaf_convergence_and_rois(void)
     }
 
     free(tpd);
+    free(scratch);
     free(pd_buf);
     free(tcal);
     free(wcal);
