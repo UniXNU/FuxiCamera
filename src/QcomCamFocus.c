@@ -2288,16 +2288,15 @@ int qcom_cam_ae_step_unified(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256
     /* Step 2: Chromatix lux index (com.qti.stats.aecxcore.so, metering SA algorithm 001, 0x6c490..0x6c664):
      *   77.8985 * (log10(exposure / reference) + log10(target / luma)), i.e. 1.03 per step, 23.45 steps per EV.
      * exposure = time in ns * total gain. The reference is the shortest exposure of DefaultExpTable: IMX800 35627
-     * and S5K3K1 45000 are written out in aecxmetering, the other two take the first knee of the table. */
+     * and S5K3K1 45000 are written out in aecxmetering, the other two take the first knee of the table. The target is
+     * LuxSA_Target, 50 on all four sensors: the index follows the light of the scene and not the target in force. */
     uint32_t ref_ns = 0U;
     qcom_cam_chromatix_ae_exp_knee(ae->sensor_id, 0U, NULL, &ref_ns);
-    const uint32_t tgt_luma = ae->target_luma8 ? ae->target_luma8
-                                               : qcom_cam_chromatix_ae_target_luma8(ae->sensor_id, 240U, 0);
     const uint64_t exp_q8  = (((app_ns ? app_ns : 1ULL) * (uint64_t)app_gain) >> 8) * (uint64_t)app_sdg;
     const int32_t  l_luma  = (int32_t)ae_log2_q8((y_raw >= 1U) ? (uint64_t)y_raw : 1ULL);
     const int32_t  l_ratio = (int32_t)ae_log2_q8(exp_q8 ? exp_q8 : 1ULL) - 8 * 256 -
                              (int32_t)ae_log2_q8(ref_ns ? ref_ns : 1U) +
-                             (int32_t)ae_log2_q8(tgt_luma ? tgt_luma : 1U) - l_luma;
+                             (int32_t)ae_log2_q8(QCOM_CAM_AE_LUX_TARGET) - l_luma;
     int32_t lux_idx = (l_ratio * 6003) / 65536;
     if (lux_idx < 0)    lux_idx = 0;
     if (lux_idx > 1000) lux_idx = 1000;
@@ -2342,8 +2341,8 @@ int qcom_cam_ae_step_unified(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256
     uint32_t p98_eff = (uint32_t)(((uint64_t)p98_luma8 * (uint64_t)app_idg + 128ULL) >> 8);
     if (p05_eff > 255U) p05_eff = 255U;
     if (p98_eff > 255U) p98_eff = 255U;
-    const int high_contrast = (p98_eff > p05_eff + 110U) ? 1 : 0;
-    const uint32_t base_tgt = qcom_cam_chromatix_ae_target_luma8(ae->sensor_id, ae->lux_idx, high_contrast);
+    const uint32_t base_tgt = qcom_cam_chromatix_ae_target_luma8(ae->sensor_id, ae->lux_idx,
+                                                                 ae->mode_id == QCOM_CAM_MODE_STILL_2X_ISZ);
     const uint32_t ev_mult  = qcom_cam_chromatix_ev_bias_mult_q10(ae->ev_bias_q8);
     uint32_t y_tgt = (uint32_t)(((uint64_t)base_tgt * (uint64_t)ev_mult + 512ULL) >> 10);
     if (y_tgt < 6U)   y_tgt = 6U;
