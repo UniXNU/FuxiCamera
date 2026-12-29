@@ -1308,8 +1308,8 @@ class AppleH16CamIn : public IOService {
 
     /* Populate a small 79-slot V57AP META / STILL_META buffer on CPU & flush ONLY metadata bytes. */
     void fillMetaSurface(uint32_t ch, uint32_t frame_seq, bool is_still,
-                         uint16_t paired_w, uint16_t paired_h, uint16_t sec_w, uint16_t sec_h, uint64_t sof_qtimer,
-                         OSObject *surf, uint8_t *va, IOByteCount len) {
+                         uint16_t paired_w, uint16_t paired_h, uint16_t sec_w, uint16_t sec_h,
+                         const QcomCamZeroCopyTarget *target, OSObject *surf, uint8_t *va, IOByteCount len) {
         if (!surf) return;
         IOMemoryMap *tmp_map = nullptr;
         if (!va || len == 0U) {
@@ -1324,11 +1324,12 @@ class AppleH16CamIn : public IOService {
         }
         if (va && len > 0U) {
             size_t wrote = 0U;
+            const FuxiH16StillColor color = { target->tone, target->gamut, target->lux_idx, target->cct_k };
             {
                 CtrlLockGuard cg(this);
                 wrote = fuxi_h16_ctrl_fill_meta(
                     fCtrl, ch, frame_seq, is_still ? 1U : 0U,
-                    paired_w, paired_h, sec_w, sec_h, sof_qtimer, va, static_cast<size_t>(len));
+                    paired_w, paired_h, sec_w, sec_h, target->sof_qtimer, &color, va, static_cast<size_t>(len));
             }
             if (wrote > 0U) {
                 flushMetaForClient(va, static_cast<uint64_t>(wrote));
@@ -1428,7 +1429,7 @@ class AppleH16CamIn : public IOService {
         if (job.has_meta && job.meta_surface) {
             if (status == 0) {
                 fillMetaSurface(job.channel, seq, job.is_still, job.px_w, job.px_h,
-                                job.has_sec ? job.sec_w : uint16_t{0}, job.has_sec ? job.sec_h : uint16_t{0}, target->sof_qtimer,
+                                job.has_sec ? job.sec_w : uint16_t{0}, job.has_sec ? job.sec_h : uint16_t{0}, target,
                                 job.meta_surface, job.meta_va, job.meta_len);
             }
             if (job.meta_map) job.meta_map->release();

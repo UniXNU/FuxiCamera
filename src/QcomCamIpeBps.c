@@ -6,6 +6,7 @@
  * 0 B in __TEXT,__const, 0 B in __DATA_CONST,__const via QCOM_CAM_RO_DATA).
  */
 #include "QcomCamIpeBps.h"
+#include "QcomCamIfe780.h"
 #include "QcomCamIpeIqTables.h"
 #include "QcomCamIpeIqNodes.h"
 #include <string.h>
@@ -1485,12 +1486,19 @@ int qcom_cam_ipe_build_iq_blob(const QcomCamIpeIqParams *params, const QcomCamIp
         w[0x1508U / 4U] = 240U;
     }
 
-    /* LTM20 v2 (+0x1464): moduleCfg.EN (+0x00), ltmImgProcessEn (+0x18). The stripes and the firmware command
-     * lists are built for an enabled LTM; with this flag at 0 every frame ends in timeout 0xa0007. In the
-     * dark (lux index above 460) the compiled curve is neutral instead. */
+    /* LTM20 v2 (+0x1464): moduleCfg.EN (+0x00), ltmImgProcessEn (+0x18). The official stripes depend on this flag
+     * (libipebpsstriping.so gives the DS passes other outputs without LTM), so with 0 here the stripes must come from
+     * QcomCamIpeLinearStripes.h; with the others every frame ends in timeout 0xa0007. In the dark (lux index above
+     * 460) the compiled curve is neutral instead. */
     const uint32_t ltm_on = params->ltm_enable ? 1U : 0U;
     w[0x1464U / 4U] = ltm_on;
     w[0x147CU / 4U] = ltm_on;
+
+    if (params->linear) {
+        w[0x0CBCU / 4U] = 0U; /* lut2dParameters.moduleCfg.EN */
+        w[0x0CC4U / 4U] = 0U; /* chromaSupressionParameters.moduleCfg.EN */
+        w[0x0CC8U / 4U] = 0U; /* skinEnhancementParameters.moduleCfg.EN */
+    }
 
     return 0;
 }
@@ -2446,6 +2454,7 @@ typedef struct QcomCamIpeStillStripes {
 } QcomCamIpeStillStripes;
 
 #include "QcomCamIpeStillStripes.h"
+#include "QcomCamIpeLinearStripes.h"
 
 static const QcomCamIpeStillStripes *ipe_find_still_stripes(uint32_t in_w, uint32_t in_h, uint32_t out_w,
                                                             uint32_t out_h, uint32_t format)
@@ -2473,6 +2482,54 @@ static const uint16_t *ipe_unpack_record(const uint16_t *rec, const void *ref, v
     const uint32_t n = rec[0];
     for (uint32_t i = 0U; i < n; i++) h[rec[1U + 2U * i]] = rec[2U + 2U * i];
     return &rec[1U + 2U * n];
+}
+
+static const QcomCamIpeStillStripes *ipe_find_linear_stripes(uint32_t in_w, uint32_t in_h, uint32_t out_w,
+                                                             uint32_t out_h, uint32_t format, uint32_t anr_off)
+{
+    for (uint32_t i = 0U; i < QCOM_CAM_IPE_LINEAR_SIZES; i++) {
+        const QcomCamIpeStillStripes *t = &kIpeLinearStripes[anr_off ? 1U : 0U][i];
+        if (t->in_w == in_w && t->in_h == in_h && t->out_w == out_w && t->out_h == out_h && t->format == format) {
+            return t;
+        }
+    }
+    return NULL;
+}
+
+int qcom_cam_ipe_linear_supported(uint32_t in_w, uint32_t in_h, uint32_t out_w, uint32_t out_h, uint32_t format)
+{
+    return (ipe_find_linear_stripes(in_w, in_h, out_w, out_h, format, 0U) != NULL) ? 1 : 0;
+}
+
+void qcom_cam_ipe_gamma_sqrt_knots(QcomCamSensorId sensor_id, uint16_t out_knots[257])
+{
+    uint32_t lut[IFE780_GAMMA151_ENTRIES];
+    if (!out_knots) return;
+    qcom_cam_ife780_pack_gamma151_lut(sensor_id, lut);
+    /* IFE output of the ends of segment i, 12 bits */
+    #define IFE_LO(i) (lut[(i)] & 0xFFFU)
+    #define IFE_HI(i) ((lut[(i)] + (lut[(i)] >> 12)) & 0xFFFU)
+    for (uint32_t k = 0U; k < 257U; k++) {
+        /* Knot k is the 10-bit code 4k. Its light is the middle of the range the IFE curve gives this code to. */
+        const uint32_t code = 4U * k * 4095U;
+        uint32_t lo = 0U, hi = 256U << 16;
+        for (uint32_t i = 0U; i < 256U; i++) {
+            const uint32_t y0 = IFE_LO(i) * 1023U, y1 = IFE_HI(i) * 1023U;
+            if (y1 < code) lo = (i + 1U) << 16;
+            else if (y0 < code) lo = (i << 16) + (uint32_t)(((uint64_t)(code - y0) << 16) / (y1 - y0));
+        }
+        for (uint32_t i = 256U; i-- > 0U;) {
+            const uint32_t y0 = IFE_LO(i) * 1023U, y1 = IFE_HI(i) * 1023U;
+            if (y0 > code) hi = i << 16;
+            else if (y1 > code) hi = (i << 16) + (uint32_t)(((uint64_t)(code - y0) << 16) / (y1 - y0));
+        }
+        const uint64_t light_q24 = (k == 0U) ? 0ULL : (((uint64_t)lo + hi) / 2U); /* 1.0 = 256 << 16 */
+        /* 1023 x sqrt(light), rounded */
+        const uint32_t v = ((uint32_t)ipe_isqrt64((light_q24 * 1023ULL * 1023ULL) >> 22) + 1U) / 2U;
+        out_knots[k] = (uint16_t)((v > 1023U) ? 1023U : v);
+    }
+    #undef IFE_LO
+    #undef IFE_HI
 }
 
 static int ipe_unpack_still_stripes(const QcomCamStripingCfg *cfg, const QcomCamIpeStillStripes *t,
@@ -2515,7 +2572,8 @@ static int ipe_unpack_still_stripes(const QcomCamStripingCfg *cfg, const QcomCam
         uint32_t radius_cfg = 0x002E0000U | (p * 4U);
         QcomCamIpeLnrEllipse lnr;
         ipe_memzero(&lnr, sizeof(lnr));
-        const int lnr_tuned = (cfg->lnr_scale[0] != 0U && cfg->lnr_scale[1] != 0U) ? 1 : 0;
+        const int anr_on    = (cfg->linear == 0U || cfg->anr_off == 0U) ? 1 : 0;
+        const int lnr_tuned = (anr_on && cfg->lnr_scale[0] != 0U && cfg->lnr_scale[1] != 0U) ? 1 : 0;
         if (cfg->radius_by_size != 0U) {
             uint32_t r_scale = 0U, r_shift = 0U;
             const uint32_t down = 4U * (2U - p);
@@ -2540,13 +2598,15 @@ static int ipe_unpack_still_stripes(const QcomCamStripingCfg *cfg, const QcomCam
             QcomCamIpeStripingOutStripe *q = st - k;
             const uint32_t in_first = q->pixelRange[0][0];
             const uint32_t anr_off  = (in_first == 0U) ? 0U : (in_first + 6U);
-            *(uint32_t *)(void *)(q->anrStripeParams + 0x0CU) =
-                lnr_tuned ? (uint32_t)(int32_t)((((int64_t)anr_off - lnr.center_x) * lnr.step_x + 1) >> 1)
-                          : (uint32_t)(anr_base + (int32_t)anr_off * anr_step);
+            if (anr_on) {
+                *(uint32_t *)(void *)(q->anrStripeParams + 0x0CU) =
+                    lnr_tuned ? (uint32_t)(int32_t)((((int64_t)anr_off - lnr.center_x) * lnr.step_x + 1) >> 1)
+                              : (uint32_t)(anr_base + (int32_t)anr_off * anr_step);
+            }
             if (lnr_tuned) {
                 *(uint32_t *)(void *)(q->anrStripeParams + 0x1CU) = *(const uint32_t *)(const void *)(pp->anrPassParams + 0x0CU);
             }
-            *(uint32_t *)(void *)(q->asf + 0x04U)     = radius_cfg;
+            if (cfg->linear == 0U) *(uint32_t *)(void *)(q->asf + 0x04U) = radius_cfg;
             *(uint32_t *)(void *)(q->tailMid + 0x028U) = radius_cfg;
             *(uint32_t *)(void *)(q->tailMid + 0x034U) = radius_cfg;
         }
@@ -2560,8 +2620,11 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
 {
     if (!cfg || !out_buf || cfg->in_width == 0U || cfg->in_height == 0U) return -1;
     if (cfg->disp_width > cfg->in_width || cfg->disp_height > cfg->in_height) {
-        const QcomCamIpeStillStripes *t = ipe_find_still_stripes(cfg->in_width, cfg->in_height, cfg->disp_width,
-                                                                 cfg->disp_height, cfg->out_format);
+        const QcomCamIpeStillStripes *t = cfg->linear
+            ? ipe_find_linear_stripes(cfg->in_width, cfg->in_height, cfg->disp_width, cfg->disp_height,
+                                      cfg->out_format, cfg->anr_off)
+            : ipe_find_still_stripes(cfg->in_width, cfg->in_height, cfg->disp_width, cfg->disp_height,
+                                     cfg->out_format);
         if (!t || cfg->num_passes != 3U) return -4;
         return ipe_unpack_still_stripes(cfg, t, out_buf, cap_bytes, out_total_bytes, out_full_stripes);
     }

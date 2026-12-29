@@ -246,6 +246,8 @@ extern "C" {
 #define QCOM_CAM_IQ_GAMMA10           (1U << 5)  /* 10-bit GAMMA151 curve by illumination */
 #define QCOM_CAM_IQ_LNR_GEOMETRY      (1U << 6)  /* ANR radial start, step and range for the IPE input size */
 #define QCOM_CAM_IQ_ASF_GEOMETRY      (1U << 7)  /* ASF centre, radius scale and anchors for the IPE input size */
+#define QCOM_CAM_IQ_STILL_TONE_MAPPED (1U << 13) /* still frames tone mapped although iOS asks for a linear encoding */
+#define QCOM_CAM_IQ_STILL_ANR         (1U << 14) /* noise reduction on in linear still frames that ask for none */
 #define QCOM_CAM_IQ_CS_MAIN_ONLY      (1U << 12) /* chroma suppression and skin enhancement on IMX800 only */
 #define QCOM_CAM_IQ_IFE_BPCABF        (1U << 8)  /* BPCABF411: defect pixels, Bayer noise */
 #define QCOM_CAM_IQ_IFE_PDPC          (1U << 9)  /* PDPC311: phase pixels */
@@ -273,7 +275,11 @@ typedef struct QcomCamZeroCopyTarget {
     uint8_t  use_flash;
     uint16_t warm_permille;
     uint8_t  on_capture;         /* Still surface: waits for the capture command */
-    uint8_t  pad_target[7];
+    uint8_t  tone;               /* QCOM_CAM_STILL_TONE_*: asked for, after the submission what the IPE produces */
+    uint8_t  gamut;              /* QcomCamGamut, illumination and light of the matrix left to the client (tone != 0) */
+    uint8_t  pad_target;
+    uint16_t lux_idx;
+    uint16_t cct_k;
     uint64_t job_cookie;         /* Returned verbatim in completion callback */
     /* Optional simultaneous 2nd (Video) & 3rd (App/FD) outputs for Path A IPE 680 SIMO */
     uint64_t video_y_iova;
@@ -651,6 +657,10 @@ typedef struct QcomCamStreamHwState {
     QcomCamIpeIoCfg          ipe_still_cfg;
     uint8_t                  ipe_still_io_configured;
     uint8_t                  ipe_still_failed;  /* No offline handle: stills go through icp_ipe_sess */
+    uint32_t                 still_linear;      /* Still frames given to the IPE for a linear encoding */
+    uint8_t                  still_tone_req;    /* QCOM_CAM_STILL_TONE_* of the last still: asked for, produced */
+    uint8_t                  still_tone_out;
+    uint16_t                 pad_tone;
     uint32_t                 still_ipe_ok;      /* Completed still frames, failed ones, last error and time */
     uint32_t                 still_ipe_bad;
     uint32_t                 still_ipe_err;

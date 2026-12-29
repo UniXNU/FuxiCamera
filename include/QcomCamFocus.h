@@ -325,10 +325,16 @@ typedef struct QcomCamAePending {
 } QcomCamAePending;
 
 /* Exposure of one frame of a still capture (frame record of the capture command 0x025d). */
+/* Output encoding of a still frame: the ToneCurve values of the 0x0a3f records (H16ISP 0x24ec2428c), and the state of
+ * the multi-band noise reduction they ask for (+0x18 = 2, 0x24ec245ac) */
+#define QCOM_CAM_STILL_TONE_CURVE_MASK 0x03U /* 0: tone mapped, 1: square root of the linear light, 2: BT.709, 3: sRGB */
+#define QCOM_CAM_STILL_TONE_SQRT       1U
+#define QCOM_CAM_STILL_TONE_NR_OFF     0x80U
+
 typedef struct QcomCamStillFrame {
     int16_t  bias_q8;          /* EV against the running AE */
     uint8_t  manual;           /* 1: gain_q8 and time_us instead of the AE */
-    uint8_t  pad;
+    uint8_t  tone;             /* QCOM_CAM_STILL_TONE_* asked for this frame */
     uint32_t gain_q8;
     uint32_t time_us;
 } QcomCamStillFrame;

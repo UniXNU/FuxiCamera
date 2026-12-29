@@ -481,7 +481,7 @@ int main()
 
     auto *metaBuf = static_cast<uint8_t *>(calloc(1U, 128U * 1024U));
     assert(metaBuf != nullptr);
-    const size_t mw = fuxi_h16_ctrl_fill_meta(ctrl, 0U, 99U, 1U, 4096U, 3072U, 0U, 0U, 0ULL, metaBuf, 128U * 1024U);
+    const size_t mw = fuxi_h16_ctrl_fill_meta(ctrl, 0U, 99U, 1U, 4096U, 3072U, 0U, 0U, 0ULL, nullptr, metaBuf, 128U * 1024U);
     assert(mw > 0x14000U);
     const uint32_t off0  = mockGetLe32(metaBuf + 0x14U + 0U * 4U);
     const uint32_t off1  = mockGetLe32(metaBuf + 0x14U + 1U * 4U);

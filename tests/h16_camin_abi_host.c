@@ -223,7 +223,7 @@ static void test_channel_mapping_ids_and_16_fields(void)
     /* V57 scaler limits, GDC/OpticalCenter, SensorDimensions (+0x132/+0x134), ANST v2.1 (+0x13c),
      * and authentic 0x010d metadata pool IDs & sizes (+0x64/+0x68/+0x74/+0xc4/+0x108/+0x10c/+0x140/+0x144). */
     assert(rd32(cmd010d, 0x64U) == FUXI_H16_MAKE_POOL_ID(ch0, FUXI_H16_POOL_TYPE_META));
-    assert(rd32(cmd010d, 0x68U) == FUXI_H16_META_BUF_SIZE && FUXI_H16_META_BUF_SIZE == 0x16000U);
+    assert(rd32(cmd010d, 0x68U) == FUXI_H16_META_BUF_SIZE);
     assert(rd32(cmd010d, 0x74U) == 0xFFFFFFFFU);
     assert(rd32(cmd010d, 0xC4U) == FUXI_H16_MAKE_POOL_ID(ch0, FUXI_H16_POOL_TYPE_STILL_META));
     assert(rd32(cmd010d, 0x100U) == 8448U);
@@ -463,7 +463,7 @@ static void test_sensor_configs_288b_and_pools(void)
             assert(fuxi_h16_fill_ch_info_cmd(ch, 1U, 0x0800U, NULL, cmd010d, sizeof(cmd010d)) == FUXI_H16_CISP_STATUS_OK);
             assert(fuxi_h16_fill_sensor_config_cmd(ch, 0U, 1U, cmd0106, sizeof(cmd0106)) == FUXI_H16_CISP_STATUS_OK);
             const uint8_t *sc = cmd0106 + 0x10U;
-            assert(rd32(cmd010d, 0x68U) == 0x16000U);
+            assert(rd32(cmd010d, 0x68U) == FUXI_H16_META_BUF_SIZE);
             assert(rd32(cmd010d, 0x74U) == 0xFFFFFFFFU);
             assert(rd32(cmd010d, 0x10CU) == 0x4000U && rd32(cmd010d, 0x144U) == 0x4000U);
             const uint32_t ch_ids[11] = {
@@ -510,10 +510,10 @@ static void test_sensor_configs_288b_and_pools(void)
     assert(FUXI_H16_POOL_TYPE(pools[5].pool_id) == FUXI_H16_POOL_TYPE_STILL);
     assert(FUXI_H16_POOL_TYPE(pools[6].pool_id) == FUXI_H16_POOL_TYPE_STILL_META);
     assert(FUXI_H16_POOL_TYPE(pools[7].pool_id) == FUXI_H16_POOL_TYPE_SECONDARY);
-    /* Verify META / STILL_META 0x0116 geometry matches 0x010d +0x68 = 0x16000 B (5633x8, stride=11328). */
+    /* Verify META / STILL_META 0x0116 geometry holds the size of 0x010d +0x68. */
     assert(rd16((const uint8_t *)&pools[0], 0x04U) == 8U);
-    assert(rd16((const uint8_t *)&pools[0], 0x06U) == 5633U);
-    assert(rd32((const uint8_t *)&pools[0], 0x08U) == 11328U);
+    assert(rd16((const uint8_t *)&pools[0], 0x06U) == FUXI_H16_META_POOL_W);
+    assert(rd32((const uint8_t *)&pools[0], 0x08U) == FUXI_H16_META_POOL_STRIDE);
     assert(rd32((const uint8_t *)&pools[0], 0x08U) * 8U >= FUXI_H16_META_BUF_SIZE);
     /* Verify every V57AP pool type has non-zero geometry and unique pool_id per channel. */
     int saw_deghost_a = 0, saw_deghost_b = 0, saw_ltm = 0, saw_wseg = 0, saw_21 = 0, saw_aux_meta = 0;
@@ -1076,7 +1076,7 @@ static void test_ipe_upscaling_and_meta_budget(void)
     assert(mf->frame.passes[0].lineRange[QCOM_CAM_IPE_STRIPE_PORT_VIDEO_OUT][1] == 959U);
     free(sbuf);
 
-    /* P0 #2: Verify full 79-slot META fits cleanly inside FUXI_H16_META_BUF_SIZE (0x16000 B)! */
+    /* P0 #2: Verify full 79-slot META fits cleanly inside FUXI_H16_META_BUF_SIZE! */
     FuxiH16MetaSnapshot snap;
     memset(&snap, 0, sizeof(snap));
     snap.channel         = FUXI_H16_CH_REAR_WIDE;
@@ -1275,8 +1275,8 @@ static void test_multicam_sync_meta_and_0x3406(void)
     assert(m0 != NULL && m4 != NULL);
 
     for (uint32_t f = 1U; f <= 3U; ++f) {
-        assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_REAR_WIDE, f, 0U, 2304U, 1650U, 0U, 0U, 0ULL, m0, FUXI_H16_META_BUF_SIZE) > 0U);
-        assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_REAR_ULTRAWIDE, f, 0U, 2304U, 1650U, 0U, 0U, 0ULL, m4, FUXI_H16_META_BUF_SIZE) > 0U);
+        assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_REAR_WIDE, f, 0U, 2304U, 1650U, 0U, 0U, 0ULL, NULL, m0, FUXI_H16_META_BUF_SIZE) > 0U);
+        assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_REAR_ULTRAWIDE, f, 0U, 2304U, 1650U, 0U, 0U, 0ULL, NULL, m4, FUXI_H16_META_BUF_SIZE) > 0U);
         const uint8_t *s0_w = m0 + rd32(m0, 0x14U);
         const uint8_t *s0_u = m4 + rd32(m4, 0x14U);
         const uint32_t sw_w = rd32(s0_w, 0x01F8U);
@@ -1290,7 +1290,7 @@ static void test_multicam_sync_meta_and_0x3406(void)
     }
 
     /* Standalone front camera (ch2) outside sync group leaves Slot 0 +0x1F8 == 0 */
-    assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_FRONT, 1U, 0U, 1920U, 1440U, 0U, 0U, 0ULL, m0, FUXI_H16_META_BUF_SIZE) > 0U);
+    assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_FRONT, 1U, 0U, 1920U, 1440U, 0U, 0U, 0ULL, NULL, m0, FUXI_H16_META_BUF_SIZE) > 0U);
     assert(rd32(m0 + rd32(m0, 0x14U), 0x01F8U) == 0U);
 
     free(m0);
