@@ -648,16 +648,16 @@ uint32_t qcom_cam_sensor_set_exposure(const QcomCamOps *ops, QcomCamSensorId id,
                                       0x0203U, (uint16_t)(clamped & 0xFFU), 1U);
     }
     if (id == QCOM_CAM_FRONT) {
+        /* Every exposure update of the captured ov32c packets writes both exposures with the same lines */
         const uint32_t clamped = (lines > 0xFFFFFFU) ? 0xFFFFFFU : lines;
-        uint32_t err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
-                                     0x3500U, (uint16_t)((clamped >> 16) & 0xFFU), 1U);
-        if (err) return err;
-        err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
-                                     0x3501U, (uint16_t)((clamped >> 8) & 0xFFU), 1U);
-        if (err) return err;
-        err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
-                                     0x3502U, (uint16_t)(clamped & 0xFFU), 1U);
-        return err;
+        for (uint16_t base = 0x3500U; base <= 0x3540U; base = (uint16_t)(base + 0x40U)) {
+            for (uint16_t k = 0U; k < 3U; k++) {
+                const uint32_t err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, (uint16_t)(base + k),
+                                                            (uint16_t)((clamped >> (16U - 8U * k)) & 0xFFU), 1U);
+                if (err) return err;
+            }
+        }
+        return 0U;
     }
     if (id == QCOM_CAM_REAR_ULTRA) {
         const uint32_t clamped = (lines > 0xFFFFFFU) ? 0xFFFFFFU : lines;
@@ -691,12 +691,15 @@ uint32_t qcom_cam_sensor_set_gain(const QcomCamOps *ops, QcomCamSensorId id, uin
                                       0x0205U, (uint16_t)(gain_reg & 0xFFU), 1U);
     }
     if (id == QCOM_CAM_FRONT) {
-        uint32_t err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
-                                     0x3508U, (uint16_t)((gain_reg >> 8) & 0x1FU), 1U);
-        if (err) return err;
-        err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
-                                     0x3509U, (uint16_t)(gain_reg & 0xFFU), 1U);
-        return err;
+        for (uint16_t base = 0x3508U; base <= 0x3548U; base = (uint16_t)(base + 0x40U)) {
+            uint32_t err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
+                                                  base, (uint16_t)((gain_reg >> 8) & 0x1FU), 1U);
+            if (err) return err;
+            err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
+                                         (uint16_t)(base + 1U), (uint16_t)(gain_reg & 0xFFU), 1U);
+            if (err) return err;
+        }
+        return 0U;
     }
     if (id == QCOM_CAM_REAR_ULTRA) {
         const uint32_t err = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
