@@ -3148,7 +3148,21 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         bool ok = true;
         const uint32_t st = (nt >= 2) ? dbgParseU32(tok[1], &ok) : 0u;
         if (!ok || st >= QCOM_CAM_ACTIVE_STREAMS) {
-            snprintf(out, cap, "usage: af [0..3] [dac | auto | cal | points]\n");
+            snprintf(out, cap, "usage: af [0..3] [dac | auto | cal | points | near 0|1 | win]\n");
+            return 0;
+        }
+        if (nt >= 3 && strcmp(tok[2], "near") == 0) {
+            if (nt >= 4) qcom_cam_af_single_window = (dbgParseU32(tok[3], &ok) == 0u) ? 1u : 0u;
+            snprintf(out, cap, "near=%u\n", qcom_cam_af_single_window ? 0u : 1u);
+            return 0;
+        }
+        if (nt >= 3 && strcmp(tok[2], "win") == 0) {
+            const FuxiH16AfWindows &w = g_fuxi_h16_af_windows;
+            uint32_t pos = static_cast<uint32_t>(snprintf(out, cap, "ch=%u count=%u mask=%#x face=%#x\n", w.channel, w.count, w.mask, w.face));
+            for (uint32_t i = 0u; i < w.count && i < 16u && pos + 40u < cap; i++) {
+                pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%u,%u %ux%u w=%u\n", w.rect[i][0], w.rect[i][1],
+                                                      w.rect[i][2], w.rect[i][3], w.weight[i]));
+            }
             return 0;
         }
         if (nt >= 3 && strcmp(tok[2], "cal") == 0) {
@@ -3202,7 +3216,7 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             "caf=%u pd=%u ring=%u pd_frames=%u valid=%u conf=%u/%u raw=%d corr=%d dcc=%d delta=%d ref=%d sign=%d/%u us=%u\n"
             "step=%u/%u first=%u ok=%u scan n=%u best=%u pass=%u far=%u rev=%u fine=%u wait=%u noise=%u ae=%u/%u bv=%u temp=%d/%d(%u)"
             " turns=%u scene=%u/%u,%u spot=%u\n"
-            "win conf=%u near=%d far=%d multi=%u deep=%u sel=%u,%u %ux%u zero=%d retry=%u\n",
+            "win conf=%u near=%d far=%d multi=%u deep=%u sel=%u,%u %ux%u zero=%d retry=%u conflict=%u\n",
             st, live ? 1 : 0, static_cast<unsigned>(s.af.phase), s.af.auto_enabled, s.af.continuous, s.af.now_active,
             s.af.cur_dac, hall, herr, s.af.inf_dac, s.af.macro_dac, s.af.best_dac,
             qcom_cam_af_distance_cm_q8(&s.af, s.af.cur_dac) / 256u,
@@ -3222,7 +3236,7 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             s.af.scene_cnt, s.af.spotlight,
             s.af.last_pdaf.win_conf, s.af.last_pdaf.near_steps, s.af.last_pdaf.far_steps, s.af.last_pdaf.multi_depth,
             s.af.last_pdaf.deep_frames, s.af.last_pdaf.win_x_q16, s.af.last_pdaf.win_y_q16, s.af.last_pdaf.win_w_q16,
-            s.af.last_pdaf.win_h_q16, static_cast<int>(s.af.verify_zero_dac), s.af.ref_retry));
+            s.af.last_pdaf.win_h_q16, static_cast<int>(s.af.verify_zero_dac), s.af.ref_retry, s.af.pd_conflict));
         for (uint32_t i = 0u; i < s.af.scan.n && pos + 48u < cap; i++) {
             pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%u:%llu/%u%s", s.af.scan.step[i],
                 static_cast<unsigned long long>(s.af.scan.fv[i]), s.af.scan.trend[i],

@@ -542,6 +542,10 @@ typedef struct QcomCamAfState {
     uint8_t           verify_wait;         /* The contrast check waits for the exposure */
     uint8_t           verify_unsettled;    /* The exposure was changing during the contrast check */
     uint8_t           ref_retry;           /* Scene or exposure changed during the check: 1 until the next lock */
+    uint8_t           verify_edge;         /* The climb has reached the end of its range */
+    uint8_t           pd_conflict;         /* Phase and contrast of the lock name different positions */
+    uint8_t           pd_run;              /* Entries of pd_track */
+    int16_t           pd_track[8];         /* Defocus of the last confident measurements of the locked lens */
     int32_t           verify_zero_dac;     /* Lens position of zero phase at the start of the check, below 0 without one */
     uint32_t          verify_x_q16;        /* Window of that phase; a width of 0 stands for the region */
     uint32_t          verify_y_q16;
@@ -549,6 +553,8 @@ typedef struct QcomCamAfState {
     uint32_t          verify_h_q16;
     uint8_t           pd_ref_wait;         /* Measurements left for the phase reference of the lock */
     int32_t           pd_ref_dac;          /* Defocus reported by the phase at the contrast peak */
+    uint8_t           pd_ref_ok;           /* pd_ref_dac holds for the searches that follow the lock */
+    uint8_t           refocus;             /* The search follows a defocus of the locked lens */
     uint64_t          verify_scores[3];
     uint64_t          best_score;
     uint64_t          locked_score;
@@ -714,6 +720,17 @@ int      qcom_cam_pdaf_compute_defocus(QcomCamSensorId id, const uint8_t *pd_buf
 uint32_t qcom_cam_pdaf_conf_min(QcomCamSensorId id, uint32_t gain_q8);
 /* The same over the focus region of af: one window, or the nearest one of a grid when the region holds several
  * distances. out_res carries the result of the previous frame in. */
+/* Focus windows of the last 0x841b or 0x841c as the client sent them, for camdbg af 0 win */
+typedef struct FuxiH16AfWindows {
+    uint16_t channel;
+    uint16_t count;
+    uint16_t face;             /* Window that follows the largest face, 0xffff for none */
+    uint16_t mask;
+    uint16_t rect[16][4];      /* x, y, width, height in thousandths */
+    uint8_t  weight[16];
+} FuxiH16AfWindows;
+extern FuxiH16AfWindows g_fuxi_h16_af_windows;
+extern uint32_t qcom_cam_af_single_window; /* camdbg af 0 near: 1 measures the whole region only */
 int      qcom_cam_pdaf_measure(const QcomCamAfState *af, const uint8_t *pd_buf, uint32_t pd_bytes,
                                const QcomCamPdModeInfo *pd_mode, const QcomCamPdafCal *cal,
                                const QcomCamAfRoi *roi, uint32_t gain_q8, int8_t dcc_sign, uint16_t cur_dac,

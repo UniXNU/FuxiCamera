@@ -3253,6 +3253,10 @@ static const AfTuning kAfTele QCOM_CAM_RO_DATA = {
 #define AF_STABLE_RANGE    45U /* PDAF 0x160: spread of the last three measurements of a steady scene, 0x65750 */
 #define AF_STABLE_CNT      3U
 #define AF_ZERO_TOLERANCE  35  /* PdafHuntingPrevent: lens steps between two focus targets, 0x5ec34 */
+#define AF_TRACK_CNT       8U  /* PDStableCheckControl, 0x7e0b0: frames, their range in lens steps, lowest confidence */
+#define AF_TRACK_RANGE     50
+#define AF_TRACK_CONF      366U
+#define AF_TRACK_SCENE_Q8  1510U /* and the scene change of 5.9 it needs */
 #define AF_SCENE_HIGH_CNT  2U  /* CAF_SADR monitor */
 #define AF_SCENE_LOW_CNT   20U
 #define AF_AE_LUMA         5U  /* WaitAECAdvanceControl, 0x9b890 */
@@ -3331,6 +3335,9 @@ static int32_t af_threshold_dac(const QcomCamAfState *af, uint32_t base)
 #define AF_DEEP_CNT        5U
 #define AF_BEYOND_FAR      100    /* BoundaryErrorDefocusCheckControl: steps behind the far end, 0x7bb80 */
 
+uint32_t qcom_cam_af_single_window;
+FuxiH16AfWindows g_fuxi_h16_af_windows;
+
 static uint32_t af_grid_side(const QcomCamAfRoi *roi, uint32_t size_q16)
 {
     if (roi->source != QCOM_CAM_AF_ROI_TOUCH) return AF_GRID;
@@ -3361,7 +3368,10 @@ int qcom_cam_pdaf_measure(const QcomCamAfState *af, const uint8_t *pd_buf, uint3
     const uint32_t was_deep  = out_res->deep_frames;
     const int rc = qcom_cam_pdaf_compute_defocus(af->sensor_id, pd_buf, pd_bytes, pd_mode, cal, roi, gain_q8, dcc_sign,
                                                  scratch, out_res);
-    if (rc != 0 || af->sensor_id != QCOM_CAM_REAR_MAIN || roi->source == QCOM_CAM_AF_ROI_FACE) return rc;
+    if (rc != 0 || af->sensor_id != QCOM_CAM_REAR_MAIN || roi->source == QCOM_CAM_AF_ROI_FACE ||
+        qcom_cam_af_single_window) {
+        return rc;
+    }
 
     QcomCamAfRoi region;
     af_sanitize_roi(roi, &region);
@@ -3771,6 +3781,10 @@ static void af_lock(QcomCamAfState *af, uint16_t dac, uint64_t score)
     af->pd_retrigger_frames = 0U;
     af->pd_hist_cnt         = 0U;
     af->pd_ref_dac          = 0;
+    af->pd_ref_ok           = 0U;
+    af->refocus             = 0U;
+    af->pd_conflict         = 0U;
+    af->pd_run              = 0U;
     af->pd_ref_wait         = (score > 0ULL) ? AF_STABLE_CNT : 0U;
     af->scene_ref_valid     = 0U;
     af->scene_hold          = 0U;
@@ -4071,6 +4085,7 @@ void qcom_cam_af_trigger_hybrid(QcomCamAfState *af, int use_pdaf)
     af->prev_pd_corr_q8     = 0;
     af->prev_defocus        = 0;
     af->verify_zero_dac     = -1;
+    af->refocus             = 0U;
 }
 
 void qcom_cam_af_set_auto(QcomCamAfState *af, int auto_enable)
@@ -4228,6 +4243,22 @@ static uint64_t af_window_score(const QcomCamAfState *af, uint64_t region_score)
     return (sum > 0ULL) ? sum : region_score;
 }
 
+/* The contrast check looks for the peak within the distance at which phase and contrast count as different targets.
+ * Beyond it lies another object, and the phase decides (the official phase search ends without a check, 0x7ea7c). */
+static uint16_t af_climb_to(QcomCamAfState *af, uint16_t from)
+{
+    const int32_t tol = af_steps_to_dac(af, AF_ZERO_TOLERANCE);
+    int32_t to = (int32_t)from + af->verify_step;
+    if (to >= af->verify_zero_dac + tol) {
+        to = af->verify_zero_dac + tol;
+        af->verify_edge = 1U;
+    } else if (to <= af->verify_zero_dac - tol) {
+        to = af->verify_zero_dac - tol;
+        af->verify_edge = 1U;
+    }
+    return af_clamp_dac(af, to);
+}
+
 static void af_enter_fine_verify(QcomCamAfState *af, uint16_t center_dac, int32_t verify_step,
                                  uint64_t cur_cdaf_score, int already_at_center)
 {
@@ -4237,6 +4268,7 @@ static void af_enter_fine_verify(QcomCamAfState *af, uint16_t center_dac, int32_
     af->ae_luma_cnt  = 0U;
     af->ae_wait_cnt  = 0U;
     af->ae_ready_cnt = 0U;
+    af->verify_edge      = 0U;
     if (af->verify_wait) already_at_center = 0;
     af->verify_dacs[0] = center_dac;
     af->verify_dacs[1] = af_clamp_dac(af, (int32_t)center_dac - verify_step);
@@ -4253,6 +4285,29 @@ static void af_enter_fine_verify(QcomCamAfState *af, uint16_t center_dac, int32_
         af->verify_idx       = 0U;
         af->cur_dac          = af->verify_dacs[0];
     }
+}
+
+/* With phase and contrast at odds a defocus starts a search only in a changed scene with a steady phase
+ * (af_pdaf_monitor, com.qti.stats.haf.so 0x68740..0x687c8; af_pdaf_pd_stable_check, 0x7e0b0) */
+static int af_refocus_allowed(const QcomCamAfState *af)
+{
+    if (!af->pd_conflict) return 1;
+    if (af->scene_diff_q8 < AF_TRACK_SCENE_Q8 || af->pd_run < AF_TRACK_CNT) return 0;
+    int32_t lo = af->pd_track[0], hi = lo;
+    for (uint32_t i = 1U; i < AF_TRACK_CNT; i++) {
+        if (af->pd_track[i] < lo) lo = af->pd_track[i];
+        if (af->pd_track[i] > hi) hi = af->pd_track[i];
+    }
+    return (af_dac_to_steps(af, hi - lo) <= AF_TRACK_RANGE) ? 1 : 0;
+}
+
+/* The main camera refocuses by phase alone, as the official library does in every search (PDAF 0x13c is 0, 0x7ea7c), with
+ * the offset the contrast check of the lock has found. */
+static void af_refocus(QcomCamAfState *af)
+{
+    const uint8_t keep = (af->sensor_id == QCOM_CAM_REAR_MAIN && af->pd_ref_ok) ? 1U : 0U;
+    qcom_cam_af_trigger_hybrid(af, 1);
+    af->refocus = keep;
 }
 
 int qcom_cam_af_step(QcomCamAfState *af, uint64_t score, uint16_t *out_next_dac)
@@ -4311,7 +4366,7 @@ int qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
             return 0;
         }
         af->low_conf_frames = 0U;
-        int32_t d = pd->delta_dac;
+        int32_t d = pd->delta_dac - (af->refocus ? af->pd_ref_dac : 0);
 
         /* Sign self-verification hook (spec §4.2 step 3) */
         if (!af->dcc_sign_verified && af->prev_moved_dac != 0 && iabs32(af->prev_pd_corr_q8) >= 64) {
@@ -4346,6 +4401,17 @@ int qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
         const uint16_t prev = af->cur_dac;
         if (iabs32(d) < af_threshold_dac(af, t->focus_base)) {
             const uint16_t tgt = af_clamp_dac(af, (int32_t)prev + d);
+            if (af->refocus) {
+                /* A search that begins in focus leaves the lens alone (0x7e680) */
+                const int32_t ref = af->pd_ref_dac;
+                af_lock(af, (af->prev_moved_dac != 0) ? tgt : prev, cdaf_score);
+                af->lock_ok     = 1U;
+                af->pd_ref_wait = 0U;
+                af->pd_ref_dac  = ref;
+                af->pd_ref_ok   = 1U;
+                if (out_next_dac) *out_next_dac = af->cur_dac;
+                return (af->cur_dac != prev) ? 1 : 0;
+            }
             af->verify_zero_dac = (int32_t)prev + d;
             af->verify_x_q16    = pd->win_x_q16;
             af->verify_y_q16    = pd->win_y_q16;
@@ -4389,7 +4455,7 @@ int qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
                 af->verify_step      = (int16_t)((up == 2U) ? w : -w);
                 af->verify_dacs[1]   = top;
                 af->verify_scores[1] = top_s;
-                af->verify_dacs[2]   = af_clamp_dac(af, (int32_t)top + af->verify_step);
+                af->verify_dacs[2]   = af_climb_to(af, top);
                 af->verify_idx       = 3U;
                 if (af->verify_dacs[2] == top) af_lock(af, top, top_s);
                 else af->cur_dac = af->verify_dacs[2];
@@ -4404,9 +4470,14 @@ int qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
             af->verify_scores[0] = af->verify_scores[1];
             af->verify_dacs[1]   = af->verify_dacs[2];
             af->verify_scores[1] = cdaf_score;
-            af->verify_dacs[2]   = af_clamp_dac(af, (int32_t)af->verify_dacs[1] + af->verify_step);
-            if (af->verify_dacs[2] == af->verify_dacs[1]) af_lock(af, af->verify_dacs[1], cdaf_score);
-            else af->cur_dac = af->verify_dacs[2];
+            if (af->verify_edge) {
+                af_lock(af, af->verify_dacs[1], cdaf_score);
+                af->pd_conflict = 1U;
+            } else {
+                af->verify_dacs[2] = af_climb_to(af, af->verify_dacs[1]);
+                if (af->verify_dacs[2] == af->verify_dacs[1]) af_lock(af, af->verify_dacs[1], cdaf_score);
+                else af->cur_dac = af->verify_dacs[2];
+            }
         } else {
             af->verify_scores[2] = cdaf_score;
             af_lock(af, af_clamp_dac(af, af_parabola_peak(af->verify_dacs, af->verify_scores)), af->verify_scores[1]);
@@ -4432,6 +4503,8 @@ int qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
             const int moved = iabs32(zero - af->verify_zero_dac) > af_steps_to_dac(af, AF_ZERO_TOLERANCE);
             af->ref_retry = (!af->ref_retry && af->pd_hist_cnt > 0U && af->verify_zero_dac >= 0 &&
                              (moved || af->verify_unsettled)) ? 1U : 0U;
+            af->pd_ref_ok = (af->pd_hist_cnt == AF_STABLE_CNT && !af->ref_retry && !af->pd_conflict &&
+                             af->verify_zero_dac >= 0) ? 1U : 0U;
             af->pd_hist_cnt = 0U;
         }
         return 0;
@@ -4451,9 +4524,16 @@ int qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
         if (af->pd_hist_cnt < AF_STABLE_CNT) af->pd_hist_cnt++;
         const int32_t a = af->pd_hist[0], b = (af->pd_hist_cnt > 1U) ? af->pd_hist[1] : a;
         const int32_t c = (af->pd_hist_cnt > 2U) ? af->pd_hist[2] : b;
+        if (pd->conf_q10 < AF_TRACK_CONF) {
+            af->pd_run = 0U;
+        } else {
+            for (uint32_t i = AF_TRACK_CNT - 1U; i > 0U; i--) af->pd_track[i] = af->pd_track[i - 1U];
+            af->pd_track[0] = (int16_t)a;
+            if (af->pd_run < AF_TRACK_CNT) af->pd_run++;
+        }
         if (af->check) {
             af->check = 0U;
-            if (iabs32(a - af->pd_ref_dac) > limit) qcom_cam_af_trigger_hybrid(af, 1);
+            if (iabs32(a - af->pd_ref_dac) > limit && af_refocus_allowed(af)) af_refocus(af);
             return 0;
         }
         if (iabs32((a + b) / 2 - af->pd_ref_dac) <= limit) {
@@ -4465,8 +4545,9 @@ int qcom_cam_af_step_hybrid(QcomCamAfState *af, const QcomCamPdafResult *pd,
         const int32_t lo = (a < b) ? ((a < c) ? a : c) : ((b < c) ? b : c);
         const int32_t hi = (a > b) ? ((a > c) ? a : c) : ((b > c) ? b : c);
         const int32_t range = af_steps_to_dac(af, (int32_t)(AF_STABLE_RANGE * af_noise_pct(af) / 100U));
-        if (af->pd_retrigger_frames >= AF_REFOCUS_CNT && af->pd_hist_cnt >= AF_STABLE_CNT && hi - lo < range) {
-            qcom_cam_af_trigger_hybrid(af, 1);
+        if (af->pd_retrigger_frames >= AF_REFOCUS_CNT && af->pd_hist_cnt >= AF_STABLE_CNT && hi - lo < range &&
+            af_refocus_allowed(af)) {
+            af_refocus(af);
         }
         return 0;
     }
