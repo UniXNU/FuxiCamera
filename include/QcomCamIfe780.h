@@ -809,7 +809,10 @@ int      qcom_cam_ife780_lsc421_scale(const uint32_t mesh_q16[4][FUXI_EEPROM_LSC
                                       const QcomCamLscWindow *win,
                                       int32_t ext[QCOM_CAM_LSC_EXT_H][QCOM_CAM_LSC_EXT_W],
                                       QcomCamLscTable *out);
-void     qcom_cam_ife780_pack_gamma151_lut(QcomCamSensorId sensor_id,
+/* Curve of the IFE GAMMA151 */
+#define QCOM_CAM_IFE_GAMMA_DISPLAY    0U /* 8-bit gamma15_ipe_v2 */
+#define QCOM_CAM_IFE_GAMMA_OFFICIAL   1U /* gamma15_ife_v2, which the reverse gamma of LTM201 undoes */
+void     qcom_cam_ife780_pack_gamma151_lut(QcomCamSensorId sensor_id, uint32_t curve,
                                            uint32_t out_lut[IFE780_GAMMA151_ENTRIES]);
 void     qcom_cam_ife780_pack_gamma151_linear_lut(uint32_t out_lut[IFE780_GAMMA151_ENTRIES]);
 void     qcom_cam_ife780_pack_uvgamma101_lut(uint32_t out_lut[IFE780_UVGAMMA101_ENTRIES]);

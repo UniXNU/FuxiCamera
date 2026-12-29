@@ -347,6 +347,8 @@ void                qcom_cam_isp_gamma_knots(QcomCamSensorId id, QcomCamTransfer
                                              uint16_t out_knots[257]);
 void                qcom_cam_isp_interp_ccm_q12(QcomCamSensorId id, uint32_t cct_k, int16_t out_ccm_q12[9]);
 const uint8_t      *qcom_cam_isp_sensor_gamma_lut(QcomCamSensorId id); /* 257-knot Chromatix curve */
+/* 257 knots of gamma15_ife_v2, 0..4095 */
+const uint16_t     *qcom_cam_isp_ife_gamma_knots(QcomCamSensorId id);
 QcomCamIspTransform qcom_cam_isp_mode_transform(const QcomCamSensorModeDesc *m, int allow_front_mirror);
 
 /* Chromatix AE table query accessors (single RO copy in QcomCamIsp.o __DATA,__firmware) */

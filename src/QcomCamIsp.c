@@ -205,6 +205,11 @@ const uint8_t *qcom_cam_isp_sensor_gamma_lut(QcomCamSensorId id)
     return kChromatixGamma[sensor_idx(id)];
 }
 
+const uint16_t *qcom_cam_isp_ife_gamma_knots(QcomCamSensorId id)
+{
+    return kChromatixIfeGamma[(id == QCOM_CAM_FRONT) ? 1U : 0U];
+}
+
 uint32_t qcom_cam_isp_bls12_threshold14(QcomCamSensorId id)
 {
     return kChromatixBls[sensor_idx(id)].bls12_ceiling_14b;

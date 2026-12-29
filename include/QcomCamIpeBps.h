@@ -729,6 +729,7 @@ typedef struct QcomCamStripingCfg {
     uint8_t  radius_by_size;  /* ASF radius scale: 1 = from the output size, 0 = the 1920x1440 capture */
     uint8_t  linear;          /* Stripes with LTM and ASF off (QcomCamIpeLinearStripes.h) */
     uint8_t  anr_off;         /* with linear: noise reduction off as well */
+    uint8_t  hnr;             /* HNR111 on: three passes only */
 } QcomCamStripingCfg;
 
 /* ============================================================================
@@ -753,12 +754,16 @@ typedef enum QcomCamIpeIqTableId {
     QCOM_CAM_IPE_IQ_LNR       = 4, /* gain; radial scale x, y */
     QCOM_CAM_IPE_IQ_2DLUT     = 5, /* illumination and colour temperature; 22 LUTs */
     QCOM_CAM_IPE_IQ_LTM_LUT   = 6, /* illumination; 3 x 7 LUTs, Full, DS4, DS16 */
+    QCOM_CAM_IPE_IQ_HNR_REGS  = 7, /* gain; 70 CDM words, 0x10268..0x1038f */
+    QCOM_CAM_IPE_IQ_HNR_LUT   = 8, /* gain; 10 LUTs */
     QCOM_CAM_IPE_IQ_TABLE_COUNT
 } QcomCamIpeIqTableId;
 
 #define QCOM_CAM_IPE_ANR_REGS_WORDS   375U
 #define QCOM_CAM_IPE_ANR_LUT_BYTES    480U
 #define QCOM_CAM_IPE_ASF_REGS_WORDS   112U
+#define QCOM_CAM_IPE_HNR_REGS_WORDS   70U
+#define QCOM_CAM_IPE_HNR_LUT_BYTES    792U
 #define QCOM_CAM_IPE_ASF_LUT_BYTES    8580U
 #define QCOM_CAM_IPE_2DLUT_BYTES      4224U
 #define QCOM_CAM_IPE_LTM_LUT_BYTES    1504U
@@ -870,6 +875,8 @@ void     qcom_cam_ipe_radius_scale(uint32_t w, uint32_t h, uint32_t *out_scale, 
 void     qcom_cam_ipe_asf_geometry(QcomCamSensorId sensor_id, uint32_t w, uint32_t h, uint32_t *asf_regs);
 void     qcom_cam_ipe_lnr_ellipse(uint32_t w, uint32_t h, uint32_t scale_x, uint32_t scale_y,
                                   QcomCamIpeLnrEllipse *out);
+/* Registers and IQ settings of HNR111 for an input of w x h; hnr_regs is the block of QCOM_CAM_IPE_IQ_HNR_REGS */
+void     qcom_cam_ipe_hnr_setup(uint32_t w, uint32_t h, uint32_t *hnr_regs, QcomCamIpeIqSettingsBlob *blob);
 void     qcom_cam_ipe_iq_blob_lnr(uint32_t w, uint32_t h, uint32_t lnr_scale_x, uint32_t lnr_scale_y,
                                   QcomCamIpeIqSettingsBlob *blob);
 void     qcom_cam_ipe_iq_blob_anr_bypass(QcomCamSensorId sensor_id, QcomCamIpeIqSettingsBlob *blob);
@@ -884,8 +891,8 @@ int      qcom_cam_ipe_build_config_io(const QcomCamIpeMultiOutCfg *cfg, QcomCamI
 int      qcom_cam_ipe_output_supported(uint32_t in_w, uint32_t in_h, uint32_t out_w, uint32_t out_h, uint32_t format);
 /* 1 when the same surface can be filled with LTM and ASF off, which linear still frames need */
 int      qcom_cam_ipe_linear_supported(uint32_t in_w, uint32_t in_h, uint32_t out_w, uint32_t out_h, uint32_t format);
-/* GAMMA151 knots from the curve of the IFE (qcom_cam_ife780_pack_gamma151_lut) to QCOM_CAM_STILL_TONE_* of the light */
-void     qcom_cam_ipe_tone_knots(QcomCamSensorId sensor_id, uint32_t curve, uint16_t out_knots[257]);
+/* GAMMA151 knots from the curve of the IFE (QCOM_CAM_IFE_GAMMA_*) to QCOM_CAM_STILL_TONE_* of the light */
+void     qcom_cam_ipe_tone_knots(QcomCamSensorId sensor_id, uint32_t ife_gamma, uint32_t curve, uint16_t out_knots[257]);
 /* Changes the captured CV12 block (BT.601, full range) to the matrix of the encoding */
 void     qcom_cam_ipe_tone_cv12(uint32_t curve, uint32_t regs[9]);
 int      qcom_cam_ipe_build_iq_blob(const QcomCamIpeIqParams *params, const QcomCamIpeMultiOutCfg *mo,

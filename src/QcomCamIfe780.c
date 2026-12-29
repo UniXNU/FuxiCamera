@@ -1192,10 +1192,18 @@ int qcom_cam_ife780_lsc421_scale(const uint32_t mesh_q16[4][FUXI_EEPROM_LSC_NODE
     return 0;
 }
 
-void qcom_cam_ife780_pack_gamma151_lut(QcomCamSensorId sensor_id,
+void qcom_cam_ife780_pack_gamma151_lut(QcomCamSensorId sensor_id, uint32_t curve,
                                        uint32_t out_lut[IFE780_GAMMA151_ENTRIES])
 {
     if (!out_lut) return;
+    if (curve == QCOM_CAM_IFE_GAMMA_OFFICIAL) {
+        /* Gamma151Setting::CalculateHWSetting 0x1022ac0 at contrast level 5 */
+        const uint16_t *k = qcom_cam_isp_ife_gamma_knots(sensor_id);
+        for (uint32_t i = 0U; i < IFE780_GAMMA151_ENTRIES; i++) {
+            out_lut[i] = (uint32_t)k[i] | (((uint32_t)(k[i + 1U] - k[i]) & 0xFFFU) << 12);
+        }
+        return;
+    }
     const uint8_t *g257 = qcom_cam_isp_sensor_gamma_lut(sensor_id);
     /* Scale 8-bit 257-knot Chromatix curve to Titan 780 12-bit internal domain [0..4095],
      * packing word[i] = ((delta & 0xFFF) << 12) | (y[i] & 0xFFF) per Gamma15Setting (0xfaf470).

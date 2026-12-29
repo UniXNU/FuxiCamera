@@ -478,8 +478,8 @@ static void pipeline_update_lsc(QcomCamPipeline *p, uint32_t idx, int force)
 
 static void pipeline_pack_stream_luts(QcomCamPipeline *p, uint32_t idx)
 {
-    QcomCamStreamState         *s  = &p->streams[idx];
-    const QcomCamStreamHwState *hw = &s->hw;
+    QcomCamStreamState   *s  = &p->streams[idx];
+    QcomCamStreamHwState *hw = &s->hw;
     if (!hw->bufs.lut_va || hw->bufs.lut_bytes < QCOM_CAM_LUT_SLAB_BYTES) return;
 
     uint32_t *grr  = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_LSC_GRR / 4U);
@@ -494,7 +494,9 @@ static void pipeline_pack_stream_luts(QcomCamPipeline *p, uint32_t idx)
     uint32_t *gam_r = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_R / 4U);
     uint32_t *gam_g = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_G / 4U);
     uint32_t *gam_b = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_B / 4U);
-    qcom_cam_ife780_pack_gamma151_lut(s->sensor_id, gam_r);
+    hw->ife_gamma = ((__atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE) & QCOM_CAM_IQ_IFE_GAMMA) != 0U)
+                        ? QCOM_CAM_IFE_GAMMA_OFFICIAL : QCOM_CAM_IFE_GAMMA_DISPLAY;
+    qcom_cam_ife780_pack_gamma151_lut(s->sensor_id, hw->ife_gamma, gam_r);
     memcpy(gam_g, gam_r, IFE780_GAMMA151_DMI_BYTES);
     memcpy(gam_b, gam_r, IFE780_GAMMA151_DMI_BYTES);
     pipe_zero(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_IHIST_ZERO / 4U), 1024U);
@@ -2048,7 +2050,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         uint16_t knots[257];
         const QcomCamTransfer transfer = (QcomCamTransfer)s->isp_cfg.color.transfer;
         if (linear) {
-            qcom_cam_ipe_tone_knots(s->sensor_id, curve, knots);
+            qcom_cam_ipe_tone_knots(s->sensor_id, hw->ife_gamma, curve, knots);
         } else if (transfer != QCOM_CAM_TRANSFER_SDR ||
             (__atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE) & QCOM_CAM_IQ_GAMMA10) != 0U) {
             qcom_cam_isp_gamma_knots(s->sensor_id, transfer, s->ae.lux_idx, knots);
@@ -2207,6 +2209,24 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         }
         n_pst = 4U;
     }
+    /* HNR: registers in front of the generic program of PreLtm, LUTs as program 0x16. Its stripes are wider, so the
+     * stored splits of enlarged and linear still frames stay without it. */
+    uint32_t hnr_regs[QCOM_CAM_IPE_HNR_REGS_WORDS];
+    const int hnr_on = ((iqf & QCOM_CAM_IQ_HNR) != 0U && !linear && !enlarge && !min_iq &&
+                        (dbgf_ipe & QCOM_CAM_DBG_IPE_4PASS) == 0U &&
+                        qcom_cam_ipe_iq_copy(s->sensor_id, QCOM_CAM_IPE_IQ_HNR_REGS, gain_node, hnr_regs,
+                                             QCOM_CAM_IPE_HNR_REGS_WORDS) != 0U &&
+                        qcom_cam_ipe_iq_copy(s->sensor_id, QCOM_CAM_IPE_IQ_HNR_LUT, gain_node,
+                                             (uint32_t *)(void *)(dmi_va + QCOM_CAM_IPE_DMI_OFF_HNR),
+                                             QCOM_CAM_IPE_HNR_LUT_BYTES / 4U) != 0U) ? 1 : 0;
+    if (hnr_on) {
+        static const uint8_t kHnrLen[10] QCOM_CAM_RO_DATA = { 132U, 68U, 68U, 68U, 68U, 68U, 128U, 32U, 128U, 32U };
+        uint32_t off = QCOM_CAM_IPE_DMI_OFF_HNR;
+        for (uint32_t i = 0U; i < 10U; i++) {
+            PIPE_DMI(0x0180U, i, 0x10208U, i + 1U, off, kHnrLen[i]);
+            off += kHnrLen[i];
+        }
+    }
     #undef PIPE_DMI
     /* Write CDMProgramArray entries via typed 24-byte QcomCamIcpCdmProgram (DIE 0x257c4)!
      * NOTE: Prior idx*3U wrote 12 B stride (corrupting half-structs and leaving programType=0,
@@ -2224,8 +2244,13 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     } while (0)
     const uint32_t ltm_prog = linear ? QCOM_CAM_ICP_PROG_SKIP : QCOM_CAM_ICP_PROG_GENERIC;
     const uint32_t anr_prog = anr_off ? QCOM_CAM_ICP_PROG_SKIP : 0x42U;
-    PIPE_SET_CDM_PROG(0x0100U, 2U, 0U, bl_iova + 0x0000U, (uint32_t)sizeof(kFuxiIpePre0),   QCOM_CAM_ICP_PROG_GENERIC);
-    PIPE_SET_CDM_PROG(0x0100U, 2U, 1U, bl_iova + 0x0200U, (uint32_t)sizeof(kFuxiIpePre2),   QCOM_CAM_ICP_PROG_SKIP);
+    PIPE_SET_CDM_PROG(0x0100U, 2U, 0U, bl_iova + 0x0000U,
+                      (uint32_t)(sizeof(kFuxiIpePre0) + (hnr_on ? sizeof(hnr_regs) : 0U)), QCOM_CAM_ICP_PROG_GENERIC);
+    if (hnr_on) {
+        PIPE_SET_CDM_PROG(0x0100U, 2U, 1U, bl_iova + 0x0180U, 10U * 12U, QCOM_CAM_ICP_PROG_IPE_HNR_LUT);
+    } else {
+        PIPE_SET_CDM_PROG(0x0100U, 2U, 1U, bl_iova + 0x0200U, (uint32_t)sizeof(kFuxiIpePre2), QCOM_CAM_ICP_PROG_SKIP);
+    }
     PIPE_SET_CDM_PROG(0x0198U, n_pst, 0U, bl_iova + 0x0400U, (uint32_t)sizeof(kFuxiIpePst0),   QCOM_CAM_ICP_PROG_GENERIC);
     PIPE_SET_CDM_PROG(0x0198U, n_pst, 1U, bl_iova + 0x0A00U, pst2_bytes,
                       (dbgf2 & QCOM_CAM_DBG2_SKIP_PST24) ? QCOM_CAM_ICP_PROG_SKIP : 0x12U);
@@ -2283,6 +2308,11 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         qcom_cam_ipe_iq_blob_lnr(pass_w, pass_h, lnr_scale[0], lnr_scale[1], iq_blob);
     }
     if ((iqf & QCOM_CAM_IQ_ANR) != 0U) qcom_cam_ipe_iq_blob_anr_bypass(s->sensor_id, iq_blob);
+    if (hnr_on) {
+        qcom_cam_ipe_hnr_setup(pass_w, pass_h, hnr_regs, iq_blob);
+        memcpy(bl_va, hnr_regs, sizeof(hnr_regs));
+        memcpy(bl_va + sizeof(hnr_regs), kFuxiIpePre0, sizeof(kFuxiIpePre0));
+    }
     if ((iqf & QCOM_CAM_IQ_CS_MAIN_ONLY) != 0U && s->sensor_id != QCOM_CAM_REAR_MAIN) {
         iq_blob->words[0x0CC4U / 4U] = 0U; /* chroma suppression (0x11868) */
         iq_blob->words[0x0CC8U / 4U] = 0U; /* skin enhancement (0x11a68) */
@@ -2319,6 +2349,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     scfg.radius_by_size  = ((iqf & QCOM_CAM_IQ_ASF_GEOMETRY) != 0U) ? 1U : 0U;
     scfg.linear          = linear ? 1U : 0U;
     scfg.anr_off         = anr_off ? 1U : 0U;
+    scfg.hnr             = hnr_on ? 1U : 0U;
     uint32_t stripe_bytes = 0U, full_stripes = 0U;
     if (qcom_cam_ipe_build_striping_blob(&scfg,
                                          hw->bufs.icp_work_va + off_stripe,

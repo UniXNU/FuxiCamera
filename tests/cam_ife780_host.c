@@ -399,7 +399,7 @@ static void test_all_4_sensors_cdm_pipeline(void)
     assert((lsc_gbb[10] & 0x3FFFU) == 1410U && ((lsc_gbb[10] >> 14) & 0x3FFFU) == 1310U);
 
     uint32_t gamma_lut[IFE780_GAMMA151_ENTRIES];
-    qcom_cam_ife780_pack_gamma151_lut(QCOM_CAM_REAR_MAIN, gamma_lut);
+    qcom_cam_ife780_pack_gamma151_lut(QCOM_CAM_REAR_MAIN, QCOM_CAM_IFE_GAMMA_DISPLAY, gamma_lut);
     assert((gamma_lut[0] & 0xFFFU) == 0U); /* Black maps to 0 */
     assert((gamma_lut[255] & 0xFFFU) >= 4000U); /* Near-white monotonic top */
     for (uint32_t i = 0U; i < IFE780_GAMMA151_ENTRIES; i++) {
