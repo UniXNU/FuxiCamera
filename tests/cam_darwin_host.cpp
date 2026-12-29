@@ -752,15 +752,16 @@ int main()
         assert(smf0->frame.numPassesUsed == 3U);
         const auto &full_p = smf0->frame.passes[2];
         assert(full_p.mndsPass[0].en == 0U && full_p.mndsPass[0].output_l == 0U);
-        assert(full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y].en == 1U &&
-               full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y].output_l == 1080U);
-        assert(full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C].en == 1U &&
-               full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C].output_l == 540U);
-        assert(full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].en ==
-                   (full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].input_l != 2160U ? 1U : 0U) &&
-               full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y].output_l == 2160U);
-        assert(full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].en == 1U &&
-               full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].output_l == 1080U);
+        /* Rows behind the scaler and its crop; an odd first row costs an extra one in front of them. */
+        const auto rows = [&](uint32_t mnds, uint32_t crop) {
+            const auto &c = full_p.cropPass[crop];
+            assert(full_p.mndsPass[mnds].output_l >= static_cast<uint32_t>(c.lastOut + 1));
+            return static_cast<uint32_t>(c.lastOut - c.firstOut + 1);
+        };
+        assert(full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_Y].en == 1U && rows(QCOM_CAM_IPE_MNDS_IDX_DISP_Y, 8U) == 1080U);
+        assert(full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_DISP_C].en == 1U && rows(QCOM_CAM_IPE_MNDS_IDX_DISP_C, 9U) == 540U);
+        assert(rows(QCOM_CAM_IPE_MNDS_IDX_VIDEO_Y, 6U) == 2160U);
+        assert(full_p.mndsPass[QCOM_CAM_IPE_MNDS_IDX_VIDEO_C].en == 1U && rows(QCOM_CAM_IPE_MNDS_IDX_VIDEO_C, 7U) == 1080U);
 
         assert(mockIcpCompleteNextFrame(0U));
         assert(mockIcpCompleteNextFrame(0U));

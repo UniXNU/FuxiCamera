@@ -2270,6 +2270,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     scfg.video_width     = mo.video_out.width;
     scfg.video_height    = mo.video_out.height;
     scfg.out_format      = mo.disp_out.enabled ? mo.disp_out.format : QCOM_CAM_ICP_FMT_LINEAR_NV12;
+    scfg.video_format    = mo.video_out.enabled ? mo.video_out.format : 0U;
     scfg.app_width       = mo.app_out.width;
     scfg.app_height      = mo.app_out.height;
     /* Official Xiaomi 13 Titan 780 topology: 3-pass (DS16 -> DS4 -> FULL) across all 4 cameras (R23/R26/R27). */

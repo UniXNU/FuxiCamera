@@ -718,7 +718,8 @@ typedef struct QcomCamStripingCfg {
     uint32_t video_height;
     uint32_t app_width;
     uint32_t app_height;
-    uint32_t out_format;      /* ICP image format of the display and video outputs; 0 = NV12 */
+    uint32_t out_format;      /* ICP image format of the display output; 0 = NV12 */
+    uint32_t video_format;    /* and of the video output; 0 = as the display output */
     uint8_t  num_passes;      /* 1 = Full only; 4 = Full+DS4+DS16+DS64 */
     uint8_t  ica_rotation_en; /* 1 = 90/270 deg portrait output (stripes along rotated W_out!) */
     uint8_t  lightweight_ipe; /* 0 = 48px full halo (240px net), 1 = 32px halo (272px net) */
