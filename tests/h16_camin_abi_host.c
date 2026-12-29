@@ -214,7 +214,7 @@ static void test_channel_mapping_ids_and_16_fields(void)
     /* Exact st2.2s interleave: 0x010d +0x168=[fnum,pixel,focal,0] -> SEL 14 +0x8c=[fnum,focal,pixel,0] */
     assert(wide.field8c[0] == FUXI_H16_F32_1_8);   /* 1.8f LensFNumber */
     assert(wide.field8c[1] == FUXI_H16_F32_5_43); /* 5.43f FocalLength_mm */
-    assert(wide.field8c[2] == FUXI_H16_F32_1_0);   /* 1.0f PixelSize_um */
+    assert(wide.field8c[2] == FUXI_H16_F32_PIXEL_WIDE);
     assert(wide.field8c[3] == 0U);
     assert(rd32(cmd010d, 0x168U) == wide.field8c[0]);
     assert(rd32(cmd010d, 0x16CU) == wide.field8c[2]);
@@ -264,7 +264,7 @@ static void test_channel_mapping_ids_and_16_fields(void)
     assert(ultra.valid == 1U && ultra.sensor_id == 0x0972U);
     assert(ultra.has_focus_actuator == 0U && ultra.field5f == 1U && ultra.focus_actuator_id == 1U);
     assert(ultra.field8c[0] == FUXI_H16_F32_2_2 && ultra.field8c[1] == FUXI_H16_F32_1_906 &&
-           ultra.field8c[2] == FUXI_H16_F32_1_12 && ultra.field8c[3] == 0U);
+           ultra.field8c[2] == FUXI_H16_F32_PIXEL_ULTRA && ultra.field8c[3] == 0U);
     memset(cmd010d, 0xCC, sizeof(cmd010d));
     assert(fuxi_h16_fill_ch_info_cmd(FUXI_H16_CH_REAR_ULTRAWIDE, 1U, 0x560D42U, NULL, cmd010d, sizeof(cmd010d)) == FUXI_H16_CISP_STATUS_OK);
     assert(cmd010d[0x1AU] == 1U && cmd010d[0x1BU] == 1U && rd32(cmd010d, 0x30U) == 0U);
@@ -272,14 +272,14 @@ static void test_channel_mapping_ids_and_16_fields(void)
     assert(rd32(cmd010d, 0x100U) == 8448U && rd32(cmd010d, 0x110U) == 2U && rd32(cmd010d, 0x114U) == 2U);
     assert(rd16(cmd010d, 0x11BU) == 0x0001U && cmd010d[0x138U] == 1U && cmd010d[0x179U] == 0U);
     assert(rd16(cmd010d, 0x132U) == 4224U && rd16(cmd010d, 0x134U) == 3024U);
-    assert(rd32(cmd010d, 0x168U) == FUXI_H16_F32_2_2 && rd32(cmd010d, 0x16CU) == FUXI_H16_F32_1_12 &&
+    assert(rd32(cmd010d, 0x168U) == FUXI_H16_F32_2_2 && rd32(cmd010d, 0x16CU) == FUXI_H16_F32_PIXEL_ULTRA &&
            rd32(cmd010d, 0x170U) == FUXI_H16_F32_1_906 && rd32(cmd010d, 0x174U) == 0U);
 
     FuxiH16ChannelInfo tele;
     assert(fuxi_h16_fill_channel_info(FUXI_H16_CH_REAR_TELE, 1U, 0x30B1U, NULL, &tele) == 1);
     assert(tele.valid == 1U && tele.sensor_id == 0x0973U && tele.has_focus_actuator == 1U && tele.focus_actuator_id == 1U);
     assert(tele.field8c[0] == FUXI_H16_F32_2_0 && tele.field8c[1] == FUXI_H16_F32_7_06 &&
-           tele.field8c[2] == FUXI_H16_F32_1_0 && tele.field8c[3] == 0U);
+           tele.field8c[2] == FUXI_H16_F32_PIXEL_TELE && tele.field8c[3] == 0U);
     memset(cmd010d, 0xCC, sizeof(cmd010d));
     assert(fuxi_h16_fill_ch_info_cmd(FUXI_H16_CH_REAR_TELE, 1U, 0x30B1U, NULL, cmd010d, sizeof(cmd010d)) == FUXI_H16_CISP_STATUS_OK);
     assert(rd32(cmd010d, 0x30U) == 0x5U && rd32(cmd010d, 0x60U) == 16U);

@@ -318,13 +318,15 @@ static const FuxiH16V57CfgSpec kV57TeleCfgs[16] QCOM_CAM_RO_DATA = {
     /* 15 */ { 2112U, 1188U, 4224U, 2376U,  60U, 1U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
 };
 
-/* Lens data of the official sensor modules (com.qti.sensormodule.fuxi_*: focalLength, fNumber,
- * pixelSize) as IEEE-754 float32 for SEL 14 (+0x8c..+0x9b): {LensFNumber, FocalLength_mm, PixelSize_um, aux} */
+/* Lens data of the official sensor modules (com.qti.sensormodule.fuxi_*: focalLength, fNumber, pixelSize) as IEEE-754
+ * float32 for SEL 14 (+0x8c..+0x9b): {LensFNumber, FocalLength_mm, PixelSize_um, aux}. PixelSize is the pitch on the grid of
+ * SensorDimensions, which iOS counts all frames and rectangles in: the width that the 4:3 readout covers on the sensor,
+ * divided by kV57SensorDimW. CMCapture divides the focal length by it to get pixels. */
 static const uint32_t kV57OpticsF32[QCOM_CAM_SENSOR_COUNT][4] QCOM_CAM_RO_DATA = {
-    { FUXI_H16_F32_1_8, FUXI_H16_F32_5_43,  FUXI_H16_F32_1_0,   0U }, /* QCOM_CAM_REAR_MAIN  (ch0) */
-    { FUXI_H16_F32_2_0, FUXI_H16_F32_2_83,  FUXI_H16_F32_0_702, 0U }, /* QCOM_CAM_FRONT      (ch2) */
-    { FUXI_H16_F32_2_2, FUXI_H16_F32_1_906, FUXI_H16_F32_1_12,  0U }, /* QCOM_CAM_REAR_ULTRA (ch4) */
-    { FUXI_H16_F32_2_0, FUXI_H16_F32_7_06,  FUXI_H16_F32_1_0,   0U }, /* QCOM_CAM_REAR_TELE  (ch1) */
+    { FUXI_H16_F32_1_8, FUXI_H16_F32_5_43,  FUXI_H16_F32_PIXEL_WIDE,  0U }, /* QCOM_CAM_REAR_MAIN  (ch0) */
+    { FUXI_H16_F32_2_0, FUXI_H16_F32_2_83,  FUXI_H16_F32_0_702,       0U }, /* QCOM_CAM_FRONT      (ch2) */
+    { FUXI_H16_F32_2_2, FUXI_H16_F32_1_906, FUXI_H16_F32_PIXEL_ULTRA, 0U }, /* QCOM_CAM_REAR_ULTRA (ch4) */
+    { FUXI_H16_F32_2_0, FUXI_H16_F32_7_06,  FUXI_H16_F32_PIXEL_TELE,  0U }, /* QCOM_CAM_REAR_TELE  (ch1) */
 };
 
 /* The same focal lengths in mm Q16.16 for the per-frame metadata. */
@@ -333,6 +335,14 @@ static const int32_t kV57FocalMmQ16[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
     185467, /* QCOM_CAM_FRONT      2.83 */
     124912, /* QCOM_CAM_REAR_ULTRA 1.906 */
     462684, /* QCOM_CAM_REAR_TELE  7.06 */
+};
+
+/* Sensor pixels that make up kV57SensorDimW, the width of the 4:3 readout. */
+static const uint16_t kV57DimSensorPixels[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
+    8192U,                           /* QCOM_CAM_REAR_MAIN  */
+    4896U,                           /* QCOM_CAM_FRONT      */
+    4000U,                           /* QCOM_CAM_REAR_ULTRA */
+    3648U,                           /* QCOM_CAM_REAR_TELE  */
 };
 
 /* Virtual V57 SensorDimensions written to 0x010d +0x132/+0x134 (u16 w, u16 h). */
@@ -1476,7 +1486,7 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
             /* H16ISP 0x24ebda14c, 0x24ebd87bc: mm Q16.16, published in um.
              * EffectiveFocalLength at +0x20C; PinholeCameraFocalLength at +0x260 when +0x2F4 is set. */
             wr_i32(s0, 0x020CU, kV57FocalMmQ16[snap->phys_sensor]);
-            wr_i32(s0, 0x0260U, kV57FocalMmQ16[snap->phys_sensor]);
+            wr_i32(s0, 0x0260U, snap->pinhole_f_q16 ? snap->pinhole_f_q16 : kV57FocalMmQ16[snap->phys_sensor]);
             wr_u8(s0, 0x02F4U, 1U);
         }
         wr_u64(s0, 0x0224U, snap->preflash_on_ts);
@@ -2270,6 +2280,26 @@ static void ctrl_frame_part_q16(const FuxiH16ChState *cs, uint32_t ch, uint16_t 
     const uint64_t a = (uint64_t)md->raw_height * frame[0], b = (uint64_t)md->raw_width * frame[1];
     if (a < b) part_q16[0] = (uint32_t)((a << 16) / b);
     if (a > b) part_q16[1] = (uint32_t)((b << 16) / a);
+}
+
+/* Focal length in mm Q16.16 that gives the focal length of this readout in pixels when divided by the reported PixelSize.
+ * The 16:9 readouts of the wide camera cover more or less of the sensor than the 4:3 one in the same frame width. The
+ * enlargement of the 2x readout is reported as zoom, so it does not count here. */
+static int32_t ctrl_pinhole_q16(const FuxiH16ChState *cs, uint32_t ch, QcomCamSensorId phys, const QcomCamSensorModeDesc *md,
+                                uint32_t part_q16)
+{
+    const int32_t f = kV57FocalMmQ16[phys];
+    QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
+    uint32_t cnt = 0U;
+    const FuxiH16V57CfgSpec *tbl = fuxi_h16_channel_to_sensor(ch, &sid, NULL) ? v57_cfg_table(sid, &cnt) : NULL;
+    if (tbl == NULL || cs->selected_cfg >= cnt || md == NULL) return f;
+    const uint32_t dim = kV57SensorDimW[phys];
+    uint32_t grid = tbl[cs->selected_cfg].full_width;
+    if (grid > dim) grid /= 2U; /* full resolution, two pixels to one of SensorDimensions */
+    const uint32_t mag  = (cs->active_mode == QCOM_CAM_MODE_STILL_2X_ISZ) ? 2U : 1U;
+    const uint64_t span = (((uint64_t)md->raw_width * (md->binning_h ? md->binning_h : 1U) * part_q16) >> 16) * mag;
+    if (span == 0ULL) return f;
+    return (int32_t)(((uint64_t)f * kV57DimSensorPixels[phys] * grid) / (span * dim));
 }
 
 static uint32_t frame_q16_to_raw(uint32_t v_q16, uint32_t part_q16, int size)
@@ -4479,6 +4509,7 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
     snap.frame_height      = frame[1];
     snap.frame_w_q16       = part[0];
     snap.frame_h_q16       = part[1];
+    snap.pinhole_f_q16     = ctrl_pinhole_q16(cs, ch, phys, md, part[0]);
     if (frame[0] != 0U && frame[1] != 0U) {
         ctrl_output_rect(frame, part, snap.out_width, snap.out_height, snap.crop);
         ctrl_output_rect(frame, part, sec_w, sec_h, snap.sec_crop);
