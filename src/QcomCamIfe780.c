@@ -2467,22 +2467,34 @@ static const uint16_t kIfe780GtmX[256] QCOM_CAM_RO_DATA = {
     14933U, 15281U, 15639U, 16006U,
 };
 
-/* Entry i in 64 bits: gain at level i, 22 bits, 4096 is 1.0; slope to the next one, 26 bits; its shift, 5 bits
- * (IFEGTM131Titan680::PackIQRegisterSetting 0xefd500). A gain of 1.0 with a shift of 30 is what the official code gives
- * without tone data. */
-void qcom_cam_ife780_pack_gtm131_unity(uint32_t out[IFE780_GTM131_DMI_BYTES / 4U])
+/* Entry i in 64 bits: gain at level i, 22 bits, 4096 is 1.0; slope to the next one, 26 bits, in 2^-30 per level and limited to
+ * that width; its shift, 5 bits, always 30 (IFEGTM131Titan680::PackIQRegisterSetting 0xefd500, tables of 0x1037fb0). */
+void qcom_cam_ife780_pack_gtm131(QcomCamSensorId id, uint32_t lux_idx, uint32_t adrc_q8, int unity,
+                                 uint32_t out[IFE780_GTM131_DMI_BYTES / 4U])
 {
     if (!out) return;
+    uint32_t g[256];
+    if (unity) {
+        for (uint32_t i = 0U; i < 256U; i++) g[i] = 1U << 20;
+    } else {
+        qcom_cam_isp_gtm_gains(id, lux_idx, adrc_q8, kIfe780GtmX, g);
+    }
     for (uint32_t i = 0U; i < 256U; i++) {
-        out[2U * i]      = 4096U;
-        out[2U * i + 1U] = 30U << 16;
+        const int64_t dx = (int64_t)((i < 255U) ? kIfe780GtmX[i + 1U] : 16384U) - kIfe780GtmX[i];
+        const int64_t dy = (int64_t)((i < 255U) ? g[i + 1U] : 1048512U) - g[i]; /* 16383 / 16384 at the end */
+        int64_t slope = (dx > 0) ? dy * (1 << 22) / dx : 0;
+        if (slope < -(1 << 25))     slope = -(1 << 25);
+        if (slope > (1 << 25) - 1)  slope = (1 << 25) - 1;
+        const uint64_t w = (uint64_t)(((g[i] + 128U) >> 8) & 0x3FFFFFU) | (((uint64_t)slope & 0x3FFFFFFULL) << 22) | (30ULL << 48);
+        out[2U * i]      = (uint32_t)w;
+        out[2U * i + 1U] = (uint32_t)(w >> 32);
     }
 }
 
-int qcom_cam_ife780_emit_gtm131(QcomCamCdmBuf *buf, uint32_t lut_iova)
+int qcom_cam_ife780_emit_gtm131(QcomCamCdmBuf *buf, uint32_t lut_iova, uint32_t lut_bank)
 {
     if (!buf || lut_iova == 0U) return -1;
-    uint32_t w[263] = { 0U, 0U, 1U, 16U, 32U, 16U, 0U };
+    uint32_t w[263] = { lut_bank & 1U, lut_bank & 1U, 1U, 16U, 32U, 16U, 0U };
     for (uint32_t i = 0U; i < 256U; i++) w[7U + i] = kIfe780GtmX[i];
     const int rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_GTM131_BASE + IFE780_DMI_OFF_LUT_BANK_SEL, w, 263U);
     if (rc != 0) return rc;

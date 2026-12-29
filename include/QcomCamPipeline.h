@@ -63,7 +63,7 @@ extern "C" {
 #define QCOM_CAM_LUT_OFF_LSC_GRR1     0x4000U /* LSC mesh for DMI bank 1 of a running stream */
 #define QCOM_CAM_LUT_OFF_LSC_GBB1     0x4400U
 #define QCOM_CAM_LUT_OFF_IFE_IQ       0x4800U /* 1.5 KiB BPCABF411, PDPC311, GIC311 and LCAC111 DMI LUTs */
-#define QCOM_CAM_LUT_OFF_GTM131       0x5000U /* 2 KiB GTM131 DMI LUT */
+#define QCOM_CAM_LUT_OFF_GTM131       0x5000U /* 2 KiB GTM131 DMI LUT for bank 0, bank 1 behind it */
 #define QCOM_CAM_LUT_SLAB_BYTES       0x6000U /* 24 KiB */
 
 /* Hardware 3A / AFD / CAF10 / LTM / FD Stats slab (CB_IFE WB-IS) — non-overlapping 4 KiB-aligned regions */
@@ -254,7 +254,7 @@ extern "C" {
                                                   * a quarter, and gamma15_ipe_v2 in the IFE */
 #define QCOM_CAM_IQ_HNR               (1U << 16) /* HNR111 on the ultra wide and the telephoto */
 #define QCOM_CAM_IQ_STILL_NO_CURVE    (1U << 17) /* linear still frames without the tone curve of TMC141 in the metadata */
-#define QCOM_CAM_IQ_IFE_GTM           (1U << 18) /* next stream start: GTM131 with a gain of 1.0 */
+#define QCOM_CAM_IQ_IFE_GTM           (1U << 18) /* next stream start: GTM131 with its share of the tone curve, rear cameras */
 #define QCOM_CAM_IQ_CS_MAIN_ONLY      (1U << 12) /* chroma suppression and skin enhancement on IMX800 only */
 #define QCOM_CAM_IQ_IFE_BPCABF        (1U << 8)  /* BPCABF411: defect pixels, Bayer noise */
 #define QCOM_CAM_IQ_IFE_PDPC          (1U << 9)  /* PDPC311: phase pixels */
@@ -683,6 +683,9 @@ typedef struct QcomCamStreamHwState {
     uint8_t                  pending_still_active;
     uint8_t                  tnr_active;
     uint32_t                 ife_iq_mask;  /* QCOM_CAM_IQ_IFE_* of the running stream */
+    uint8_t                  gtm_on;       /* GTM131 runs in this stream */
+    uint8_t                  gtm_bank;
+    uint32_t                 gtm_key;      /* What the table in use was made from, 0 for a gain of 1.0 */
     uint32_t                 ife_gamma;    /* QCOM_CAM_IFE_GAMMA_* of the running stream */
     uint32_t                 bg_shift;     /* BG statistics to 10 bits, IFE780_BG_SHIFT_10BIT */
     QcomCamIpeIoCfg          ipe_cfg;           /* Outputs of the last IPE_CONFIG_IO */
