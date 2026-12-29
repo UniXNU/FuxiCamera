@@ -2402,12 +2402,17 @@ extern "C" int qcom_camera_set_color_space(uint32_t idx, const QcomCamColorSpace
     if (!color || !gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
     IOLockLock(gCam.streamLock[idx]);
     QcomCamIspConfig *cfg = qcom_cam_pipeline_isp_config(&gCam.pipe, idx);
+    int changed = 0;
     if (cfg) {
+        changed         = memcmp(&cfg->color, color, sizeof(*color)) != 0;
         cfg->color      = *color;
         cfg->use_bt709  = (color->ycc != QCOM_CAM_YCC_BT601_FULL && color->ycc != QCOM_CAM_YCC_BT601_VIDEO) ? 1u : 0u;
         cfg->full_range = (color->ycc == QCOM_CAM_YCC_BT601_FULL || color->ycc == QCOM_CAM_YCC_BT2020_FULL) ? 1u : 0u;
     }
     IOLockUnlock(gCam.streamLock[idx]);
+    if (changed) { /* QcomCamGamut / QcomCamTransfer / QcomCamYcc */
+        IOLog("[fuxi-cam] stream=%u cs=%u/%u/%u\n", idx, color->gamut, color->transfer, color->ycc);
+    }
     return 0;
 }
 
