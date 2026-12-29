@@ -1557,7 +1557,8 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         }
         wr_u32(s2, 0x023CU, snap->t3a.ae_manual ? 1U : 0U);
         wr_u32(s2, 0x0244U, snap->t3a.ae_settled ? 1U : 0U);
-        wr_i16(s2, 0x024CU, (int16_t)snap->t3a.ae_bias_q8);
+        /* Exposure compensation as a Q8 ratio, 256 at 0 EV: H16ISP adds its log2 to ExposureBias (0x24ebdd97c) */
+        wr_u16(s2, 0x024CU, (uint16_t)(qcom_cam_chromatix_ev_bias_mult_q10(snap->t3a.ae_bias_q8) >> 2));
         wr_u16(s2, 0x024EU, snap->ae_metering_mode);
         const uint64_t eit = ((uint64_t)shutter_us * (uint64_t)again_q8) >> 8;
         wr_u64(s2, 0x0684U, eit);
