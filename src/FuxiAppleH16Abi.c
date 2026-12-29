@@ -1506,6 +1506,9 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u16(s0, 0x02BAU, 0U);
         wr_u16(s0, 0x02BCU, frame_w); /* RawSensorWidth, 0x24ebd9430 */
         wr_u16(s0, 0x02BEU, frame_h); /* RawSensorHeight, 0x24ebd93ac */
+        /* NondisruptiveSwitchingFormatZoomFactor (f32, 0x24ebd9d84), 1.0 for a format that is not one of those. After a
+         * switch to a wider lens CMCapture divides the values of the two lenses by each other (0x1b06054a0..0x1b06054b8). */
+        wr_u32(s0, 0x0328U, FUXI_H16_F32_1_0);
         if ((snap->sync_word & 0x80000000U) != 0U) {
             /* Synchronized group primary PortType fields gated by Slot 0 +0x1F8 bit 31 */
             wr_u8(s0,  0x0390U, 1U); /* AutoFocusRecommendedPrimaryPortType, 0x24ebda61c */
