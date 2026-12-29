@@ -605,7 +605,7 @@ int main()
     /* P0 #6: Simultaneous Wide 4:3 + Ultra 4:3 + Front + Tele fits cleanly inside 528 MiB DMA cap! */
     assert(qcom_camera_total_dma_bytes() <= 528U * 1024U * 1024U);
 
-    /* P0 #6: pipeline_submit_ipe_frame() MUST reject >= 4 GiB IOVAs (never silently truncate to u32)! */
+    /* P0 #6: pipeline_submit_ipe_frame() MUST reject addresses outside the 36-bit CB_ICP range. */
     {
         uint32_t doneBefore = 0U;
         {
@@ -614,8 +614,8 @@ int main()
         }
         const uint32_t icpBefore  = mockIcpPendingCount();
         QcomCamZeroCopyTarget hiTgt{};
-        hiTgt.y_iova       = 0x0000000100000000ULL; /* >= 4 GiB! */
-        hiTgt.uv_iova      = 0x0000000100200000ULL;
+        hiTgt.y_iova       = QCOM_CAM_SMMU_ICP_VA_LIMIT;
+        hiTgt.uv_iova      = QCOM_CAM_SMMU_ICP_VA_LIMIT + 0x200000ULL;
         hiTgt.y_stride     = 1920U;
         hiTgt.uv_stride    = 1920U;
         hiTgt.width        = 1920U;

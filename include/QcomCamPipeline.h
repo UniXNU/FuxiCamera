@@ -916,8 +916,8 @@ typedef struct QcomCamPipeline {
     uint32_t               dbg_ipe_done_err;
     uint32_t               dbg_ipe_cfg_cnt;
     uint32_t               dbg_ipe_sub_cnt;
-    uint32_t               dbg_ipe_tgt_y;
-    uint32_t               dbg_ipe_tgt_uv;
+    uint64_t               dbg_ipe_tgt_y;
+    uint64_t               dbg_ipe_tgt_uv;
     uint32_t               dbg_ipe_tgt_wh;
     uint32_t               dbg_ipe_tgt_fmt;
     uint32_t               dbg_ipe_scratch_req;

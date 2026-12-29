@@ -143,6 +143,7 @@ extern "C" {
 #define QCOM_CAM_SMMU_ICP_IO32_SIZE     0x000007300000ULL /* 115 MiB 32-bit io fast-slot (0xF8C0_0000..0xFFEF_FFFF) */
 #define QCOM_CAM_SMMU_ICP_IO40_BASE     0x000100000000ULL
 #define QCOM_CAM_SMMU_ICP_IO40_SIZE     0x000100000000ULL /* 4 GiB 40-bit spill (0x1_0000_0000..0x1_FFFF_FFFF) */
+#define QCOM_CAM_SMMU_ICP_VA_LIMIT      0x001000000000ULL /* 36 bits: TCR T0SZ=28 */
 #define QCOM_CAM_SMMU_CDM_IO_BASE       0x000000100000ULL
 #define QCOM_CAM_SMMU_CDM_IO_SIZE       0x0000FFE00000ULL /* 32-bit CDM aperture */
 #define QCOM_CAM_SMMU_JPEG_IO_BASE      0x000000100000ULL
@@ -152,8 +153,8 @@ extern "C" {
 #define QCOM_CAM_SMMU_TLBIVAL_MAX_PAGES 512ULL
 
 /* Static capacities (freestanding zero-malloc kernel design) */
-#define QCOM_CAM_SMMU_MAX_PT_PAGES      1024U /* 2 MiB each; SHARED_ICP and SURFACE_IO32 alone need 508 */
-#define QCOM_CAM_SMMU_PT_HASH_SIZE      2048U /* power of 2 >= 2 * MAX_PT_PAGES */
+#define QCOM_CAM_SMMU_MAX_PT_PAGES      2048U /* 2 MiB each; 4 GiB of surfaces and buffers per context bank */
+#define QCOM_CAM_SMMU_PT_HASH_SIZE      4096U /* power of 2 >= 2 * MAX_PT_PAGES */
 #define QCOM_CAM_SMMU_MAX_INTERVALS     128U
 
 /* Error codes */
@@ -202,7 +203,7 @@ typedef enum QcomCamSmmuPoolId {
     QCOM_CAM_SMMU_POOL_CDM_IO       = 4, /* 0x0010_0000 .. 0xFFEF_FFFF (32-bit CB_CDM) */
     QCOM_CAM_SMMU_POOL_JPEG_IO      = 5, /* 0x0010_0000 .. 0xFFEF_FFFF (32-bit CB_JPEG) */
     QCOM_CAM_SMMU_POOL_COUNT        = 6,
-    QCOM_CAM_SMMU_POOL_SURFACE_AUTO = 0xFFU /* Try SURFACE_IO32 first, spill to SURFACE_IO40 */
+    QCOM_CAM_SMMU_POOL_SURFACE_AUTO = 0xFFU /* The official io region: SURFACE_IO32, then SURFACE_IO40 */
 } QcomCamSmmuPoolId;
 
 /* Platform page-table memory callbacks (clean_pt_page is MANDATORY for apps_smmu non-coherent walks). */

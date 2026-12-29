@@ -551,8 +551,8 @@ typedef struct QcomCamIpeOutPortCfg {
     uint32_t y_scanline;
     uint32_t uv_stride;
     uint32_t uv_scanline;
-    uint32_t y_iova;        /* 32-bit CB_ICP IOVA for Plane 0 (Y) */
-    uint32_t uv_iova;       /* 32-bit CB_ICP IOVA for Plane 1 (UV) */
+    uint64_t y_iova;        /* Plane 0 (Y), 256-byte aligned: the frame buffers carry address >> 8 */
+    uint64_t uv_iova;       /* Plane 1 (UV) */
 } QcomCamIpeOutPortCfg;
 
 typedef struct QcomCamIpeUbwcInCfg {

@@ -1400,8 +1400,8 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
         mo->disp_out.y_scanline  = disp_y_scan;
         mo->disp_out.uv_stride   = target->uv_stride;
         mo->disp_out.uv_scanline = (disp_y_scan + 1U) / 2U;
-        mo->disp_out.y_iova      = (uint32_t)target->y_iova;
-        mo->disp_out.uv_iova     = (uint32_t)target->uv_iova;
+        mo->disp_out.y_iova      = target->y_iova;
+        mo->disp_out.uv_iova     = target->uv_iova;
     }
 
     if (target && target->video_y_iova != 0ULL && target->video_uv_iova != 0ULL) {
@@ -1415,8 +1415,8 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
         mo->video_out.y_scanline  = target->video_height;
         mo->video_out.uv_stride   = target->video_uv_stride;
         mo->video_out.uv_scanline = target->video_height / 2U;
-        mo->video_out.y_iova      = (uint32_t)target->video_y_iova;
-        mo->video_out.uv_iova     = (uint32_t)target->video_uv_iova;
+        mo->video_out.y_iova      = target->video_y_iova;
+        mo->video_out.uv_iova     = target->video_uv_iova;
     } else if (mo->disp_out.format != QCOM_CAM_ICP_FMT_LINEAR_TP_10 && hw->bufs.icp_work_iova != 0U &&
                hw->bufs.icp_work_bytes >= QCOM_CAM_ICP_WORK_SLAB_BYTES) {
         /* Official Xiaomi 13 R21/R27 (4/4 cameras): keep slot 9 (OUT_VIDEO NV12) enabled alongside
@@ -1452,8 +1452,8 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
         mo->app_out.y_scanline  = target->app_height;
         mo->app_out.uv_stride   = target->app_uv_stride;
         mo->app_out.uv_scanline = target->app_height / 2U;
-        mo->app_out.y_iova      = (uint32_t)target->app_y_iova;
-        mo->app_out.uv_iova     = (uint32_t)target->app_uv_iova;
+        mo->app_out.y_iova      = target->app_y_iova;
+        mo->app_out.uv_iova     = target->app_uv_iova;
     }
 
     mo->scratch_iova   = hw->bufs.icp_work_iova + QCOM_CAM_ICPW_OFF_IPE_SCRATCH;
@@ -1680,8 +1680,8 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         __atomic_load_n(&p->dbg_ipe_done_err, __ATOMIC_ACQUIRE) != 0U) {
         return -9;
     }
-    __atomic_store_n(&p->dbg_ipe_tgt_y, (uint32_t)target->y_iova, __ATOMIC_RELAXED);
-    __atomic_store_n(&p->dbg_ipe_tgt_uv, (uint32_t)target->uv_iova, __ATOMIC_RELAXED);
+    __atomic_store_n(&p->dbg_ipe_tgt_y, target->y_iova, __ATOMIC_RELAXED);
+    __atomic_store_n(&p->dbg_ipe_tgt_uv, target->uv_iova, __ATOMIC_RELAXED);
     __atomic_store_n(&p->dbg_ipe_tgt_wh, ((target->width & 0xFFFFU) << 16) | (target->height & 0xFFFFU), __ATOMIC_RELAXED);
     __atomic_store_n(&p->dbg_ipe_tgt_fmt, target->pixel_format, __ATOMIC_RELAXED);
     __atomic_store_n(&p->dbg_ipe_tp10_iova, (uint32_t)(hw->bufs.tp10_iova[tp10_slot % (hw->bufs.tp10_slots ? hw->bufs.tp10_slots : 1U)]), __ATOMIC_RELAXED);
@@ -1689,11 +1689,10 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     __atomic_store_n(&p->dbg_ipe_work_bytes, hw->bufs.icp_work_bytes, __ATOMIC_RELAXED);
     __atomic_store_n(&p->dbg_ipe_is_scratch, is_scratch ? 1U : 0U, __ATOMIC_RELAXED);
     __atomic_add_fetch(&p->dbg_ipe_sub_cnt, 1U, __ATOMIC_RELAXED);
-    /* Guard against silent 32-bit IOVA truncation in ICP HFI frame buffers (all CB_ICP IPE targets
-     * MUST reside in the 32-bit POOL_SURFACE_IO32 aperture < 4 GiB). */
-    if (target->y_iova >= 0x100000000ULL || target->uv_iova >= 0x100000000ULL ||
-        target->video_y_iova >= 0x100000000ULL || target->video_uv_iova >= 0x100000000ULL ||
-        target->app_y_iova >= 0x100000000ULL || target->app_uv_iova >= 0x100000000ULL) {
+    /* The official driver hands the IPE addresses near the end of the 64 GiB io region (0xf_fd006000 in the
+     * 1920x1440 capture). TCR T0SZ=28 is the limit. */
+    if ((target->y_iova | target->uv_iova | target->video_y_iova | target->video_uv_iova |
+         target->app_y_iova | target->app_uv_iova) >= QCOM_CAM_SMMU_ICP_VA_LIMIT) {
         return -7;
     }
     const int cfg_rc = pipeline_ensure_ipe_configured(p, idx, target, use_bps_tp10);
@@ -3817,7 +3816,7 @@ int qcom_cam_pipeline_attach_zc_video(QcomCamPipeline *p, uint32_t idx, uint64_t
 {
     if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || primary_cookie == 0ULL) return -1;
     if (video_y_iova == 0ULL || video_uv_iova == 0ULL ||
-        video_y_iova >= 0x100000000ULL || video_uv_iova >= 0x100000000ULL ||
+        video_y_iova >= QCOM_CAM_SMMU_ICP_VA_LIMIT || video_uv_iova >= QCOM_CAM_SMMU_ICP_VA_LIMIT ||
         video_width < 64U || video_height < 64U ||
         (video_y_stride & 15U) != 0U || (video_uv_stride & 15U) != 0U) {
         return -2;
