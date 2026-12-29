@@ -1693,15 +1693,16 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
     }
 
     /* Slot 30: Shared GDC. Points are raw pixels x 1e6 (H16ISP 0x24ebe3794, 0x24ebe3a0c, 0x24ebe3bbc,
-     * 0x24ebe3c58, 0x24ebe3e2c); the rect at +0x0C is in raw pixels (0x24ebe3d70). The center is the
-     * raw frame center, as in the static calibration (CISP 0x7002), with zero distortion. */
+     * 0x24ebe3c58, 0x24ebe3e2c); the rect at +0x0C is in raw pixels (0x24ebe3d70). Raw pixels are those of the
+     * selected format: CMCapture 0x1b04e7a54 compares the point with the center of TotalSensorCropRect. The center is
+     * the raw frame center, as in the static calibration (CISP 0x7002), with zero distortion. */
     if (cursor + FUXI_H16_META_SZ_GDC <= buf_len) {
         uint8_t *s30 = buf + cursor;
         wr_u32(buf, 0x14U + FUXI_H16_META_SLOT_GDC * 4U, (uint32_t)cursor);
-        const uint32_t ocx_e6 = (uint32_t)(raw_w - 1U) * 500000U;
-        const uint32_t ocy_e6 = (uint32_t)(raw_h - 1U) * 500000U;
-        wr_u16(s30, 0x0010U, raw_w);
-        wr_u16(s30, 0x0012U, raw_h);
+        const uint32_t ocx_e6 = (uint32_t)(frame_w - 1U) * 500000U;
+        const uint32_t ocy_e6 = (uint32_t)(frame_h - 1U) * 500000U;
+        wr_u16(s30, 0x0010U, frame_w);
+        wr_u16(s30, 0x0012U, frame_h);
         static const uint8_t kCenterOff[] QCOM_CAM_RO_DATA = { 0x20U, 0x28U, 0x54U, 0x5CU, 0x64U, 0x90U };
         for (uint32_t i = 0U; i < sizeof(kCenterOff); ++i) {
             wr_u32(s30, kCenterOff[i], ocx_e6);
