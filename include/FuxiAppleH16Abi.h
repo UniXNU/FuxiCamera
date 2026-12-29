@@ -254,7 +254,7 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_FOCUS_DELTA_PARAMS        = 0x024AU,
     FUXI_CISP_CMD_STILL_BRACKET_TRIGGER_EXT = 0x024DU,
     FUXI_CISP_CMD_GROUP_STILL_UNIFIED       = 0x025DU, /* 4628 B: per-channel frame records */
-    FUXI_CISP_CMD_GROUP_STILL_FLASH         = 0x021CU, /* 48 B: +0x0c u16 frame count */
+    FUXI_CISP_CMD_GROUP_STILL_FLASH         = 0x021CU, /* 48 B: +0x0c u16 AutoFocusDuringPreFlash, +0x2c u32 2: red-eye image too */
     FUXI_CISP_CMD_GROUP_STILL               = 0x012AU, /* 48 B: +0x0e u16 frame count */
     FUXI_CISP_CMD_AE_WINDOW_PARAMS          = 0x8200U,
     FUXI_CISP_CMD_AE_METERING_MODE          = 0x8206U,
@@ -611,6 +611,7 @@ typedef struct FuxiH16StillColor {
     uint16_t lux_idx;
     uint16_t cct_k;
     uint16_t adrc_q8;           /* Gain of the tone curve, 0 = no curve */
+    uint16_t strobe_ma;         /* Current of all LEDs in the frame, 0 = no flash */
 } FuxiH16StillColor;
 
 /* Authentic V57AP 79-slot META / STILL_META header (336 bytes = 0x150) */
@@ -824,7 +825,7 @@ typedef struct FuxiH16Ops {
     int      (*update_face_roi)(void *ctx, uint32_t stream_idx, const QcomCamAfRoi *roi, int present);
     int      (*trigger_af)(void *ctx, uint32_t stream_idx);
     int      (*hint_af)(void *ctx, uint32_t stream_idx);
-    int      (*capture_stills)(void *ctx, uint32_t stream_idx, const QcomCamStillFrame *frames, uint32_t count);
+    int      (*capture_stills)(void *ctx, uint32_t stream_idx, const QcomCamStillFrame *frames, uint32_t count, uint32_t flash);
     int      (*frame_exposure)(void *ctx, uint32_t stream_idx, uint64_t sof_qtimer, QcomCamAePending *out);
 
     int      (*set_ae_auto)(void *ctx, uint32_t stream_idx, int auto_enable);
@@ -959,9 +960,6 @@ typedef struct FuxiH16ChState {
     uint8_t          still_rec_cnt;      /* Records of 0x0a3f, index of the first bracketed frame in them */
     uint8_t          still_rec_first;
     uint8_t          still_rec_tone[FUXI_H16_STILL_PARAM_RECS]; /* QCOM_CAM_STILL_TONE_* of every record */
-    uint8_t          last_flash_fired;
-    uint16_t         last_strobe_ma;
-    uint16_t         last_strobe_cct;
     uint16_t         pad_still;
 
     /* Per-channel timing, handshake state & 0x0122 property store */
@@ -1171,9 +1169,6 @@ int      fuxi_h16_ctrl_ch_wants_still(const FuxiH16Controller *ctrl, uint32_t ch
 /* Colour space of a buffer of the channel, as the attachments of H16ISP 0x24ebbcfa0 describe it */
 void     fuxi_h16_ctrl_color_space(const FuxiH16Controller *ctrl, uint32_t ch, uint32_t pixel_fmt, uint32_t width,
                                    int is_still, QcomCamColorSpace *out);
-void     fuxi_h16_ctrl_record_still_result(FuxiH16Controller *ctrl, uint32_t ch,
-                                           uint32_t flash_fired, uint32_t strobe_ma,
-                                           uint32_t strobe_cct);
 size_t   fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t frame_seq,
                                  uint8_t is_still, uint16_t out_w, uint16_t out_h, uint16_t sec_w, uint16_t sec_h,
                                  uint64_t sof_qtimer, const FuxiH16StillColor *color,

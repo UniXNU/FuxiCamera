@@ -2241,33 +2241,78 @@ void qcom_cam_ae_still_exposure(const QcomCamAeState *ae, const QcomCamStillFram
     out->isp_dgain_q8    = dgain ? dgain : 256U;
 }
 
+static uint32_t ae_cell_weight(const QcomCamAeState *ae, uint32_t r, uint32_t c)
+{
+    const uint32_t cy_q16 = r * 4096U + 2048U, cx_q16 = c * 4096U + 2048U;
+    if (ae->roi_active && ae->metering_mode == QCOM_CAM_AE_METER_ROI) {
+        const int in_roi = (cx_q16 >= ae->roi.x_q16 &&
+                            cx_q16 <= ae->roi.x_q16 + ae->roi.w_q16 &&
+                            cy_q16 >= ae->roi.y_q16 &&
+                            cy_q16 <= ae->roi.y_q16 + ae->roi.h_q16);
+        return in_roi ? 1024U : (uint32_t)(qcom_cam_chromatix_ae_center_weight_q8(r, c) >> 3);
+    }
+    if (ae->metering_mode == QCOM_CAM_AE_METER_SPOT) return (r >= 7U && r <= 8U && c >= 7U && c <= 8U) ? 256U : 0U;
+    if (ae->metering_mode == QCOM_CAM_AE_METER_EQUAL) return 256U;
+    return qcom_cam_chromatix_ae_center_weight_q8(r, c);
+}
+
 static uint32_t ae_meter_grid16(const QcomCamAeState *ae, const uint8_t grid[256])
 {
     uint64_t w_sum = 0ULL;
     uint64_t w_den = 0ULL;
     for (uint32_t r = 0U; r < 16U; r++) {
-        const uint32_t cy_q16 = r * 4096U + 2048U;
         for (uint32_t c = 0U; c < 16U; c++) {
-            const uint32_t cx_q16 = c * 4096U + 2048U;
-            uint32_t wt;
-            if (ae->roi_active && ae->metering_mode == QCOM_CAM_AE_METER_ROI) {
-                const int in_roi = (cx_q16 >= ae->roi.x_q16 &&
-                                    cx_q16 <= ae->roi.x_q16 + ae->roi.w_q16 &&
-                                    cy_q16 >= ae->roi.y_q16 &&
-                                    cy_q16 <= ae->roi.y_q16 + ae->roi.h_q16);
-                wt = in_roi ? 1024U : (uint32_t)(qcom_cam_chromatix_ae_center_weight_q8(r, c) >> 3);
-            } else if (ae->metering_mode == QCOM_CAM_AE_METER_SPOT) {
-                wt = (r >= 7U && r <= 8U && c >= 7U && c <= 8U) ? 256U : 0U;
-            } else if (ae->metering_mode == QCOM_CAM_AE_METER_EQUAL) {
-                wt = 256U;
-            } else {
-                wt = qcom_cam_chromatix_ae_center_weight_q8(r, c);
-            }
+            const uint32_t wt = ae_cell_weight(ae, r, c);
             w_sum += (uint64_t)grid[r * 16U + c] * (uint64_t)wt;
             w_den += (uint64_t)wt;
         }
     }
     return (w_den > 0ULL) ? (uint32_t)((w_sum + (w_den >> 1)) / w_den) : 0U;
+}
+
+/* Exposure of the main flash from a frame without light and one with the pre-flash (com.qti.stats.aecxcore.so
+ * 0x2c168..0x2c198): the pre-flash frame is brought to the exposure of the first, and what it is brighter by is multiplied
+ * by the flux ratio of the two LED currents (aecxflash). The weighted mean of that goes to the frame target. */
+int qcom_cam_ae_flash_exposure(const QcomCamAeState *ae, const QcomCamAeMeter *off, const QcomCamAeMeter *low,
+                               uint32_t flux_q8, QcomCamStillFrame *f, uint32_t *out_lux_idx)
+{
+    if (!ae || !off || !low || !f || off->exposure == 0ULL || low->exposure == 0ULL || ae->max_lines == 0U) return -1;
+    const uint64_t inc_q12 = (off->exposure << 12) / low->exposure;
+    uint64_t sum = 0ULL, sum_off = 0ULL, den = 0ULL;
+    for (uint32_t i = 0U; i < 256U; i++) {
+        const uint64_t w = ae_cell_weight(ae, i / 16U, i % 16U);
+        const uint64_t dark = (uint64_t)off->grid[i] << 8, lit = ((uint64_t)low->grid[i] * inc_q12) >> 4; /* Q8 */
+        sum     += w * ((lit > dark) ? dark + (((lit - dark) * flux_q8) >> 8) : lit);
+        sum_off += w * dark;
+        den     += w;
+    }
+    if (den == 0ULL) return -1;
+    uint64_t luma_q8 = sum / den, off_q8 = sum_off / den;
+    if (luma_q8 < 256ULL) luma_q8 = 256ULL;
+    if (off_q8 < 256ULL)  off_q8  = 256ULL;
+    uint32_t tgt = qcom_cam_chromatix_ae_target_luma8(ae->sensor_id, ae->lux_idx, ae->mode_id == QCOM_CAM_MODE_STILL_2X_ISZ);
+    tgt = (uint32_t)(((uint64_t)tgt * qcom_cam_chromatix_ev_bias_mult_q10(ae->ev_bias_q8) + 512ULL) >> 10);
+    if (tgt < 6U)   tgt = 6U;
+    if (tgt > 220U) tgt = 220U;
+    uint64_t e = off->exposure * ((uint64_t)tgt << 8) / luma_q8;
+    const uint64_t e_min = (uint64_t)ae->min_lines * ae->min_gain_q8, e_max = (uint64_t)ae->max_lines * ae->max_gain_q8;
+    if (e < e_min) e = e_min;
+    if (e > e_max) e = e_max;
+    uint32_t lines = 0U, gain = 256U, dgain = 256U;
+    ae_split_exposure(ae, e, &lines, &gain, &dgain);
+    const uint64_t us = ((uint64_t)lines * (ae->line_time_ns ? ae->line_time_ns : 10000U) + 500ULL) / 1000ULL;
+    f->bias_q8 = 0;
+    f->manual  = 1U;
+    f->gain_q8 = (uint32_t)(((uint64_t)gain * dgain + 128ULL) >> 8);
+    f->time_us = us ? (uint32_t)us : 1U;
+    if (out_lux_idx) {
+        /* The index of the scene under the flash: 77.8985 log10 of exposure over luma, against the frame without light */
+        const int32_t d = (int32_t)ae_log2_q8(e) - (int32_t)ae_log2_q8(off->exposure) +
+                          (int32_t)ae_log2_q8(off_q8) - (int32_t)ae_log2_q8((uint64_t)tgt << 8);
+        const int32_t lux = (int32_t)ae->lux_idx + (d * 6003) / 65536;
+        *out_lux_idx = (lux < 0) ? 0U : (uint32_t)lux;
+    }
+    return 0;
 }
 
 static int ae_step_frame(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256],

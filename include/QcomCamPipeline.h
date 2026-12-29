@@ -263,6 +263,18 @@ extern "C" {
 #define QCOM_CAM_DBG_IFE_OV_MAX       16U
 #define QCOM_CAM_IQ_IFE_MASK          0x00000F00U
 
+/* Flash. LED currents and flux of the tuning module aecxflash (90 and 450 mA per LED, both LEDs alike). The LED controller
+ * times out by itself after 1280 ms at most and after 200 ms by default (qcom,duration-ms, leds-qti-flash.c). */
+#define QCOM_CAM_FLASH_PRE_MA         90U
+#define QCOM_CAM_FLASH_MAIN_MA        450U
+#define QCOM_CAM_FLASH_LEDS           2U
+#define QCOM_CAM_FLASH_MAX_MS         1280U
+#define QCOM_CAM_FLASH_DEFAULT_MS     200U
+#define QCOM_CAM_FLASH_SEQ_IDLE       0U
+#define QCOM_CAM_FLASH_SEQ_START      1U /* The pre-flash goes on with the next frame */
+#define QCOM_CAM_FLASH_SEQ_METER      2U
+#define QCOM_CAM_FLASH_SEQ_MAIN       3U /* still_plan is exposed with the main flash */
+
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,
     QCOM_CAM_HW_PATH_A_IFE_IPE   = 1, /* CSID -> Full/Dual IFE -> 4-slot UBWC TP10 -> IPE 680 -> IOSurface(s) */
@@ -295,6 +307,7 @@ typedef struct QcomCamZeroCopyTarget {
     uint8_t  still_try;
     uint8_t  pair;               /* 0, or 1 + 2 * index in ipe_pair + part: the outputs of one frame in two IPE requests */
     uint16_t adrc_q8;            /* Gain of the tone curve left to the client with the matrix, 0 = no curve */
+    uint16_t strobe_ma;          /* Current of all LEDs in this frame, 0 = no flash */
     uint64_t job_cookie;         /* Returned verbatim in completion callback */
     /* Optional simultaneous 2nd (Video) & 3rd (App/FD) outputs for Path A IPE 680 SIMO */
     uint64_t video_y_iova;
@@ -779,7 +792,27 @@ typedef struct QcomCamStreamHwState {
     uint32_t                 still_retries;     /* IPE errors of still frames answered by taking them again */
     uint8_t                  still_gen;         /* Counts the capture commands */
     uint8_t                  still_try;         /* Attempt of the current capture, 0..QCOM_CAM_STILL_TRIES */
-    uint16_t                 pad_retry;
+    /* Flash capture: pre-flash metering, then the frames of still_plan with the main flash */
+    uint8_t                  flash_state;       /* QCOM_CAM_FLASH_SEQ_* */
+    uint8_t                  flash_led;         /* 0 off, 1 pre-flash, 2 main flash */
+    uint8_t                  flash_wait_af;     /* The client wants the focus settled in the pre-flash */
+    uint8_t                  flash_swapped;     /* White balance and tone of the flash are in use */
+    uint32_t                 flash_from;        /* First frame that the pre-flash lights whole */
+    uint32_t                 flash_until;       /* Metering: its last frame. After the main flash: first frame without light */
+    uint32_t                 flash_first;       /* First and last frame of the main flash that is or was on */
+    uint32_t                 flash_fired;
+    uint32_t                 flash_tries;       /* Main flashes of this capture, at most 1 + QCOM_CAM_STILL_TRIES */
+    uint32_t                 flash_ma;          /* Main flash, per LED */
+    uint32_t                 flash_lux_idx;
+    int32_t                  flash_rc;          /* Last failure of the LED controller */
+    uint32_t                 flash_shots;       /* Main flashes since stream start */
+    QcomCamAeMeter           meter_last;        /* Newest frame without light */
+    QcomCamAeMeter           meter_low;         /* Newest frame with the pre-flash */
+    QcomCamAeState           flash_ae;          /* Exposure control as before the pre-flash */
+    QcomCamAwbState          flash_awb;         /* Decision under the pre-flash */
+    QcomCamAwbState          ambient_awb;
+    QcomCamStillFrame        flash_frames[QCOM_CAM_STILL_FRAMES]; /* As asked for, when the flash fails */
+    uint32_t                 flash_frame_cnt;
     uint32_t                 still_head;
     uint32_t                 still_count;
     QcomCamZeroCopyTarget    still_queue[QCOM_CAM_STILL_QUEUE];
@@ -1031,6 +1064,9 @@ typedef struct QcomCamPipeline {
     uint32_t               dbg_flags;
     uint32_t               dbg_flags2;
     uint32_t               dbg_iq;
+    uint32_t               flash_limit_ma;    /* Main flash per LED at most, 0 = no flash */
+    /* Rear LEDs at ma each for ms at most, a limit the LED controller keeps itself; ma 0 turns them off */
+    int                  (*flash_led)(uint32_t stream, uint32_t ma, uint32_t ms);
     uint32_t               dbg_ife_ov_cnt;                         /* camdbg ifeov: pixel path registers of one stream */
     uint32_t               dbg_ife_ov_stream;
     uint32_t               dbg_ife_ov[QCOM_CAM_DBG_IFE_OV_MAX][2]; /* offset and value, written last in every frame */
@@ -1208,8 +1244,9 @@ int  qcom_cam_pipeline_step_ae(QcomCamPipeline *p, uint32_t idx, uint32_t avg_lu
 int  qcom_cam_pipeline_step_ae_unified(QcomCamPipeline *p, uint32_t idx,
                                        const QcomCamCompactStats *stats, uint32_t frame_seq);
 /* Take the still frames of one capture command. The surfaces queued with on_capture receive them in order. */
+/* flash: 0 none, 1 with flash, 3 with flash and the focus settled first */
 int  qcom_cam_pipeline_capture_stills(QcomCamPipeline *p, uint32_t idx,
-                                      const QcomCamStillFrame *frames, uint32_t count);
+                                      const QcomCamStillFrame *frames, uint32_t count, uint32_t flash);
 /* Exposure of the frame with this SOF time; -1 when it is no longer known. */
 int  qcom_cam_pipeline_frame_exposure(const QcomCamPipeline *p, uint32_t idx, uint64_t sof_qtimer,
                                       QcomCamAePending *out);

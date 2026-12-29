@@ -203,6 +203,7 @@ struct CameraBridge {
     bool              initialized  = false;
     QcomCamFlashMode  flashMode[QCOM_CAM_ACTIVE_STREAMS]{};
     volatile uint32_t flashStrobeActive[QCOM_CAM_ACTIVE_STREAMS]{};
+    volatile uint32_t flashSequence[QCOM_CAM_ACTIVE_STREAMS]{}; /* LEDs of a flash capture are on */
     uint64_t          flashStrobeCookie[QCOM_CAM_ACTIVE_STREAMS]{};
     bool              flashRestoreTorch[QCOM_CAM_ACTIVE_STREAMS]{};
     bool              flashRestoreOisValid[QCOM_CAM_ACTIVE_STREAMS]{};
@@ -586,6 +587,32 @@ int icpShutdownPil(void *, uint32_t)
 }
 
 uint64_t opsQtimerTicks(void *) { return qcom_camera_qtimer_ticks(); }
+
+/* LEDs of a flash capture. The controller ends every strobe by its own timer and by the watchdog of its driver, also when
+ * nobody turns it off; stopping the stream does too. */
+void flashSequenceOff(uint32_t stream_idx)
+{
+    if (stream_idx >= QCOM_CAM_ACTIVE_STREAMS) return;
+    if (__atomic_exchange_n(&gCam.flashSequence[stream_idx], 0u, __ATOMIC_ACQ_REL) == 0u) return;
+    if (&qcom_pmic_flash_strobe_end != nullptr) (void)qcom_pmic_flash_strobe_end(gCam.flashMode[stream_idx] == QCOM_CAM_FLASH_TORCH);
+}
+
+int opsFlashLed(uint32_t stream_idx, uint32_t ma, uint32_t ms)
+{
+    if (stream_idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    if (ma == 0u) {
+        flashSequenceOff(stream_idx);
+        return 0;
+    }
+    if (&qcom_pmic_flash_strobe == nullptr || &qcom_pmic_flash_strobe_end == nullptr ||
+        &qcom_pmic_flash_available == nullptr || !qcom_pmic_flash_available()) {
+        return -19;
+    }
+    __atomic_store_n(&gCam.flashSequence[stream_idx], 1u, __ATOMIC_RELEASE);
+    const int rc = qcom_pmic_flash_strobe(ma, ms);
+    if (rc != 0) flashSequenceOff(stream_idx);
+    return rc;
+}
 
 int icpSetGdscHwMode(void *ctx, uint32_t core_mask, int hw_mode)
 {
@@ -1717,6 +1744,7 @@ extern "C" int qcom_camera_probe(void)
     qcom_cam_pipeline_init(&gCam.pipe, &ops);
     gCam.pipe.trace_step = opsTraceStep;
     gCam.pipe.trace_ctx  = &gCam;
+    gCam.pipe.flash_led  = opsFlashLed;
 
     const int rc = qcom_cam_pipeline_bringup(&gCam.pipe, dbCopy, SM8550_CAM_SZ_CMD_DB, kDefaultTcsIdx);
     IOFreeData(dbCopy, SM8550_CAM_SZ_CMD_DB);
@@ -2096,6 +2124,7 @@ extern "C" void qcom_camera_stop(uint32_t idx)
 {
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return;
     endAsyncStillFlash(idx);
+    flashSequenceOff(idx);
     IOLockLock(gCam.streamLock[idx]);
     const bool     wasActive = __atomic_load_n(&gCam.pipe.streams[idx].streaming, __ATOMIC_ACQUIRE) != 0;
     const uint64_t t0        = qcom_camera_qtimer_ticks();
@@ -2143,6 +2172,7 @@ extern "C" void qcom_camera_idle(void)
     flashSetOff();
     for (uint32_t i = 0u; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
         endAsyncStillFlash(i);
+        flashSequenceOff(i);
         IOLockLock(gCam.streamLock[i]);
         qcom_cam_pipeline_stop_hw_zero_copy(&gCam.pipe, i);
         qcom_cam_pipeline_detach_hw_workspace(&gCam.pipe, i);
@@ -2692,11 +2722,11 @@ extern "C" int qcom_camera_hint_af(uint32_t idx)
     return rc;
 }
 
-extern "C" int qcom_camera_capture_stills(uint32_t idx, const QcomCamStillFrame *frames, uint32_t count)
+extern "C" int qcom_camera_capture_stills(uint32_t idx, const QcomCamStillFrame *frames, uint32_t count, uint32_t flash)
 {
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
     IOLockLock(gCam.streamLock[idx]);
-    const int rc = qcom_cam_pipeline_capture_stills(&gCam.pipe, idx, frames, count);
+    const int rc = qcom_cam_pipeline_capture_stills(&gCam.pipe, idx, frames, count, flash);
     IOLockUnlock(gCam.streamLock[idx]);
     return rc;
 }
@@ -3409,6 +3439,29 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
                                                   gCam.pipe.dbg_ife_ov[i][1]));
         }
         if (pos + 2u < cap) { out[pos++] = '\n'; out[pos] = '\0'; }
+        return 0;
+    }
+
+    if (strcmp(tok[0], "flash") == 0) { /* flash [mA]: main flash per LED at most, 0 = no flash; 450 is the official current */
+        if (nt >= 2) {
+            bool ok = false;
+            const uint32_t v = dbgParseU32(tok[1], &ok);
+            if (!ok || v > QCOM_CAM_FLASH_MAIN_MA) {
+                snprintf(out, cap, "err: flash <0..%u>\n", QCOM_CAM_FLASH_MAIN_MA);
+                return 0;
+            }
+            __atomic_store_n(&gCam.pipe.flash_limit_ma, v, __ATOMIC_RELEASE);
+        }
+        uint32_t pos = static_cast<uint32_t>(snprintf(out, cap, "flash limit=%u mA\n", __atomic_load_n(&gCam.pipe.flash_limit_ma, __ATOMIC_ACQUIRE)));
+        for (uint32_t i = 0u; i < QCOM_CAM_ACTIVE_STREAMS && pos + 320u < cap; i++) {
+            const QcomCamStreamHwState &h = gCam.pipe.streams[i].hw;
+            if (h.flash_shots == 0u && h.flash_state == 0u && h.flash_rc == 0) continue;
+            pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos,
+                "st=%u state=%u led=%u shots=%u rc=%d ma=%u from=%u until=%u fired=%u off=%llu low=%llu time=%u us gain=%u lux=%u cct=%u\n",
+                i, h.flash_state, h.flash_led, h.flash_shots, h.flash_rc, h.flash_ma, h.flash_from, h.flash_until, h.flash_fired,
+                static_cast<unsigned long long>(h.meter_last.exposure), static_cast<unsigned long long>(h.meter_low.exposure),
+                h.still_plan[0].time_us, h.still_plan[0].gain_q8, h.flash_lux_idx, h.flash_awb.cct_k));
+        }
         return 0;
     }
 

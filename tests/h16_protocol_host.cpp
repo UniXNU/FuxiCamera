@@ -474,11 +474,11 @@ int main()
     assert(qcom_camera_smmu_unmap_surface(stillIova, stillMapSz,
                                           QCOM_CAM_SMMU_CB_MASK_IFE | QCOM_CAM_SMMU_CB_MASK_ICP) == 0);
 
-    fuxi_h16_ctrl_record_still_result(ctrl, 0U, fired, sMa, sCct);
-
     auto *metaBuf = static_cast<uint8_t *>(calloc(1U, 128U * 1024U));
     assert(metaBuf != nullptr);
-    const size_t mw = fuxi_h16_ctrl_fill_meta(ctrl, 0U, 99U, 1U, 4096U, 3072U, 0U, 0U, 0ULL, nullptr, metaBuf, 128U * 1024U);
+    FuxiH16StillColor stillColor{};
+    stillColor.strobe_ma = 800U;
+    const size_t mw = fuxi_h16_ctrl_fill_meta(ctrl, 0U, 99U, 1U, 4096U, 3072U, 0U, 0U, 0ULL, &stillColor, metaBuf, 128U * 1024U);
     assert(mw > 0x14000U);
     const uint32_t off0  = mockGetLe32(metaBuf + 0x14U + 0U * 4U);
     const uint32_t off1  = mockGetLe32(metaBuf + 0x14U + 1U * 4U);

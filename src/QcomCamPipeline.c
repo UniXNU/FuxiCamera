@@ -2839,9 +2839,191 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     return 0;
 }
 
+/* ---- Flash capture ----
+ * Order of the official one: the frame without light, the pre-flash until exposure, white balance and focus settle, then the
+ * main flash. The kernel driver turns the LEDs on at the SOF before the frame (cam_flash_publish_dev_info of camera.ko: pipeline
+ * delay 1, trigger SOF), so every row of a rolling shutter gets the light; they go off when the frame has been read out. */
+
+static int pipeline_flash_led(QcomCamPipeline *p, uint32_t idx, uint32_t ma, uint32_t ms)
+{
+    QcomCamStreamHwState *hw = &p->streams[idx].hw;
+    const int rc = p->flash_led ? p->flash_led(idx, ma, ms) : -1;
+    if (rc != 0) hw->flash_rc = rc;
+    if (ma == 0U || rc != 0) hw->flash_led = 0U;
+    return rc;
+}
+
+static uint32_t pipeline_frame_us(const QcomCamStreamState *s, const QcomCamSensorModeDesc *m)
+{
+    const uint32_t lines = s->hw.fll_set ? s->hw.fll_set : m->frame_length_lines;
+    const uint32_t us = (uint32_t)((uint64_t)lines * (s->ae.line_time_ns ? s->ae.line_time_ns : 10000U) / 1000ULL);
+    return us ? us : 33333U;
+}
+
+/* White balance and tone of the flash for its frame, and back */
+static void pipeline_flash_swap(QcomCamStreamState *s, int on)
+{
+    QcomCamStreamHwState *hw = &s->hw;
+    if (on != 0 && hw->flash_swapped == 0U) {
+        hw->ambient_awb   = s->awb;
+        s->awb            = hw->flash_awb;
+        s->ae.adrc_q8     = 256U;
+        s->ae.lux_idx     = hw->flash_lux_idx;
+        hw->flash_swapped = 1U;
+    } else if (on == 0 && hw->flash_swapped != 0U) {
+        s->awb            = hw->ambient_awb;
+        s->ae.adrc_q8     = hw->flash_ae.adrc_q8;
+        s->ae.lux_idx     = hw->flash_ae.lux_idx;
+        hw->flash_swapped = 0U;
+    }
+}
+
+/* Light off and everything as before the pre-flash */
+static void pipeline_flash_end(QcomCamPipeline *p, uint32_t idx)
+{
+    QcomCamStreamState   *s  = &p->streams[idx];
+    QcomCamStreamHwState *hw = &s->hw;
+    if (hw->flash_led != 0U) (void)pipeline_flash_led(p, idx, 0U, 0U);
+    pipeline_flash_swap(s, 0);
+    if (hw->flash_state == QCOM_CAM_FLASH_SEQ_METER) {
+        s->ae             = hw->flash_ae;
+        hw->exp_write_due = 1U;
+    }
+    hw->flash_state = QCOM_CAM_FLASH_SEQ_IDLE;
+}
+
+/* The frames that the capture still lacks, without flash */
+static void pipeline_flash_give_up(QcomCamPipeline *p, uint32_t idx)
+{
+    QcomCamStreamHwState *hw = &p->streams[idx].hw;
+    const uint32_t next = (hw->flash_state == QCOM_CAM_FLASH_SEQ_MAIN) ? hw->still_expect : 1U;
+    pipeline_flash_end(p, idx);
+    memcpy(hw->still_plan, hw->flash_frames, sizeof(hw->still_plan));
+    pipe_zero(hw->exp_still, sizeof(hw->exp_still));
+    hw->still_plan_next = next - 1U;
+    hw->still_expect    = next;
+    hw->still_plan_cnt  = hw->flash_frame_cnt;
+}
+
+/* At SOF n, before anything else of the frame */
+static void pipeline_flash_at_sof(QcomCamPipeline *p, uint32_t idx, const QcomCamSensorModeDesc *m)
+{
+    QcomCamStreamState   *s  = &p->streams[idx];
+    QcomCamStreamHwState *hw = &s->hw;
+    if (hw->flash_state == QCOM_CAM_FLASH_SEQ_IDLE) return;
+    const uint32_t n  = __atomic_load_n(&hw->sof_id, __ATOMIC_ACQUIRE);
+    const uint32_t us = pipeline_frame_us(s, m);
+
+    if (hw->flash_state == QCOM_CAM_FLASH_SEQ_START) {
+        hw->flash_ae          = s->ae;
+        hw->meter_low.exposure = 0ULL;
+        hw->flash_awb.initialized = 0U;
+        if (pipeline_flash_led(p, idx, QCOM_CAM_FLASH_PRE_MA, QCOM_CAM_FLASH_MAX_MS) != 0) {
+            pipeline_flash_give_up(p, idx);
+            return;
+        }
+        hw->flash_led   = 1U;
+        hw->flash_state = QCOM_CAM_FLASH_SEQ_METER;
+        /* The rows of frame n + 1 may have been exposed in part already. The last frame ends within the time limit. */
+        const uint32_t frames = QCOM_CAM_FLASH_MAX_MS * 1000U / us;
+        hw->flash_from  = n + 2U;
+        hw->flash_until = n + ((frames > 4U) ? frames - 2U : 2U);
+        return;
+    }
+    if (hw->flash_state == QCOM_CAM_FLASH_SEQ_METER) {
+        /* The statistics of the last frame should have ended the metering */
+        if ((int32_t)(n - hw->flash_until) > 1) pipeline_flash_give_up(p, idx);
+        return;
+    }
+    if (hw->exp_still[(n + 1U) % QCOM_CAM_EXP_HIST] != 0U && hw->exp_hist[(n + 1U) % QCOM_CAM_EXP_HIST].frame_seq == n + 1U) {
+        if (hw->flash_led != 2U) {
+            /* From this SOF to the end of the last frame */
+            uint32_t ms = ((hw->flash_frame_cnt + 1U) * us + 999U) / 1000U + 10U;
+            if (ms < QCOM_CAM_FLASH_DEFAULT_MS) ms = QCOM_CAM_FLASH_DEFAULT_MS;
+            if (ms > QCOM_CAM_FLASH_MAX_MS)     ms = QCOM_CAM_FLASH_MAX_MS;
+            if (hw->flash_tries > QCOM_CAM_STILL_TRIES || pipeline_flash_led(p, idx, hw->flash_ma, ms) != 0) {
+                pipeline_flash_give_up(p, idx);
+                return;
+            }
+            hw->flash_led   = 2U;
+            hw->flash_first = n + 1U;
+            hw->flash_tries++;
+            hw->flash_shots++;
+        }
+        hw->flash_fired = n + 1U;
+    } else if (hw->flash_led == 2U) {
+        if (hw->exp_still[n % QCOM_CAM_EXP_HIST] == 0U) {
+            (void)pipeline_flash_led(p, idx, 0U, 0U);
+            hw->flash_until = n + 2U;
+        }
+    } else if (hw->flash_swapped != 0U && hw->flash_until != 0U && (int32_t)(n - hw->flash_until) >= -1) {
+        /* One frame later: the last lit frame has gone to the IPE by now */
+        pipeline_flash_swap(s, 0);
+    }
+}
+
+/* With every new statistics of a frame with the pre-flash: when it has settled, or at its last frame, the exposure of the
+ * main flash is computed and the capture starts. */
+static void pipeline_flash_metered(QcomCamPipeline *p, uint32_t idx, uint32_t frame)
+{
+    QcomCamStreamState   *s  = &p->streams[idx];
+    QcomCamStreamHwState *hw = &s->hw;
+    const int searching = (s->af.phase != QCOM_CAM_AF_IDLE && s->af.phase != QCOM_CAM_AF_LOCKED &&
+                           s->af.phase != QCOM_CAM_AF_MANUAL) ? 1 : 0;
+    const int settled = ((s->ae.settled != 0U || s->ae.steady != 0U) && hw->flash_awb.initialized != 0U &&
+                         !(hw->flash_wait_af != 0U && searching)) ? 1 : 0;
+    if (!settled && (int32_t)(frame - hw->flash_until) < 0) return;
+
+    /* aecxflash: flux of 450 mA against 90 mA. Below 450 mA, for the first tests, on the line between the two. */
+    const uint32_t full_q8 = (s->sensor_id == QCOM_CAM_REAR_ULTRA) ? 922U : 1075U; /* 3.6 and 4.2 */
+    const uint32_t limit = __atomic_load_n(&p->flash_limit_ma, __ATOMIC_ACQUIRE);
+    hw->flash_ma = (limit < QCOM_CAM_FLASH_MAIN_MA) ? limit : QCOM_CAM_FLASH_MAIN_MA;
+    if (hw->flash_ma < QCOM_CAM_FLASH_PRE_MA) hw->flash_ma = QCOM_CAM_FLASH_PRE_MA;
+    const uint32_t flux_q8 = 256U + (full_q8 - 256U) * (hw->flash_ma - QCOM_CAM_FLASH_PRE_MA) /
+                                    (QCOM_CAM_FLASH_MAIN_MA - QCOM_CAM_FLASH_PRE_MA);
+    QcomCamStillFrame f;
+    pipe_zero(&f, sizeof(f));
+    if (qcom_cam_ae_flash_exposure(&hw->flash_ae, &hw->meter_last, &hw->meter_low, flux_q8, &f, &hw->flash_lux_idx) != 0) {
+        pipeline_flash_give_up(p, idx);
+        return;
+    }
+    if (hw->flash_awb.initialized == 0U) hw->flash_awb = s->awb;
+    (void)pipeline_flash_led(p, idx, 0U, 0U);
+    s->ae             = hw->flash_ae;
+    hw->exp_write_due = 1U;
+    for (uint32_t k = 0U; k < hw->flash_frame_cnt; k++) {
+        const uint8_t tone = hw->flash_frames[k].tone;
+        hw->still_plan[k]      = f;
+        hw->still_plan[k].tone = tone;
+    }
+    pipe_zero(hw->exp_still, sizeof(hw->exp_still));
+    hw->flash_state     = QCOM_CAM_FLASH_SEQ_MAIN;
+    hw->flash_first     = 1U; /* None yet: the last is before the first */
+    hw->flash_fired     = 0U;
+    hw->flash_tries     = 0U;
+    hw->flash_until     = 0U;
+    hw->still_plan_next = 0U;
+    hw->still_expect    = 1U;
+    hw->still_plan_cnt  = hw->flash_frame_cnt;
+}
+
+/* Frames whose light is not that of the scene leave the running exposure and white balance alone. */
+static int pipeline_flash_holds(const QcomCamStreamHwState *hw, uint32_t frame)
+{
+    if (hw->flash_state == QCOM_CAM_FLASH_SEQ_IDLE || hw->flash_state == QCOM_CAM_FLASH_SEQ_START) return 0;
+    if (hw->flash_state == QCOM_CAM_FLASH_SEQ_METER) return 1;
+    return (hw->flash_until == 0U || (int32_t)(frame - hw->flash_until) < 0) ? 1 : 0;
+}
+
 static void pipeline_exposure_reset(QcomCamStreamState *s)
 {
     QcomCamStreamHwState *hw = &s->hw;
+    hw->flash_state         = QCOM_CAM_FLASH_SEQ_IDLE;
+    hw->flash_led           = 0U;
+    hw->flash_swapped       = 0U;
+    hw->flash_shots         = 0U;
+    hw->flash_rc            = 0;
+    hw->meter_last.exposure = 0ULL;
     hw->sof_id         = 0U;
     hw->done_frame_id  = 0U;
     hw->stats_be_frame = 0U;
@@ -2904,6 +3086,10 @@ static void pipeline_exposure_at_sof(QcomCamPipeline *p, uint32_t idx, const Qco
     if (hw->still_plan_next < hw->still_plan_cnt) {
         qcom_cam_ae_still_exposure(&s->ae, &hw->still_plan[hw->still_plan_next], &next);
         still = (uint8_t)(++hw->still_plan_next);
+        if (hw->flash_state == QCOM_CAM_FLASH_SEQ_MAIN) {
+            pipeline_flash_swap(s, 1);
+            hw->flash_until = 0U;
+        }
         hw->exp_write_due = 1U;
     }
     if (hw->exp_write_due != 0U) {
@@ -2948,8 +3134,16 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t 
 
         QcomCamAeDecision dec;
         const uint32_t f = hw->stats_be_frame;
-        s->ae.pending[f & 3U] = hw->exp_hist[f % QCOM_CAM_EXP_HIST];
-        if (hw->exp_still[f % QCOM_CAM_EXP_HIST] == 0U &&
+        const QcomCamAePending *fe = &hw->exp_hist[f % QCOM_CAM_EXP_HIST];
+        s->ae.pending[f & 3U] = *fe;
+        const int hold  = pipeline_flash_holds(hw, f);
+        const int meter = (hw->flash_state == QCOM_CAM_FLASH_SEQ_METER && (int32_t)(f - hw->flash_from) >= 0) ? 1 : 0;
+        if (hw->exp_still[f % QCOM_CAM_EXP_HIST] == 0U && (!hold || meter)) {
+            QcomCamAeMeter *mt = meter ? &hw->meter_low : &hw->meter_last;
+            memcpy(mt->grid, aec.ae_grid_luma8, sizeof(mt->grid));
+            mt->exposure = (uint64_t)fe->shutter_lines * fe->analog_gain_q8;
+        }
+        if (hw->exp_still[f % QCOM_CAM_EXP_HIST] == 0U && (!hold || meter) &&
             qcom_cam_ae_step_from_hw_be(&s->ae, aec.ae_grid_luma8, aec.p05_luma8, aec.p98_luma8,
                                         aec.sat_ratio_q10, f, &dec) != 0) {
             hw->exp_write_due = 1U;
@@ -2974,7 +3168,16 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t 
         s->af.spotlight = (qcom_cam_af_spotlight_limits(&s->af, s->ae.lux_idx, &sat_pct, &sat_cells) &&
                            qcom_cam_ife780_saturated_cells(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AWB_BG, QCOM_CAM_BG_GRID_W,
                                                            QCOM_CAM_BG_GRID_H, &s->af.roi, sat_pct) >= sat_cells) ? 1U : 0U;
-        qcom_cam_isp_awb_step(&s->awb, &s->isp_cfg, &s->last_stats);
+        const uint32_t wf = hw->stats_be_frame;
+        if (!pipeline_flash_holds(hw, wf)) {
+            qcom_cam_isp_awb_step(&s->awb, &s->isp_cfg, &s->last_stats);
+        } else if (hw->flash_state == QCOM_CAM_FLASH_SEQ_METER && (int32_t)(wf - hw->flash_from) >= 0) {
+            /* The decision of this frame alone. Without the values of flashDecV1 for the main flash the library takes the
+             * gains of the pre-flash for it ("Invalid Algo Main Flash gain"). */
+            hw->flash_awb             = s->awb;
+            hw->flash_awb.initialized = 0U;
+            qcom_cam_isp_awb_step(&hw->flash_awb, &s->isp_cfg, &s->last_stats);
+        }
         pipeline_update_lsc(p, idx, 0);
         s->last_metrics.est_cct_k       = s->awb.cct_k;
         s->last_metrics.wb_gains_q12[0] = s->awb.gain_r_q12;
@@ -2987,6 +3190,11 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t 
             s->last_metrics.ccm_q10[k] = s->awb.ccm_q10[k];
             s->last_metrics.ccm_q12[k] = s->awb.ccm_q12[k];
         }
+    }
+
+    if (hw->flash_state == QCOM_CAM_FLASH_SEQ_METER && (groups & (1U << IFE780_COMP_GRP_STATS_BE0)) != 0U &&
+        hw->meter_low.exposure != 0ULL && (int32_t)(hw->stats_be_frame - hw->flash_from) >= 0) {
+        pipeline_flash_metered(p, idx, hw->stats_be_frame);
     }
 
     /* 3. Hardware RS16 (WM[18]) -> 50/60 Hz Anti-Flicker (AFD) -> FLL-invariant band step
@@ -4175,6 +4383,7 @@ void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx)
         qcom_cam_pipeline_stop(p, idx);
         return;
     }
+    if (hw->flash_state != QCOM_CAM_FLASH_SEQ_IDLE || hw->flash_led != 0U) pipeline_flash_end(p, idx);
     if (__atomic_exchange_n(&s->streaming, 0, __ATOMIC_ACQ_REL) == 0) {
         hw->hw_active = 0U;
         return;
@@ -4377,11 +4586,12 @@ void qcom_cam_pipeline_flush_zc_queue(QcomCamPipeline *p, uint32_t idx, int stat
 }
 
 int qcom_cam_pipeline_capture_stills(QcomCamPipeline *p, uint32_t idx,
-                                     const QcomCamStillFrame *frames, uint32_t count)
+                                     const QcomCamStillFrame *frames, uint32_t count, uint32_t flash)
 {
     if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || !frames || count == 0U || count > QCOM_CAM_STILL_FRAMES) return -1;
     QcomCamStreamHwState *hw = &p->streams[idx].hw;
     if (hw->hw_active == 0U || hw->exec_path != QCOM_CAM_HW_PATH_A_IFE_IPE) return -2;
+    if (hw->flash_state != QCOM_CAM_FLASH_SEQ_IDLE) pipeline_flash_end(p, idx);
     hw->still_gen++;
     hw->still_try = 0U;
     memcpy(hw->still_plan, frames, count * sizeof(frames[0]));
@@ -4389,6 +4599,16 @@ int qcom_cam_pipeline_capture_stills(QcomCamPipeline *p, uint32_t idx,
     hw->still_plan_next = 0U;
     hw->still_expect    = 1U;
     hw->still_plan_cnt  = count;
+    if ((flash & 1U) != 0U && p->flash_led != NULL && p->streams[idx].sensor_id != QCOM_CAM_FRONT &&
+        __atomic_load_n(&p->flash_limit_ma, __ATOMIC_ACQUIRE) != 0U && hw->meter_last.exposure != 0ULL) {
+        /* The frames wait for the metering */
+        memcpy(hw->flash_frames, hw->still_plan, sizeof(hw->flash_frames));
+        hw->flash_frame_cnt = count;
+        hw->still_plan_cnt  = 0U;
+        hw->still_expect    = 0U;
+        hw->flash_wait_af   = ((flash & 2U) != 0U) ? 1U : 0U;
+        hw->flash_state     = QCOM_CAM_FLASH_SEQ_START;
+    }
     return 0;
 }
 
@@ -4988,6 +5208,8 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
         work_done = 1;
     }
 
+    if ((ev & QCOM_CAM_HWEVT_CSID_SOF) != 0U) pipeline_flash_at_sof(p, idx, m);
+
     /* 2. Path A: arm the slot of the next frame. This comes first so that a slow IPE_CONFIG_IO cannot
      *    delay it past the next SOF. */
     if ((ev & (QCOM_CAM_HWEVT_CSID_SOF | QCOM_CAM_HWEVT_CSID_RUP)) != 0U &&
@@ -5052,7 +5274,10 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
         const uint32_t ipe_max = (hw->bufs.tp10_slots > 3U) ? (hw->bufs.tp10_slots - 2U) : 1U;
         const uint32_t frame   = hw->tp10_frame[slot % QCOM_CAM_TP10_SOF_SLOTS];
         const int busy = (uint32_t)__builtin_popcount(pipeline_ipe_inflight_tp10_mask(hw)) >= ipe_max;
-        const uint32_t still = pipeline_still_index(hw, frame, busy || still_wait);
+        /* A frame of a flash capture whose SOF was handled too late for the LEDs is taken again. */
+        const int unlit = (hw->flash_state == QCOM_CAM_FLASH_SEQ_MAIN &&
+                           ((int32_t)(frame - hw->flash_first) < 0 || (int32_t)(frame - hw->flash_fired) > 0)) ? 1 : 0;
+        const uint32_t still = pipeline_still_index(hw, frame, busy || still_wait || unlit);
         /* The IFE statistics of a skipped frame still feed exposure, white balance and focus. */
         const uint32_t skip = __atomic_load_n(&hw->frame_skip, __ATOMIC_ACQUIRE);
         if (busy) {
@@ -5070,6 +5295,8 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
                 tgt.still_idx = (tgt.on_capture != 0U) ? (uint8_t)still : 0U;
                 tgt.still_gen = hw->still_gen;
                 tgt.still_try = hw->still_try;
+                tgt.strobe_ma = (still != 0U && tgt.on_capture != 0U && hw->flash_state == QCOM_CAM_FLASH_SEQ_MAIN)
+                                    ? (uint16_t)(hw->flash_ma * QCOM_CAM_FLASH_LEDS) : 0U;
                 const int ipe_rc = pipeline_submit_ipe_target(p, idx, slot, &tgt);
                 __atomic_store_n(&p->dbg_ipe_sub_rc, (int32_t)ipe_rc, __ATOMIC_RELAXED);
                 if (ipe_rc != 0) (void)pipeline_done_push(p, idx, &tgt, -5);

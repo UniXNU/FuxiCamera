@@ -355,6 +355,12 @@ typedef struct QcomCamStillFrame {
     uint32_t time_us;
 } QcomCamStillFrame;
 
+/* Statistics of one frame and what it was exposed with */
+typedef struct QcomCamAeMeter {
+    uint8_t  grid[256];
+    uint64_t exposure;         /* Lines x analog gain (Q8), 0 = none */
+} QcomCamAeMeter;
+
 typedef struct QcomCamAeDecision {
     uint8_t  hw_update;        /* 1 if sensor exposure/analog-gain I2C registers changed */
     uint8_t  settled;          /* 1 if within Chromatix +/-2 luma deadband */
@@ -695,6 +701,8 @@ int      qcom_cam_ae_set_roi(QcomCamAeState *ae, const QcomCamAeRoi *roi);
 void     qcom_cam_ae_set_metering(QcomCamAeState *ae, QcomCamAeMeterMode mode);
 void     qcom_cam_ae_set_max_gain(QcomCamAeState *ae, uint32_t max_gain_q8);
 void     qcom_cam_ae_set_manual(QcomCamAeState *ae, uint64_t shutter_ns, uint32_t again_q8);
+int      qcom_cam_ae_flash_exposure(const QcomCamAeState *ae, const QcomCamAeMeter *off, const QcomCamAeMeter *low,
+                                    uint32_t flux_q8, QcomCamStillFrame *f, uint32_t *out_lux_idx);
 void     qcom_cam_ae_still_exposure(const QcomCamAeState *ae, const QcomCamStillFrame *f,
                                     QcomCamAePending *out);
 uint32_t qcom_cam_ae_frame_isp_dgain_q8(const QcomCamAeState *ae, uint32_t frame_seq);
