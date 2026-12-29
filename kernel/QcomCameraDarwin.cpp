@@ -3009,6 +3009,58 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
+    /* lsc [stream]                 colour state: EEPROM AWB, lux index, CCT, uploaded LSC mesh, matrix
+     * lsc <stream> cal|ext|hw <ch>  17x13 values of one channel (0 R, 1 Gr, 2 Gb, 3 B): EEPROM mesh at 0x0060,
+     *                              EEPROM mesh at 0x0750 (both in readout order), hardware gains Q10 */
+    if (strcmp(tok[0], "lsc") == 0) {
+        bool ok = true;
+        const uint32_t st = (nt >= 2) ? dbgParseU32(tok[1], &ok) : 0u;
+        if (!ok || st >= QCOM_CAM_ACTIVE_STREAMS) {
+            snprintf(out, cap, "usage: lsc [0..3] [cal|ext|hw 0..3]\n");
+            return 0;
+        }
+        IOLockLock(gCam.streamLock[st]);
+        const QcomCamStreamState &s = gCam.pipe.streams[st];
+        const QcomCamLscCal &cal = gCam.pipe.lsc_cal[s.sensor_id];
+        uint32_t pos = 0u;
+        if (nt >= 4) {
+            const uint32_t ch = dbgParseU32(tok[3], &ok);
+            const uint16_t *v = nullptr;
+            if (ok && ch < 4u) {
+                if (strcmp(tok[2], "cal") == 0 && cal.valid[0]) v = cal.mesh[0][ch];
+                else if (strcmp(tok[2], "ext") == 0 && cal.valid[1]) v = cal.mesh[1][ch];
+                else if (strcmp(tok[2], "hw") == 0 && s.lsc.table.valid) v = s.lsc.table.gain_q10[ch];
+            }
+            if (!v) pos = static_cast<uint32_t>(snprintf(out, cap, "err: no data\n"));
+            for (uint32_t i = 0u; v && i < FUXI_EEPROM_LSC_NODES && pos + 8u < cap; i++) {
+                pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%u%s", v[i],
+                    (i % FUXI_EEPROM_LSC_W == FUXI_EEPROM_LSC_W - 1u) ? "\n" : " "));
+            }
+        } else {
+            const QcomCamEepromCal &e = gCam.pipe.eeprom[s.sensor_id];
+            pos = static_cast<uint32_t>(snprintf(out, cap,
+                "st=%u module=%#x awb_valid=%u rg=%u bg=%u gbgr=%u lsc cal=%u ext=%u\n"
+                "lux=%u cct=%u filt rg=%u bg=%u zones=%u hw valid=%u bank=%u uploads=%u\n"
+                "ccm %d %d %d / %d %d %d / %d %d %d\n",
+                st, e.module_id, e.awb_valid, e.awb_rg_q10, e.awb_bg_q10, e.awb_gbgr_q10, cal.valid[0], cal.valid[1],
+                s.lsc.lux_idx, s.lsc.cct_k, s.awb.filt_rg_q10, s.awb.filt_bg_q10, s.awb.valid_zones,
+                s.lsc.table.valid, s.lsc.bank, s.lsc.uploads,
+                s.awb.ccm_q10[0], s.awb.ccm_q10[1], s.awb.ccm_q10[2], s.awb.ccm_q10[3], s.awb.ccm_q10[4],
+                s.awb.ccm_q10[5], s.awb.ccm_q10[6], s.awb.ccm_q10[7], s.awb.ccm_q10[8]));
+            static const uint8_t kNode[5] QCOM_CAM_RO_DATA = { 0u, 16u, 110u, 204u, 220u };
+            for (uint32_t ch = 0u; ch < 4u && pos + 96u < cap; ch++) {
+                const uint16_t *h = s.lsc.table.gain_q10[ch];
+                const uint16_t *m = cal.mesh[0][ch];
+                pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos,
+                    "%c hw tl/tr/c/bl/br %u %u %u %u %u  eeprom %u %u %u %u %u\n", "RrbB"[ch],
+                    h[kNode[0]], h[kNode[1]], h[kNode[2]], h[kNode[3]], h[kNode[4]],
+                    m[kNode[0]], m[kNode[1]], m[kNode[2]], m[kNode[3]], m[kNode[4]]));
+            }
+        }
+        IOLockUnlock(gCam.streamLock[st]);
+        return 0;
+    }
+
     if (strcmp(tok[0], "latch") == 0) {
         if (nt >= 2 && strcmp(tok[1], "clr") == 0) {
             for (uint32_t v = 0u; v < 2u; v++) {
@@ -3965,6 +4017,6 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
-    snprintf(out, cap, "usage: r|w|cfg|cfg2|perf|mem|af|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
+    snprintf(out, cap, "usage: r|w|cfg|cfg2|perf|mem|af|ae|lsc|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
     return 0;
 }
