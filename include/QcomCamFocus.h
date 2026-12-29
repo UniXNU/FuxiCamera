@@ -567,6 +567,9 @@ void     qcom_cam_eeprom_defaults(QcomCamEepromCal *out_cal);
 uint8_t  qcom_cam_eeprom_checksum(const uint8_t *buf, uint32_t start, uint32_t end_inclusive);
 int      qcom_cam_eeprom_parse(QcomCamSensorId id, const uint8_t *hdr, uint32_t len, QcomCamEepromCal *out_cal);
 uint32_t qcom_cam_eeprom_read(const QcomCamOps *ops, QcomCamSensorId id, QcomCamEepromCal *out_cal);
+/* Reads [from, to) and looks for the start of a dual camera calibration block. *out_off is 0xFFFFFFFF without a match. */
+uint32_t qcom_cam_eeprom_find_dual_cal(const QcomCamOps *ops, QcomCamSensorId id, uint32_t from, uint32_t to,
+                                       uint32_t *out_off);
 int      qcom_cam_eeprom_parse_ois_cal(QcomCamSensorId id, uint8_t module_id,
                                        const uint8_t *ois_blk, uint32_t ois_len,
                                        const uint8_t *drift_blk, uint32_t drift_len,

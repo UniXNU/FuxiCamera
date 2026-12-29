@@ -1086,6 +1086,38 @@ int qcom_cam_eeprom_parse(QcomCamSensorId id, const uint8_t *hdr, uint32_t len, 
     return (out_cal->module_valid || out_cal->af_valid || out_cal->awb_valid) ? 0 : -2;
 }
 
+uint32_t qcom_cam_eeprom_find_dual_cal(const QcomCamOps *ops, QcomCamSensorId id, uint32_t from, uint32_t to,
+                                       uint32_t *out_off)
+{
+    /* "Xiaomi" and two zero bytes as stored in com.xiaomi.dcal.*: the first 8 bytes of every block, design data too */
+    static const uint8_t kStart[8] QCOM_CAM_RO_DATA = { 0xB4U, 0xF6U, 0xECU, 0x71U, 0x72U, 0xFDU, 0x6CU, 0x1CU };
+    const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
+    const uint8_t addr7 = qcom_cam_eeprom_addr7(id);
+    if (!ops || !out_off || !d || addr7 == 0U || to > 0x10000U || from >= to) return CCI2_ERR_BAD_ARG;
+    *out_off = 0xFFFFFFFFU;
+    uint8_t last[8] = { 0U };
+    uint32_t seen = 0U;
+    for (uint32_t off = from; off < to; ) {
+        uint8_t in[3];
+        const uint32_t chunk = (to - off >= 3U) ? 3U : (to - off);
+        const uint32_t err = qcom_cam_cci_read_reg(ops, d->cci_region, d->cci_master, addr7, (uint16_t)off, 2U, in, chunk);
+        if (err != 0U) return err;
+        for (uint32_t i = 0U; i < chunk; i++) {
+            uint32_t same = 0U;
+            for (uint32_t k = 0U; k < 7U; k++) last[k] = last[k + 1U];
+            last[7] = in[i];
+            seen++;
+            for (uint32_t k = 0U; k < 8U; k++) same += (last[k] == kStart[k]) ? 1U : 0U;
+            if (seen >= 8U && same == 8U) {
+                *out_off = off + i - 7U;
+                return 0U;
+            }
+        }
+        off += chunk;
+    }
+    return 0U;
+}
+
 uint32_t qcom_cam_eeprom_read(const QcomCamOps *ops, QcomCamSensorId id, QcomCamEepromCal *out_cal)
 {
     if (!out_cal) return CCI2_ERR_BAD_ARG;

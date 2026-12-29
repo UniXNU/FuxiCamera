@@ -3195,6 +3195,25 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
+    /* dcal <stream> <from> <to>: address of a dual camera calibration block in the EEPROM of the module (hex, read only) */
+    if (strcmp(tok[0], "dcal") == 0) {
+        bool ok = nt >= 4;
+        const uint32_t st = ok ? dbgParseU32(tok[1], &ok) : 0u;
+        const uint32_t from = ok ? dbgParseU32(tok[2], &ok) : 0u, to = ok ? dbgParseU32(tok[3], &ok) : 0u;
+        if (!ok || st >= QCOM_CAM_ACTIVE_STREAMS || from >= to || to > 0x10000u) {
+            snprintf(out, cap, "usage: dcal [0..3] <from> <to>\n");
+            return 0;
+        }
+        IOLockLock(gCam.streamLock[st]);
+        uint32_t off = 0xFFFFFFFFu;
+        const bool live = __atomic_load_n(&gCam.pipe.streams[st].streaming, __ATOMIC_ACQUIRE) != 0;
+        const uint32_t err = live ? qcom_cam_eeprom_find_dual_cal(&gCam.pipe.ops, gCam.pipe.streams[st].sensor_id, from, to, &off)
+                                  : 0xFFFFu;
+        IOLockUnlock(gCam.streamLock[st]);
+        snprintf(out, cap, "st=%u live=%u err=%#x found=%u at=%#x\n", st, live ? 1u : 0u, err, off != 0xFFFFFFFFu ? 1u : 0u, off);
+        return 0;
+    }
+
     /* tele [auto|never|always]: lens advised from 3x, by the subject distance or fixed */
     if (strcmp(tok[0], "tele") == 0) {
         static const char *const names[] = { "auto", "never", "always" };
@@ -4245,6 +4264,6 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
-    snprintf(out, cap, "usage: r|w|cfg|cfg2|iq|perf|mem|af|tele|ae|lsc|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
+    snprintf(out, cap, "usage: r|w|cfg|cfg2|iq|perf|mem|af|tele|dcal|ae|lsc|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
     return 0;
 }
