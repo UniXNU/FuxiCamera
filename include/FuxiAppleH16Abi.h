@@ -745,6 +745,8 @@ typedef struct FuxiH16MetaSnapshot {
     uint32_t              manual_ae_tag;
     uint32_t              manual_focus_tag;
     uint32_t              af_now_tag;
+    uint16_t              af_win[16][4];
+    uint16_t              af_win_cnt;
     uint32_t              manual_awb_tag;
     uint8_t               bracketing_active;
     uint8_t               bracketing_count;
@@ -853,6 +855,8 @@ typedef struct FuxiH16ChState {
     uint8_t          af_continuous;      /* 0x840f */
     uint8_t          af_assist;          /* 0x0400 */
     uint32_t         af_now_tag;         /* 0x8408, 0x8415 */
+    uint16_t         af_win[16][4];      /* 0x841b, 0x841c: x, y, width, height in thousandths */
+    uint16_t         af_win_cnt;
     uint32_t         manual_focus_tag;   /* 0x0702 */
     uint16_t         manual_focus_dac;   /* 0x0702 */
     uint16_t         pad_af;

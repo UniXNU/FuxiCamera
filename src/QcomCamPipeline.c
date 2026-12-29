@@ -2699,7 +2699,21 @@ static int pipeline_run_hw_af(QcomCamPipeline *p, uint32_t idx)
 {
     QcomCamStreamState   *s  = &p->streams[idx];
     QcomCamStreamHwState *hw = &s->hw;
-    if (!qcom_cam_sensor_has_vcm(s->sensor_id) || !s->af.auto_enabled) return 0;
+    if (!qcom_cam_sensor_has_vcm(s->sensor_id)) return 0;
+
+    /* The client watches the sums for scene changes, also while the lens is held. */
+    if (hw->caf_active && s->af.settle_frames == 0U) {
+        _Static_assert(QCOM_CAM_AF_CELL_GRID == IFE780_CAF10_ROI_GRID, "focus cell grid");
+        const QcomCamIfe780CafRoiCell *c =
+            (const QcomCamIfe780CafRoiCell *)(const void *)(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_CAF10);
+        for (uint32_t i = 0U; i < IFE780_CAF10_ROI_CELLS; i++) {
+            s->af.cell_sum[i] = (c[i].h1_sum_sq & 0xFFFFFFFFFFULL) + (c[i].v_sum_sq & 0xFFFFFFFFFFULL);
+        }
+    }
+    if (!s->af.auto_enabled) {
+        if (s->af.settle_frames > 0U) s->af.settle_frames--;
+        return 0;
+    }
 
     /* A frame counts only if all of its lines were exposed with the lens at rest and with the current
      * CAF10 grid. The position command follows frame N, whose successor is already being exposed. */

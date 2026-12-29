@@ -437,6 +437,8 @@ typedef enum QcomCamAfPhase {
     QCOM_CAM_AF_CDAF_FINE_VERIFY = 7,
 } QcomCamAfPhase;
 
+#define QCOM_CAM_AF_CELL_GRID 5U /* The focus statistics split the region into 5 x 5 cells */
+
 typedef struct QcomCamAfState {
     QcomCamAfPhase    phase;
     QcomCamSensorId   sensor_id;
@@ -478,6 +480,7 @@ typedef struct QcomCamAfState {
     QcomCamAfRoi      roi;
     QcomCamAfRoi      face_roi;
     QcomCamPdafResult last_pdaf;
+    uint64_t          cell_sum[QCOM_CAM_AF_CELL_GRID * QCOM_CAM_AF_CELL_GRID]; /* Sharpness sum per cell of the region */
 } QcomCamAfState;
 
 /* ---- AK7314 Closed-Loop Hall VCM API (Wide IMX800 & Tele S5K3K1) ---- */

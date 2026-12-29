@@ -1239,6 +1239,29 @@ static uint16_t write_motion_samples(uint8_t *dst, size_t bytes, const QcomCamMo
     return (uint16_t)cnt;
 }
 
+/* Sharpness sum of a client window: the cells of the focus region, by the share of each inside the window. */
+static uint64_t af_window_sum(const FuxiH16MetaSnapshot *snap, uint32_t win)
+{
+    const uint32_t n  = QCOM_CAM_AF_CELL_GRID;
+    const uint32_t cw = snap->af.roi.w_q16 / n, ch = snap->af.roi.h_q16 / n;
+    if (cw == 0U || ch == 0U) return 0ULL;
+    const uint32_t x0 = ((uint32_t)snap->af_win[win][0] << 16) / 1000U, x1 = x0 + ((uint32_t)snap->af_win[win][2] << 16) / 1000U;
+    const uint32_t y0 = ((uint32_t)snap->af_win[win][1] << 16) / 1000U, y1 = y0 + ((uint32_t)snap->af_win[win][3] << 16) / 1000U;
+    uint64_t sum = 0ULL;
+    for (uint32_t r = 0U; r < n; r++) {
+        const uint32_t cy0 = snap->af.roi.y_q16 + r * ch, cy1 = cy0 + ch;
+        const uint32_t top = (cy0 > y0) ? cy0 : y0, bottom = (cy1 < y1) ? cy1 : y1;
+        if (bottom <= top) continue;
+        for (uint32_t c = 0U; c < n; c++) {
+            const uint32_t cx0 = snap->af.roi.x_q16 + c * cw, cx1 = cx0 + cw;
+            const uint32_t left = (cx0 > x0) ? cx0 : x0, right = (cx1 < x1) ? cx1 : x1;
+            if (right <= left) continue;
+            sum += snap->af.cell_sum[r * n + c] * (((uint64_t)(right - left) << 8) / cw) * (((uint64_t)(bottom - top) << 8) / ch) >> 16;
+        }
+    }
+    return sum;
+}
+
 size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16MetaSnapshot *snap)
 {
     if (buf == NULL || snap == NULL || buf_len < sizeof(FuxiH16MetaHeader)) {
@@ -1505,6 +1528,10 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
             focus_method = (contrast_scan || !snap->pdaf_active) ? 2 : 1;
         }
 
+        /* FocusPeakSumArray (H16ISP 0x24ebd5be4). CMCapture 0x1b04df95c..0x1b04df9dc keeps limits around each sum
+         * after a focus operation and 0x1b04e07f4..0x1b04e0908 asks for a new one (0x8413) when the sums leave
+         * them, or when all are 0. */
+        for (uint32_t i = 0U; i < 16U; i++) wr_u64(s3, 0x001CU + i * 8U, (i < snap->af_win_cnt) ? af_window_sum(snap, i) : 0ULL);
         wr_i32(s3, 0x009CU, (int32_t)snap->af.roi.face_id);
         wr_u16(s3, 0x00A0U, (uint16_t)((snap->af.roi.x_q16 * raw_w) >> 16));
         wr_u16(s3, 0x00A2U, (uint16_t)((snap->af.roi.y_q16 * raw_h) >> 16));
@@ -2221,10 +2248,15 @@ static uint32_t permille_to_q16(uint16_t val)
  * +0x08 16 x {hStart, vStart, width, height} u16, +0x88 u16 window count, +0x8a 16 x u8 weight, +0x9a u16 mask. */
 #define FUXI_H16_AF_WINDOW_REC_BYTES 0x9CU
 
-static void ctrl_apply_af_windows(FuxiH16Controller *ctrl, uint32_t st, const uint8_t *rec)
+static void ctrl_apply_af_windows(FuxiH16Controller *ctrl, FuxiH16ChState *cs, const uint8_t *rec)
 {
+    const uint32_t st       = cs->backing_stream;
     const uint16_t count    = rd_u16(rec, 0x88U);
     if (count == 0U || count > 16U) return;
+    for (uint32_t i = 0U; i < count; i++) {
+        for (uint32_t k = 0U; k < 4U; k++) cs->af_win[i][k] = rd_u16(rec, 0x08U + i * 8U + k * 2U);
+    }
+    cs->af_win_cnt = count;
 
     /* The focus statistics have one region: the box around the weighted windows. */
     uint32_t any = 0U;
@@ -3220,7 +3252,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
         break;
     case FUXI_CISP_CMD_AF_WINDOW_PARAMS: /* 0x841b (164 B): one window record at +0x08 */
         if (cs != NULL && size >= 0x08U + FUXI_H16_AF_WINDOW_REC_BYTES) {
-            ctrl_apply_af_windows(ctrl, st, buf + 0x08U);
+            ctrl_apply_af_windows(ctrl, cs, buf + 0x08U);
         }
         break;
     case FUXI_CISP_CMD_AF_GROUP_WINDOW_PARAMS: /* 0x841c (952 B): +0x0c u32 count, records at +0x10 */
@@ -3234,7 +3266,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
                 if (rec_ch >= FUXI_H16_MAX_CHANNELS || ctrl->ch[rec_ch].backing_stream >= QCOM_CAM_ACTIVE_STREAMS) {
                     continue;
                 }
-                ctrl_apply_af_windows(ctrl, ctrl->ch[rec_ch].backing_stream, rec);
+                ctrl_apply_af_windows(ctrl, &ctrl->ch[rec_ch], rec);
             }
         }
         break;
@@ -4327,6 +4359,8 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
     snap.manual_ae_tag     = cs->manual_ae_tag;
     snap.manual_focus_tag  = cs->manual_focus_tag;
     snap.af_now_tag        = cs->af_now_tag;
+    memcpy(snap.af_win, cs->af_win, sizeof(snap.af_win));
+    snap.af_win_cnt        = cs->af_win_cnt;
     snap.manual_awb_tag    = cs->manual_awb_tag;
     /* Capture time is the sensor SOF. The two mach clocks differ by the time spent asleep. */
     snap.capture_ts        = ctrl_now_cont(ctrl);
