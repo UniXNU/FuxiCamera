@@ -278,6 +278,8 @@ uint32_t            qcom_cam_isp_estimate_cct(QcomCamSensorId id, uint32_t rg_q1
 void                qcom_cam_isp_wb_gains_for_cct(QcomCamSensorId id, uint32_t cct_k,
                                                   uint32_t *out_rg_gain_q8, uint32_t *out_bg_gain_q8);
 void                qcom_cam_isp_interp_ccm(QcomCamSensorId id, uint32_t cct_k, int16_t out_ccm_q10[9]);
+void                qcom_cam_isp_ccm_q13(QcomCamSensorId id, uint32_t lux_idx, uint32_t cct_k,
+                                         int16_t out_ccm_q13[9]);
 void                qcom_cam_isp_interp_ccm_q12(QcomCamSensorId id, uint32_t cct_k, int16_t out_ccm_q12[9]);
 const uint8_t      *qcom_cam_isp_sensor_gamma_lut(QcomCamSensorId id); /* 257-knot Chromatix curve */
 QcomCamIspTransform qcom_cam_isp_mode_transform(const QcomCamSensorModeDesc *m, int allow_front_mirror);

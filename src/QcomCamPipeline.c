@@ -878,6 +878,8 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
                                           : pipeline_ife_color_space(&s->isp_cfg,
                                                                      disp_target ? disp_target->pixel_format : 0x34323066U);
         pcfg.cc141_identity_q7 = is_path_a ? 1U : 0U;
+        pcfg.custom_ccm_valid  = 1U;
+        memcpy(pcfg.custom_ccm_q10, s->awb.ccm_q10, sizeof(pcfg.custom_ccm_q10));
         pcfg.in_w             = in_w;
         pcfg.in_h             = in_h;
         pcfg.analog_gain_q8   = s->ae.cur_gain_q8 ? s->ae.cur_gain_q8 : 256U;
@@ -1843,7 +1845,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     iqp.ica_rotation_en = (wcfg.roll_deg == 90U || wcfg.roll_deg == 270U) ? 1U : 0U;
     iqp.ica_grid_geom   = wcfg.grid_geometry;
     iqp.ltm_stats_16x12 = s->last_stats.valid ? s->last_stats.ltm_luma_16x12 : NULL;
-    qcom_cam_isp_interp_ccm(s->sensor_id, s->awb.cct_k ? s->awb.cct_k : 5000U, iqp.ccm_rgb_q10);
+    memcpy(iqp.ccm_rgb_q10, s->awb.ccm_q10, sizeof(iqp.ccm_rgb_q10));
 
     QcomCamIpeCompiledIq compiled;
     qcom_cam_ipe_compile_iq(&iqp, &compiled);
@@ -1928,6 +1930,12 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     memcpy(bl_va + 0x0000U, kFuxiIpePre0,  sizeof(kFuxiIpePre0));
     memcpy(bl_va + 0x0200U, kFuxiIpePre2,  sizeof(kFuxiIpePre2));
     memcpy(bl_va + 0x0400U, kFuxiIpePst0,  sizeof(kFuxiIpePst0));
+    {
+        /* The captured block carries the matrix of its own scene; put in the one for this sensor and light. */
+        int16_t m13[9];
+        qcom_cam_isp_ccm_q13(s->sensor_id, s->ae.lux_idx, s->awb.cct_k ? s->awb.cct_k : 5000U, m13);
+        qcom_cam_ipe_pack_cc141_q7(m13, (uint32_t *)(void *)(bl_va + 0x0400U) + QCOM_CAM_IPE_PST0_CC141_WORD + 2U);
+    }
     memcpy(bl_va + 0x0A00U, kFuxiIpePst2,  sizeof(kFuxiIpePst2));
     memcpy(bl_va + 0x0C00U, kFuxiIpePst4,  sizeof(kFuxiIpePst4));
     memcpy(bl_va + 0x0E00U, kFuxiIpeAnrF,  sizeof(kFuxiIpeAnrF));
@@ -3720,7 +3728,7 @@ int qcom_cam_pipeline_submit_bps_still(QcomCamPipeline *p, uint32_t idx,
     bcfg.wb_gain_q10[0] = s->awb.gain_g_q12 ? (s->awb.gain_g_q12 >> 2) : 1024U;
     bcfg.wb_gain_q10[1] = s->awb.gain_b_q12 ? (s->awb.gain_b_q12 >> 2) : 1024U;
     bcfg.wb_gain_q10[2] = s->awb.gain_r_q12 ? (s->awb.gain_r_q12 >> 2) : 1024U;
-    qcom_cam_isp_interp_ccm(s->sensor_id, s->awb.cct_k ? s->awb.cct_k : 5000U, bcfg.ccm_rgb_q10);
+    memcpy(bcfg.ccm_rgb_q10, s->awb.ccm_q10, sizeof(bcfg.ccm_rgb_q10));
 
     /* 2. Create & configure BPS handle if not yet configured */
     if (hw->icp_bps_sess >= QCOM_CAM_ICP_MAX_SESSIONS) {

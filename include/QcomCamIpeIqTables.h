@@ -111,6 +111,9 @@ static const uint32_t kFuxiIpePre2[30] QCOM_CAM_RO_DATA = {
     0xc08e6c80U, 0x07011408U,
 };
 
+/* Word index of the CC141 block header (0x0300000A, 0x00015768) in kFuxiIpePst0 */
+#define QCOM_CAM_IPE_PST0_CC141_WORD 30U
+
 static const uint32_t kFuxiIpePst0[316] QCOM_CAM_RO_DATA = {
     0x03000013U, 0x00011468U, 0x00000001U, 0x00000000U,
     0x00000000U, 0x00000000U, 0x000007ffU, 0x000007ffU,

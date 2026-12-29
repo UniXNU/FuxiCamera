@@ -858,6 +858,43 @@ void qcom_cam_isp_interp_ccm_q12(QcomCamSensorId id, uint32_t cct_k, int16_t out
     }
 }
 
+/* cc14_ipe_v2 matrix for the lux index and CCT, Q13, row-major RGB. The captured IPE packets (0x15768) hold the
+ * IMX800 245..335 / 4700..5300 K node and the OV13B10 239..349 / 3600..4300 K node of these tables. */
+void qcom_cam_isp_ccm_q13(QcomCamSensorId id, uint32_t lux_idx, uint32_t cct_k, int16_t out_ccm_q13[9])
+{
+    if (!out_ccm_q13) return;
+    const QcomCamCcmSet *set = &kCc14Sets[sensor_idx(id)];
+    const TrigSel lt = trig_select(set->lux, sizeof(set->lux[0]), set->count, (int32_t)lux_idx, 0);
+    const QcomCamCcmLuxTier *l0 = &set->lux[lt.i0];
+    const QcomCamCcmLuxTier *l1 = &set->lux[lt.i1];
+    const TrigSel c0 = trig_select(l0->cct, sizeof(l0->cct[0]), l0->count, (int32_t)cct_k, 0);
+    const TrigSel c1 = trig_select(l1->cct, sizeof(l1->cct[0]), l1->count, (int32_t)cct_k, 0);
+    const int64_t wl = (int64_t)lt.w1_q16;
+    const int64_t w0 = (int64_t)c0.w1_q16;
+    const int64_t w1 = (int64_t)c1.w1_q16;
+    for (uint32_t k = 0U; k < 9U; k++) {
+        const int64_t a = l0->cct[c0.i0].m[k] * (65536 - w0) + l0->cct[c0.i1].m[k] * w0;
+        const int64_t b = l1->cct[c1.i0].m[k] * (65536 - w1) + l1->cct[c1.i1].m[k] * w1;
+        out_ccm_q13[k] = (int16_t)(((a / 256) * (65536 - wl) + (b / 256) * wl + (1LL << 23)) >> 24);
+    }
+}
+
+/* Same matrix in Q10 with every row adding up to 1024, and in Q12 for the iOS metadata. */
+static void awb_update_ccm(QcomCamAwbState *awb, QcomCamSensorId sid)
+{
+    int16_t m13[9];
+    qcom_cam_isp_ccm_q13(sid, awb->lux_idx, awb->cct_k, m13);
+    for (uint32_t r = 0U; r < 3U; r++) {
+        int32_t sum = 0;
+        for (uint32_t c = 0U; c < 3U; c++) {
+            awb->ccm_q10[r * 3U + c] = (int16_t)(((int32_t)m13[r * 3U + c] + 4) >> 3);
+            sum += (int32_t)awb->ccm_q10[r * 3U + c];
+        }
+        awb->ccm_q10[r * 4U] = (int16_t)((int32_t)awb->ccm_q10[r * 4U] + (1024 - sum));
+    }
+    for (uint32_t k = 0U; k < 9U; k++) awb->ccm_q12[k] = (int16_t)((int32_t)awb->ccm_q10[k] * 4);
+}
+
 /* ---- Multi-Zone 64x48 Chromatix AWB Weight Evaluators ---- */
 
 static uint32_t awb_eval_illu_weight_q8(QcomCamSensorId id, uint32_t lux_idx, uint32_t cct_k)
@@ -967,8 +1004,7 @@ void qcom_cam_awb_init(QcomCamAwbState *awb, QcomCamSensorId id)
     awb->manual_r_q12   = awb->gain_r_q12;
     awb->manual_g_q12   = 4096U;
     awb->manual_b_q12   = awb->gain_b_q12;
-    qcom_cam_isp_interp_ccm(id, 5000U, awb->ccm_q10);
-    qcom_cam_isp_interp_ccm_q12(id, 5000U, awb->ccm_q12);
+    awb_update_ccm(awb, id);
 }
 
 void qcom_cam_awb_set_lock(QcomCamAwbState *awb, int lock)
@@ -1244,8 +1280,7 @@ void qcom_cam_isp_awb_step(QcomCamAwbState *awb, const QcomCamIspConfig *cfg,
         const uint32_t bg_est = (awb->gain_g_q12 * 1024U) / (awb->gain_b_q12 ? awb->gain_b_q12 : 4096U);
         awb->cct_k = qcom_cam_isp_estimate_cct(sid, (rg_est * cal_r_q10 + 512U) >> 10,
                                                (bg_est * cal_b_q10 + 512U) >> 10);
-        qcom_cam_isp_interp_ccm(sid, awb->cct_k, awb->ccm_q10);
-        qcom_cam_isp_interp_ccm_q12(sid, awb->cct_k, awb->ccm_q12);
+        awb_update_ccm(awb, sid);
         awb->initialized = 1U;
         return;
     }
@@ -1265,8 +1300,7 @@ void qcom_cam_isp_awb_step(QcomCamAwbState *awb, const QcomCamIspConfig *cfg,
         awb->gain_r_q12 = (uint32_t)(((uint64_t)rg8 * 16ULL * (uint64_t)cal_r_q10 + 512ULL) >> 10);
         awb->gain_g_q12 = 4096U;
         awb->gain_b_q12 = (uint32_t)(((uint64_t)bg8 * 16ULL * (uint64_t)cal_b_q10 + 512ULL) >> 10);
-        qcom_cam_isp_interp_ccm(sid, cct, awb->ccm_q10);
-        qcom_cam_isp_interp_ccm_q12(sid, cct, awb->ccm_q12);
+        awb_update_ccm(awb, sid);
         awb->initialized = 1U;
         return;
     }
@@ -1357,8 +1391,7 @@ void qcom_cam_isp_awb_step(QcomCamAwbState *awb, const QcomCamIspConfig *cfg,
     awb->gain_g_q12 = 4096U;
     awb->gain_b_q12 = gb_q12;
 
-    qcom_cam_isp_interp_ccm(sid, awb->cct_k, awb->ccm_q10);
-    qcom_cam_isp_interp_ccm_q12(sid, awb->cct_k, awb->ccm_q12);
+    awb_update_ccm(awb, sid);
 }
 
 /* ---- Stage 0b: Directional Quad-Bayer 2x2 Remosaic (xcfaremosaic20_sfe_v2) ---- */
