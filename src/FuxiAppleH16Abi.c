@@ -1852,6 +1852,11 @@ static void ctrl_apply_frame_skip(FuxiH16Controller *ctrl, uint32_t ch, uint32_t
     if (cs->secondary_ratio > skip) skip = cs->secondary_ratio;
     if (cs->outputs_off != 0U) skip = QCOM_CAM_FRAME_SKIP_ALL;
     if (ctrl->ops.set_frame_skip != NULL) (void)ctrl->ops.set_frame_skip(ctrl->ops.ctx, stream_idx, skip);
+    /* PrimaryToSecondaryFrameRateRatio is the rate of the primary camera over that of the secondary one: the frame rate over the
+     * least rate a hidden camera needs, rounded up, and 1 as soon as streaming is required (CMCapture 0x1b0450b30..0x1b0450c78). A
+     * hidden camera then runs its sensor that much slower; the statistics continue at that rate. */
+    const uint32_t rate = (cs->outputs_off != 0U && cs->secondary_ratio > 1U) ? cs->secondary_ratio : 1U;
+    if (ctrl->ops.set_rate_ratio != NULL) (void)ctrl->ops.set_rate_ratio(ctrl->ops.ctx, stream_idx, rate);
 }
 
 static void ctrl_clear_secondary_config(FuxiH16Controller *ctrl, uint32_t ch_mask)

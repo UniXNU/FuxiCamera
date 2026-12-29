@@ -45,6 +45,7 @@ int      fuxi_cam_load_icp_pil(uint64_t *out_fw_pa, uint32_t *out_fw_bytes) __at
 void     fuxi_cam_shutdown_icp_pil(void) __attribute__((weak_import));
 int      fuxi_mm_rail_get(uint32_t client_bit) __attribute__((weak_import));
 void     fuxi_mm_rail_put(uint32_t client_bit) __attribute__((weak_import));
+int      fuxi_camera_set_bw(uint32_t port, uint64_t ab_bytes_per_s, uint64_t ib_bytes_per_s) __attribute__((weak_import));
 #if !defined(QCOM_CAM_HOST_STUB)
 void     boot_log_flush_now(void) __attribute__((weak_import));
 #endif
@@ -417,6 +418,15 @@ void opsHwUnlock(void *ctx)
     if (b && b->hwLock) {
         IOLockUnlock(b->hwLock);
     }
+}
+
+/* The interconnect framework of the board package. The rail client is held on every path that votes, so -ENODEV means that the
+ * framework is off (fuxi-icc=0). */
+int opsSetBw(uint32_t port, uint64_t ab, uint64_t ib)
+{
+    if (&fuxi_camera_set_bw == nullptr) return QCOM_CAM_BW_DIRECT;
+    const int rc = fuxi_camera_set_bw(port, ab, ib);
+    return rc == -19 /* ENODEV */ ? QCOM_CAM_BW_DIRECT : rc;
 }
 
 inline uint64_t smmuPageMask()
@@ -1676,6 +1686,7 @@ extern "C" int qcom_camera_probe(void)
         opsHwUnlock,
         opsQtimerTicks,
     };
+    qcom_cam_set_bw = opsSetBw;
     qcom_cam_pipeline_init(&gCam.pipe, &ops);
     gCam.pipe.trace_step = opsTraceStep;
     gCam.pipe.trace_ctx  = &gCam;
@@ -2455,6 +2466,15 @@ extern "C" int qcom_camera_set_frame_skip(uint32_t idx, uint32_t ratio)
 {
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
     return qcom_cam_pipeline_set_frame_skip(&gCam.pipe, idx, ratio);
+}
+
+extern "C" int qcom_camera_set_rate_ratio(uint32_t idx, uint32_t ratio)
+{
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    IOLockLock(gCam.streamLock[idx]);
+    const int rc = qcom_cam_pipeline_set_rate_ratio(&gCam.pipe, idx, ratio);
+    IOLockUnlock(gCam.streamLock[idx]);
+    return rc;
 }
 
 extern "C" int qcom_camera_set_isp_quality(uint32_t idx, QcomCamIspQuality quality)
@@ -3583,10 +3603,10 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             const QcomCamStreamHwState &sh = gCam.pipe.streams[i].hw;
             if (!sh.hw_active) continue;
             pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos,
-                "s%u: ife=%u ipe=%u sdrop=%u bdrop=%u skip=%u/%u slots=%u hw=%u open=%#x rdy=%u arm=%u/%u done=%u sub=%#x "
+                "s%u: ife=%u ipe=%u sdrop=%u bdrop=%u skip=%u/%u rate=%u/%u slots=%u hw=%u open=%#x rdy=%u arm=%u/%u done=%u sub=%#x "
                 "fly=%u%u%u%u:%u%u%u%u ev=%#x sof=%u armed=%u none=%u pend=%u rc=%d unarmed=%u same=%u still=%u q=%u plan=%u/%u redo=%u\n",
                 i, sh.ife_frames, sh.ipe_frames, sh.scratch_drops, sh.ipe_busy_drops, sh.skipped_frames, sh.frame_skip,
-                sh.bufs.tp10_slots,
+                sh.rate_ratio_set, sh.rate_ratio, sh.bufs.tp10_slots,
                 sh.tp10_hw_slot, sh.tp10_open_mask, sh.tp10_ready_slot, sh.tp10_next_armed, sh.tp10_armed_slot, sh.done_slot,
                 sh.tp10_submit_mask, sh.inflight_ipe_valid[0], sh.inflight_ipe_valid[1], sh.inflight_ipe_valid[2],
                 sh.inflight_ipe_valid[3], sh.inflight_ipe_tp10_slot[0], sh.inflight_ipe_tp10_slot[1],

@@ -317,11 +317,27 @@ static uint32_t cam_bcm_vote(uint64_t kbps, uint32_t width, uint32_t div, uint32
     return (v > SM8550_CAM_BCM_VOTE_MASK) ? SM8550_CAM_BCM_VOTE_MASK : (uint32_t)v;
 }
 
+int (*qcom_cam_set_bw)(uint32_t port, uint64_t ab, uint64_t ib);
+
+static int cam_set_bw(uint32_t port, uint32_t ab_kbps, uint32_t ib_kbps)
+{
+    return qcom_cam_set_bw ? qcom_cam_set_bw(port, (uint64_t)ab_kbps * 1000ULL, (uint64_t)ib_kbps * 1000ULL)
+                           : QCOM_CAM_BW_DIRECT;
+}
+
+/* Only cam_hf_0 votes ib (kalama-camera.dtsi ib-bw-voting-needed). */
+int qcom_cam_hw_vote_sf_bandwidth(uint32_t sf_kbps)
+{
+    return (cam_set_bw(QCOM_CAM_BW_SF, sf_kbps, 0U) < 0) ? -2 : 0;
+}
+
 int qcom_cam_hw_vote_hf_bandwidth(const QcomCamOps *ops, QcomCamPowerState *ps, uint32_t hf_kbps)
 {
     if (!ops || !ps) return -1;
     int rc = 0;
     ps->hf_kbps = hf_kbps;
+    const int bw = cam_set_bw(QCOM_CAM_BW_HF, hf_kbps, hf_kbps);
+    if (bw != QCOM_CAM_BW_DIRECT) return (bw != 0) ? -2 : 0;
     if (ps->mm0_bcm_addr != 0U && ps->mm0_bcm_unit != 0U && ps->mm0_bcm_width != 0U) {
         uint32_t x = cam_bcm_vote(hf_kbps, ps->mm0_bcm_width, 64U, ps->mm0_bcm_unit) + SM8550_CAM_BCM_MM0_DISPLAY_FLOOR;
         uint32_t y = cam_bcm_vote(hf_kbps, ps->mm0_bcm_width, 32U, ps->mm0_bcm_unit);
@@ -376,6 +392,7 @@ int qcom_cam_vote_rails(const QcomCamOps *ops, const uint8_t *cmd_db, uint32_t d
         }
     }
 
+    const int direct = (cam_set_bw(QCOM_CAM_BW_HF, 0U, 0U) == QCOM_CAM_BW_DIRECT) ? 1 : 0;
     for (uint32_t i = 0U; i < 3U; i++) {
         if (qcom_cam_cmd_db_find(cmd_db, db_sz, kFuxiBcms[i].name, &res)) {
             const uint32_t data = (1U << 30) | (1U << 29) |
@@ -387,6 +404,7 @@ int qcom_cam_vote_rails(const QcomCamOps *ops, const uint8_t *cmd_db, uint32_t d
                 st->mm0_bcm_width = res.bcm_width;
             }
             if (i == 2U) st->mm1_bcm_addr = res.addr;
+            if (!direct) continue;
             if (qcom_cam_rpmh_send_tcs(ops, tcs_idx, res.addr, data)) {
                 st->rpmh_mask |= (1U << (16U + i));
                 if (i == 1U) st->mm0_bcm_vote = kFuxiBcms[i].vote_x;
@@ -1830,6 +1848,7 @@ void qcom_cam_hw_idle_collapse(const QcomCamOps *ops, QcomCamPowerState *ps)
             }
         }
         /* 4. Only the display's share of MM0 stays. MM1 is reference counted by FuxiMmRails. */
+        (void)qcom_cam_hw_vote_sf_bandwidth(0U);
         (void)qcom_cam_hw_vote_hf_bandwidth(ops, ps, 0U);
         ps->imx800_sram_valid = 0U;
     }

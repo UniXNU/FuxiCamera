@@ -139,6 +139,11 @@ extern "C" void fuxi_mm_rail_put(uint32_t client_bit)
     gMockMmRailPutCnt++;
 }
 
+extern "C" int fuxi_camera_set_bw(uint32_t, uint64_t, uint64_t)
+{
+    return -19; /* the board package without its interconnect framework */
+}
+
 extern "C" int qcom_qsh_gyro_camera_demand(uint32_t interval_us, uint32_t batch_us, int enable)
 {
     (void)batch_us;

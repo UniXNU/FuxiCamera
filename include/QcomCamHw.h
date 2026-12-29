@@ -339,6 +339,13 @@ typedef struct QcomCamOps {
     uint64_t (*qtimer_ticks)(void *ctx); /* 19.2 MHz system counter, the clock of the CSID SOF latch */
 } QcomCamOps;
 
+/* Bandwidth of one CPAS port (QCOM_CAM_BW_*) in bytes per second through the kernel's interconnect framework, set by the
+ * kernel glue. Without it, or when it answers QCOM_CAM_BW_DIRECT, the bus clock managers are written here. */
+extern int (*qcom_cam_set_bw)(uint32_t port, uint64_t ab, uint64_t ib);
+
+enum { QCOM_CAM_BW_HF = 0, QCOM_CAM_BW_SF = 1, QCOM_CAM_BW_ICP = 2 };
+#define QCOM_CAM_BW_DIRECT 1
+
 enum QcomCamRegion {
     QCOM_CAM_REG_APPS_RSC     = 0,
     QCOM_CAM_REG_GCC          = 1,
@@ -510,6 +517,7 @@ int      qcom_cam_hw_rail_can_disable(const char *name);
 int      qcom_cam_hw_rail_set_enable(const QcomCamOps *ops, QcomCamPowerState *ps,
                                      const char *name, int enable);
 int      qcom_cam_hw_vote_hf_bandwidth(const QcomCamOps *ops, QcomCamPowerState *ps, uint32_t hf_kbps);
+int      qcom_cam_hw_vote_sf_bandwidth(uint32_t sf_kbps);
 int      qcom_cam_hw_region_info(uint32_t region, uint64_t *out_pa, uint32_t *out_sz);
 
 int      qcom_cam_vote_rails(const QcomCamOps *ops, const uint8_t *cmd_db, uint32_t db_sz,
