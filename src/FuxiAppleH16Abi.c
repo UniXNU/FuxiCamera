@@ -2220,15 +2220,32 @@ static void ctrl_apply_af_windows(FuxiH16Controller *ctrl, uint32_t st, const ui
     const uint16_t face_idx = rd_u16(rec, 0x04U);
     if (count == 0U || count > 16U) return;
     const int is_face = (face_idx < count) ? 1 : 0;
-    const uint32_t i  = is_face ? (uint32_t)face_idx : 0U;
+
+    /* The focus statistics have one region: the face window, else the box around the weighted windows. */
+    uint32_t any = 0U;
+    for (uint32_t i = 0U; i < count; i++) any |= rec[0x8AU + i];
+    uint32_t x0 = 1000U, y0 = 1000U, x1 = 0U, y1 = 0U;
+    for (uint32_t i = 0U; i < count; i++) {
+        if (is_face ? (i != face_idx) : (any != 0U && rec[0x8AU + i] == 0U)) continue;
+        const uint32_t x = rd_u16(rec, 0x08U + i * 8U), y = rd_u16(rec, 0x0AU + i * 8U);
+        const uint32_t w = rd_u16(rec, 0x0CU + i * 8U), h = rd_u16(rec, 0x0EU + i * 8U);
+        if (w == 0U || h == 0U) continue;
+        if (x < x0) x0 = x;
+        if (y < y0) y0 = y;
+        if (x + w > x1) x1 = x + w;
+        if (y + h > y1) y1 = y + h;
+    }
+    if (x1 > 1000U) x1 = 1000U;
+    if (y1 > 1000U) y1 = 1000U;
+    if (x1 <= x0 || y1 <= y0) return;
 
     QcomCamAfRoi roi;
     memset(&roi, 0, sizeof(roi));
     roi.source  = is_face ? QCOM_CAM_AF_ROI_FACE : QCOM_CAM_AF_ROI_WINDOW;
-    roi.x_q16   = permille_to_q16(rd_u16(rec, 0x08U + i * 8U));
-    roi.y_q16   = permille_to_q16(rd_u16(rec, 0x0AU + i * 8U));
-    roi.w_q16   = permille_to_q16(rd_u16(rec, 0x0CU + i * 8U));
-    roi.h_q16   = permille_to_q16(rd_u16(rec, 0x0EU + i * 8U));
+    roi.x_q16   = permille_to_q16((uint16_t)x0);
+    roi.y_q16   = permille_to_q16((uint16_t)y0);
+    roi.w_q16   = permille_to_q16((uint16_t)(x1 - x0));
+    roi.h_q16   = permille_to_q16((uint16_t)(y1 - y0));
     roi.weight  = 1000U;
     roi.face_id = is_face ? 1U : 0U;
     if (roi.w_q16 == 0U || roi.h_q16 == 0U) return;
