@@ -2980,6 +2980,35 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
+    if (strcmp(tok[0], "ae") == 0) {
+        bool ok = true;
+        const uint32_t st = (nt >= 2) ? dbgParseU32(tok[1], &ok) : 0u;
+        if (!ok || st >= QCOM_CAM_ACTIVE_STREAMS) {
+            snprintf(out, cap, "usage: ae [0..3]\n");
+            return 0;
+        }
+        IOLockLock(gCam.streamLock[st]);
+        const QcomCamStreamState &s = gCam.pipe.streams[st];
+        const QcomCamAeState &ae = s.ae;
+        snprintf(out, cap,
+            "st=%u live=%d f=%u auto=%u lock=%u man=%u set=%u roi=%u band=%u afd=%u/%u c=%u/%u/%u hz=%u\n"
+            "lines=%u/%u gain=%u dg=%u/%u shut=%u us line=%u ns step=%u/%u bias=%d\n"
+            "luma=%u/%u avg10=%u p05=%u p98=%u sat=%u lux=%u/%u\n"
+            "awb r=%u g=%u b=%u cct=%u\n",
+            st, __atomic_load_n(&s.streaming, __ATOMIC_ACQUIRE) != 0 ? 1 : 0, s.hw.ife_frames,
+            ae.auto_enabled, ae.locked, ae.manual_mode, ae.settled, ae.roi_active,
+            static_cast<unsigned>(ae.antiband), static_cast<unsigned>(s.hw.afd.state), s.hw.afd_hz,
+            s.hw.afd.confirm_50, s.hw.afd.confirm_60, s.hw.afd.confirm_clear, s.hw.afd.spectral_hz,
+            ae.cur_lines, ae.max_lines, ae.cur_gain_q8, ae.cur_sensor_dgain_q8, ae.cur_isp_dgain_q8,
+            static_cast<unsigned>(ae.cur_shutter_ns / 1000u), ae.line_time_ns, ae.band_step_50hz, ae.band_step_60hz,
+            static_cast<int>(ae.ev_bias_q8), ae.measured_luma8, ae.target_luma8, s.last_metrics.avg_luma10,
+            s.last_metrics.p05_luma8, s.last_metrics.p98_luma8, s.last_metrics.sat_ratio_q10, ae.lux_idx, ae.est_lux,
+            s.last_metrics.wb_gains_q12[0], s.last_metrics.wb_gains_q12[1], s.last_metrics.wb_gains_q12[2],
+            s.last_metrics.est_cct_k);
+        IOLockUnlock(gCam.streamLock[st]);
+        return 0;
+    }
+
     if (strcmp(tok[0], "latch") == 0) {
         if (nt >= 2 && strcmp(tok[1], "clr") == 0) {
             for (uint32_t v = 0u; v < 2u; v++) {
