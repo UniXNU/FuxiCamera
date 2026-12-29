@@ -1305,8 +1305,9 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
         }
         mo->disp_out.enabled     = 1U;
         mo->disp_out.full_range  = (uint8_t)qcom_cam_px_full_range(target->pixel_format, s->isp_cfg.full_range);
-        mo->disp_out.format      = qcom_cam_px_is_p010(target->pixel_format) ? QCOM_CAM_ICP_FMT_LINEAR_P010
-                                                                             : QCOM_CAM_ICP_FMT_LINEAR_NV12;
+        mo->disp_out.format      = qcom_cam_px_is_tp10(target->pixel_format)   ? QCOM_CAM_ICP_FMT_LINEAR_TP_10
+                                   : qcom_cam_px_is_p010(target->pixel_format) ? QCOM_CAM_ICP_FMT_LINEAR_P010
+                                                                               : QCOM_CAM_ICP_FMT_LINEAR_NV12;
         mo->disp_out.width       = target->width;
         mo->disp_out.height      = target->height;
         mo->disp_out.y_stride    = target->y_stride;
@@ -1330,7 +1331,8 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
         mo->video_out.uv_scanline = target->video_height / 2U;
         mo->video_out.y_iova      = (uint32_t)target->video_y_iova;
         mo->video_out.uv_iova     = (uint32_t)target->video_uv_iova;
-    } else if (hw->bufs.icp_work_iova != 0U && hw->bufs.icp_work_bytes >= QCOM_CAM_ICP_WORK_SLAB_BYTES) {
+    } else if (mo->disp_out.format != QCOM_CAM_ICP_FMT_LINEAR_TP_10 && hw->bufs.icp_work_iova != 0U &&
+               hw->bufs.icp_work_bytes >= QCOM_CAM_ICP_WORK_SLAB_BYTES) {
         /* Official Xiaomi 13 R21/R27 (4/4 cameras): keep slot 9 (OUT_VIDEO NV12) enabled alongside
          * slot 8 within the 8x IPE MNDS downscale cap (640x480 for 4000x3000 -> 6.25x, 480 KiB < 1 MiB
          * AUX_VID; 320x240 for <=2560 px inputs). */
@@ -1644,6 +1646,11 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     const uint32_t in_full_h = hw->tp10_layout.height ? hw->tp10_layout.height : m->raw_height;
     uint32_t pass_w = in_full_w ? in_full_w : target->width;
     uint32_t pass_h = in_full_h ? in_full_h : target->height;
+    /* The output scalers only reduce. For a larger surface (4224x3024 stills) the ICA enlarges to its size. */
+    if (target->width > pass_w || target->height > pass_h) {
+        pass_w = target->width;
+        pass_h = target->height;
+    }
     pass_w = (pass_w + 1U) & ~1U;
     pass_h = (pass_h + 1U) & ~1U;
 

@@ -170,7 +170,7 @@ inline bool isRaw10Format(uint32_t fmt)
 /* Two-plane 4:2:0 formats the IPE writes without a copy */
 inline bool isDirectFormat(uint32_t fmt)
 {
-    return qcom_cam_px_is_nv12(fmt) || qcom_cam_px_is_p010(fmt);
+    return qcom_cam_px_is_nv12(fmt) || qcom_cam_px_is_p010(fmt) || qcom_cam_px_is_tp10(fmt);
 }
 
 inline bool isPixelSurface(uint32_t fmt, uint32_t planes, uint32_t w, uint32_t h)
@@ -900,13 +900,13 @@ class AppleH16CamIn : public IOService {
             staged.p1_str         = uv_str;
             staged.p1_h           = uv_h;
             staged.p1_sz          = static_cast<uint32_t>(p1_sz ? p1_sz : static_cast<uint64_t>(uv_str) * uv_h);
-            const uint32_t px_bytes = qcom_cam_px_is_p010(fmt) ? 2U : 1U;
+            const uint32_t min_str = qcom_cam_px_min_stride(fmt, dst_w);
             staged.hw_direct_ok   =
                 isDirectFormat(fmt) &&
                 dst_w >= 64U && dst_h >= 64U && dst_w <= kMaxSurfaceW && dst_h <= kMaxSurfaceH &&
                 ((dst_w & 1U) == 0U) && ((dst_h & 1U) == 0U) &&
-                (y_str >= dst_w * px_bytes) && ((y_str & 15U) == 0U) &&
-                (uv_str >= dst_w * px_bytes) && ((uv_str & 15U) == 0U) &&
+                (y_str >= min_str) && ((y_str & 15U) == 0U) &&
+                (uv_str >= min_str) && ((uv_str & 15U) == 0U) &&
                 ((y_off & 63U) == 0U) && ((uv_off & 63U) == 0U) &&
                 (static_cast<uint64_t>(uv_off) >= static_cast<uint64_t>(y_off) +
                                                   static_cast<uint64_t>(dst_h) * static_cast<uint64_t>(y_str)) &&

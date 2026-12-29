@@ -551,12 +551,19 @@ typedef struct QcomCamHwDoneItem {
 #define QCOM_CAM_PX_420V 0x34323076U
 #define QCOM_CAM_PX_XF20 0x78663230U /* full range */
 #define QCOM_CAM_PX_X420 0x78343230U /* video range */
+#define QCOM_CAM_PX_PF20 0x70663230U /* full range, three 10-bit samples in 32 bits: linear TP10; iOS stills */
+static inline int qcom_cam_px_is_tp10(uint32_t f) { return f == QCOM_CAM_PX_PF20; }
 static inline int qcom_cam_px_is_p010(uint32_t f) { return f == QCOM_CAM_PX_XF20 || f == QCOM_CAM_PX_X420; }
 static inline int qcom_cam_px_is_nv12(uint32_t f) { return f == QCOM_CAM_PX_420F || f == QCOM_CAM_PX_420V; }
+static inline uint32_t qcom_cam_px_min_stride(uint32_t f, uint32_t w)
+{
+    if (qcom_cam_px_is_tp10(f)) return ((w + 2U) / 3U) * 4U;
+    return qcom_cam_px_is_p010(f) ? (w * 2U) : w;
+}
 /* 1 full range, 0 video range, or dflt for other formats */
 static inline int qcom_cam_px_full_range(uint32_t f, int dflt)
 {
-    if (f == QCOM_CAM_PX_420F || f == QCOM_CAM_PX_XF20) return 1;
+    if (f == QCOM_CAM_PX_420F || f == QCOM_CAM_PX_XF20 || f == QCOM_CAM_PX_PF20) return 1;
     if (f == QCOM_CAM_PX_420V || f == QCOM_CAM_PX_X420) return 0;
     return dflt;
 }
