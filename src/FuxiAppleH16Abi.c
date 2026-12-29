@@ -4331,6 +4331,11 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
 #define H16_WIDE_FOCUS_POSITION_60CM 41U
 static void h16_update_tele_range(FuxiH16Controller *ctrl)
 {
+    const uint32_t choice = __atomic_load_n(&qcom_cam_tele_choice, __ATOMIC_RELAXED);
+    if (choice != QCOM_CAM_TELE_AUTO) {
+        ctrl->tele_too_close = (choice == QCOM_CAM_TELE_NEVER) ? 1U : 0U;
+        return;
+    }
     const uint32_t st = ctrl->ch[FUXI_H16_CH_REAR_WIDE].backing_stream;
     QcomCamAfState af;
     if (ctrl->ops.get_focus_state == NULL || ctrl->ops.get_focus_state(ctrl->ops.ctx, st, &af) != 0 ||

@@ -3113,12 +3113,13 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
 
     /* af [stream]:            focus state, lens Hall position, PDAF result and the 5x5 CAF10 grid
      * af <stream> <dac|auto>: holds the lens at a position (the phase is measured on), or starts autofocus
+     * af <stream> points:     distance and DAC of the factory focus calibration
      * af <stream> cal:        8x6 maps of the phase offset (thousandths) and the DCC of the current mode */
     if (strcmp(tok[0], "af") == 0) {
         bool ok = true;
         const uint32_t st = (nt >= 2) ? dbgParseU32(tok[1], &ok) : 0u;
         if (!ok || st >= QCOM_CAM_ACTIVE_STREAMS) {
-            snprintf(out, cap, "usage: af [0..3] [dac | auto | cal]\n");
+            snprintf(out, cap, "usage: af [0..3] [dac | auto | cal | points]\n");
             return 0;
         }
         if (nt >= 3 && strcmp(tok[2], "cal") == 0) {
@@ -3139,6 +3140,17 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
                                                       (i % FUXI_EEPROM_PDAF_DCC_W == FUXI_EEPROM_PDAF_DCC_W - 1u) ? "\n" : " "));
             }
             IOLockUnlock(gCam.streamLock[st]);
+            return 0;
+        }
+        if (nt >= 3 && strcmp(tok[2], "points") == 0) {
+            IOLockLock(gCam.streamLock[st]);
+            const QcomCamEepromCal c = gCam.pipe.eeprom[gCam.pipe.streams[st].sensor_id];
+            IOLockUnlock(gCam.streamLock[st]);
+            uint32_t pos = static_cast<uint32_t>(snprintf(out, cap, "valid=%u inf=%u macro=%u points=%u\n",
+                                                          c.af_valid, c.af_inf_dac, c.af_macro_dac, c.af_point_cnt));
+            for (uint32_t i = 0u; i < c.af_point_cnt && pos + 32u < cap; i++) {
+                pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%u:%u\n", c.af_point_dist[i], c.af_point_dac[i]));
+            }
             return 0;
         }
         if (nt >= 3) {
@@ -3180,6 +3192,17 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             }
         }
         IOLockUnlock(gCam.streamLock[st]);
+        return 0;
+    }
+
+    /* tele [auto|never|always]: lens advised from 3x, by the subject distance or fixed */
+    if (strcmp(tok[0], "tele") == 0) {
+        static const char *const names[] = { "auto", "never", "always" };
+        for (uint32_t i = 0u; nt >= 2 && i < 3u; i++) {
+            if (strcmp(tok[1], names[i]) == 0) __atomic_store_n(&qcom_cam_tele_choice, i, __ATOMIC_RELAXED);
+        }
+        const uint32_t now = __atomic_load_n(&qcom_cam_tele_choice, __ATOMIC_RELAXED);
+        snprintf(out, cap, "tele=%s\n", names[now < 3u ? now : 0u]);
         return 0;
     }
 
@@ -4222,6 +4245,6 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
-    snprintf(out, cap, "usage: r|w|cfg|cfg2|iq|perf|mem|af|ae|lsc|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
+    snprintf(out, cap, "usage: r|w|cfg|cfg2|iq|perf|mem|af|tele|ae|lsc|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
     return 0;
 }

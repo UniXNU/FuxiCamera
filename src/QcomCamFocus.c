@@ -989,11 +989,13 @@ uint32_t qcom_cam_ois_read_raw_gyro(const QcomCamOps *ops, QcomCamSensorId id,
  * Verified from com.qti.eeprom.fuxi_*.so disassembly & sensormodule bins:
  *   - Block 0 (Module): [0x00]==1, csum([0x01..0x23]) == [0x24]
  *   - Block 1 (AF)    : [0x27]==1, csum([0x28..0x42]) == [0x43]
- *                       DAC endpoints at BE16 0x2D & 0x31
+ *                       BE16 count at 0x29, then up to six BE16 pairs of distance and DAC from 0x2B
  *   - Block 2 (AWB)   : [0x47]==1, csum([0x48..0x50]) == [0x51]
  *                       R/G @ BE16 0x4B, B/G @ BE16 0x4D, Gb/Gr @ BE16 0x4F (Q10 = *1024)
  *   - Checksum rule   : (sum % 255) + 1
  * ========================================================================= */
+
+uint32_t qcom_cam_tele_choice = QCOM_CAM_TELE_AUTO;
 
 void qcom_cam_eeprom_defaults(QcomCamEepromCal *out_cal)
 {
@@ -1058,6 +1060,13 @@ int qcom_cam_eeprom_parse(QcomCamSensorId id, const uint8_t *hdr, uint32_t len, 
             out_cal->af_valid          = 1U;
             out_cal->af_inf_dac        = lo;
             out_cal->af_macro_dac      = hi;
+            /* setAfCalibationinfo of com.qti.chi.override.so (0x432220): BE16 count, then BE16 distance and DAC. */
+            const uint32_t cnt = rd_be16(hdr + 0x29U);
+            for (uint32_t i = 0U; cnt >= 2U && cnt <= FUXI_EEPROM_AF_POINTS && i < cnt; i++) {
+                out_cal->af_point_dist[i] = rd_be16(hdr + 0x2BU + 4U * i);
+                out_cal->af_point_dac[i]  = rd_be16(hdr + 0x2DU + 4U * i);
+                out_cal->af_point_cnt     = (uint8_t)(i + 1U);
+            }
         }
     }
 
