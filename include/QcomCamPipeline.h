@@ -280,9 +280,11 @@ typedef struct QcomCamZeroCopyTarget {
     uint8_t  on_capture;         /* Still surface: waits for the capture command */
     uint8_t  tone;               /* QCOM_CAM_STILL_TONE_*: asked for, after the submission what the IPE produces */
     uint8_t  gamut;              /* QcomCamGamut, illumination and light of the matrix left to the client (tone != 0) */
-    uint8_t  pad_target;
+    uint8_t  tone_reason;        /* Still frame: QCOM_CAM_TONE_WHY_* */
     uint16_t lux_idx;
     uint16_t cct_k;
+    uint16_t ipe_in_w;           /* Still frame: size of the IPE input */
+    uint16_t ipe_in_h;
     uint64_t job_cookie;         /* Returned verbatim in completion callback */
     /* Optional simultaneous 2nd (Video) & 3rd (App/FD) outputs for Path A IPE 680 SIMO */
     uint64_t video_y_iova;
@@ -584,13 +586,24 @@ typedef struct QcomCamHwDoneItem {
 #define QCOM_CAM_STILL_FRAMES   21U /* Frame records per channel in the capture command */
 #define QCOM_CAM_STILL_QUEUE    32U
 
+/* Why a still frame is not in the linear encoding iOS asked for */
+#define QCOM_CAM_TONE_WHY_LINEAR  0U /* it is */
+#define QCOM_CAM_TONE_WHY_NONE    1U /* no encoding asked for */
+#define QCOM_CAM_TONE_WHY_BPS     2U /* frame from the BPS */
+#define QCOM_CAM_TONE_WHY_MIN_IQ  3U /* cfg with MIN_IQ */
+#define QCOM_CAM_TONE_WHY_FORMAT  4U /* pixel format */
+#define QCOM_CAM_TONE_WHY_SECOND  5U /* second output surface */
+#define QCOM_CAM_TONE_WHY_SWITCH  6U /* camdbg iq bit 13 */
+#define QCOM_CAM_TONE_WHY_SIZE    7U /* no stripes for this input and output size */
+
 /* CoreVideo formats the IPE writes directly: NV12, and P010 with the 10 bits in the high end */
 #define QCOM_CAM_PX_420F 0x34323066U
 #define QCOM_CAM_PX_420V 0x34323076U
 #define QCOM_CAM_PX_XF20 0x78663230U /* full range */
 #define QCOM_CAM_PX_X420 0x78343230U /* video range */
 #define QCOM_CAM_PX_PF20 0x70663230U /* full range, three 10-bit samples in 32 bits: linear TP10; iOS stills */
-static inline int qcom_cam_px_is_tp10(uint32_t f) { return f == QCOM_CAM_PX_PF20; }
+#define QCOM_CAM_PX_P420 0x70343230U /* the same in video range */
+static inline int qcom_cam_px_is_tp10(uint32_t f) { return f == QCOM_CAM_PX_PF20 || f == QCOM_CAM_PX_P420; }
 static inline int qcom_cam_px_is_p010(uint32_t f) { return f == QCOM_CAM_PX_XF20 || f == QCOM_CAM_PX_X420; }
 static inline int qcom_cam_px_is_nv12(uint32_t f) { return f == QCOM_CAM_PX_420F || f == QCOM_CAM_PX_420V; }
 static inline uint32_t qcom_cam_px_min_stride(uint32_t f, uint32_t w)
@@ -602,7 +615,7 @@ static inline uint32_t qcom_cam_px_min_stride(uint32_t f, uint32_t w)
 static inline int qcom_cam_px_full_range(uint32_t f, int dflt)
 {
     if (f == QCOM_CAM_PX_420F || f == QCOM_CAM_PX_XF20 || f == QCOM_CAM_PX_PF20) return 1;
-    if (f == QCOM_CAM_PX_420V || f == QCOM_CAM_PX_X420) return 0;
+    if (f == QCOM_CAM_PX_420V || f == QCOM_CAM_PX_X420 || f == QCOM_CAM_PX_P420) return 0;
     return dflt;
 }
 #define QCOM_CAM_HALL_HIST      64U
@@ -664,7 +677,11 @@ typedef struct QcomCamStreamHwState {
     uint32_t                 still_linear;      /* Still frames given to the IPE for a linear encoding */
     uint8_t                  still_tone_req;    /* QCOM_CAM_STILL_TONE_* of the last still: asked for, produced */
     uint8_t                  still_tone_out;
-    uint16_t                 pad_tone;
+    uint8_t                  still_tone_why;    /* QCOM_CAM_TONE_WHY_* */
+    uint8_t                  pad_tone;
+    uint32_t                 still_fmt;         /* CoreVideo format of the last still, IPE input and surface size */
+    uint16_t                 still_in[2];
+    uint16_t                 still_out[2];
     uint32_t                 still_ipe_ok;      /* Completed still frames, failed ones, last error and time */
     uint32_t                 still_ipe_bad;
     uint32_t                 still_ipe_err;

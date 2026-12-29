@@ -1345,6 +1345,12 @@ class AppleH16CamIn : public IOService {
     void onHwFrameComplete(uint32_t stream_idx, const QcomCamZeroCopyTarget *target, int status) {
         (void)stream_idx;
         if (!target || target->job_cookie == 0ULL) return;
+        if (target->is_still != 0U) {
+            const uint32_t f = target->pixel_format;
+            IOLog("[fuxi-h16] still done st=%u rc=%d fmt=%c%c%c%c in=%ux%u out=%ux%u tone=%#x why=%u\n", stream_idx, status,
+                  static_cast<char>(f >> 24), static_cast<char>(f >> 16), static_cast<char>(f >> 8), static_cast<char>(f),
+                  target->ipe_in_w, target->ipe_in_h, target->width, target->height, target->tone, target->tone_reason);
+        }
 
         InflightHwJob job{};
         bool found = false;

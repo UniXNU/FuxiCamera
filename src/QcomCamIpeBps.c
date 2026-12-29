@@ -2477,6 +2477,7 @@ typedef struct QcomCamIpeStillStripes {
 static const QcomCamIpeStillStripes *ipe_find_still_stripes(uint32_t in_w, uint32_t in_h, uint32_t out_w,
                                                             uint32_t out_h, uint32_t format)
 {
+    if (format == QCOM_CAM_ICP_FMT_LINEAR_P010) format = QCOM_CAM_ICP_FMT_LINEAR_NV12; /* the same stripes */
     for (uint32_t i = 0U; i < (uint32_t)(sizeof(kIpeStillStripes) / sizeof(kIpeStillStripes[0])); i++) {
         const QcomCamIpeStillStripes *t = &kIpeStillStripes[i];
         if (t->in_w == in_w && t->in_h == in_h && t->out_w == out_w && t->out_h == out_h && t->format == format) {
@@ -2505,6 +2506,7 @@ static const uint16_t *ipe_unpack_record(const uint16_t *rec, const void *ref, v
 static const QcomCamIpeStillStripes *ipe_find_linear_stripes(uint32_t in_w, uint32_t in_h, uint32_t out_w,
                                                              uint32_t out_h, uint32_t format, uint32_t anr_off)
 {
+    if (format == QCOM_CAM_ICP_FMT_LINEAR_P010) format = QCOM_CAM_ICP_FMT_LINEAR_NV12; /* the same stripes */
     for (uint32_t i = 0U; i < QCOM_CAM_IPE_LINEAR_SIZES; i++) {
         const QcomCamIpeStillStripes *t = &kIpeLinearStripes[anr_off ? 1U : 0U][i];
         if (t->in_w == in_w && t->in_h == in_h && t->out_w == out_w && t->out_h == out_h && t->format == format) {
@@ -2618,8 +2620,8 @@ static int ipe_unpack_still_stripes(const QcomCamStripingCfg *cfg, const QcomCam
     ipe_memzero(out_buf, total);
     QcomCamIpeStripingOutMultiFrame *mf = (QcomCamIpeStripingOutMultiFrame *)(void *)out_buf;
     mf->recalculate         = 1U;
-    mf->formats[0U]         = (int16_t)((cfg->video_width != 0U) ? t->format : 0U);
-    mf->formats[1U]         = (int16_t)t->format;
+    mf->formats[0U]         = (int16_t)((cfg->video_width != 0U) ? cfg->out_format : 0U);
+    mf->formats[1U]         = (int16_t)cfg->out_format;
     mf->formats[19U]        = 10;
     mf->formats[20U]        = 10;
     mf->numStripesUsed      = (uint16_t)stripes;
