@@ -893,11 +893,18 @@ static void test_cdaf_convergence(void)
     assert(af.phase == QCOM_CAM_AF_LOCKED);
     assert(af.cur_dac >= 504U && af.cur_dac <= 536U);
 
-    int moved = 0;
-    for (uint32_t k = 0U; k < 4U; k++) {
-        moved |= qcom_cam_af_step(&af, af.locked_score / 4ULL, &next_dac);
+    /* A darker frame of the same scene keeps the lock, another scene starts a search */
+    uint16_t luma[256];
+    for (uint32_t k = 0U; k < 16U; k++) {
+        for (uint32_t i = 0U; i < 256U; i++) luma[i] = (uint16_t)((8000U + 64U * i) >> (k ? 1U : 0U));
+        qcom_cam_af_scene_luma(&af, luma);
+        assert(qcom_cam_af_step(&af, af.locked_score, &next_dac) == 0);
     }
-    assert(moved == 1 && af.phase == QCOM_CAM_AF_COARSE_SWEEP);
+    for (uint32_t k = 0U; k < 8U; k++) {
+        for (uint32_t i = 0U; i < 256U; i++) luma[i] = (uint16_t)(24000U - 64U * i);
+        qcom_cam_af_scene_luma(&af, luma);
+    }
+    assert(qcom_cam_af_step(&af, af.locked_score, &next_dac) == 1 && af.phase == QCOM_CAM_AF_COARSE_SWEEP);
 
     assert(qcom_cam_af_set_manual(&af, 640U) == 640U);
     assert(af.phase == QCOM_CAM_AF_MANUAL && af.auto_enabled == 0U && af.cur_dac == 640U);
@@ -1553,8 +1560,7 @@ static void test_hybrid_pdaf_convergence_and_rois(void)
 
     QcomCamAfState af;
     qcom_cam_af_init(&af, QCOM_CAM_REAR_MAIN, &ecal);
-    assert(af.min_dac == 180U - 64U); /* +10% infinityMargin */
-    assert(af.max_dac == 820U + 128U); /* -20% macroMargin */
+    assert(af.min_dac == 180U - 128U && af.max_dac == 820U + 64U); /* margins -20 % and +10 % */
     qcom_cam_af_trigger_hybrid(&af, 1);
     assert(af.phase == QCOM_CAM_AF_PDAF_JUMP_1);
 
