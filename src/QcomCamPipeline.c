@@ -3019,6 +3019,7 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
     hw->hw_active             = 1U;
     hw->cdm_bank              = 0U;
     hw->tp10_hw_slot          = 0U;
+    hw->tp10_open_mask        = 1U;
     hw->tp10_ready_slot       = 0U;
     hw->tp10_armed_slot       = 0U;
     hw->tp10_next_armed       = 0U;
@@ -3028,6 +3029,7 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
     hw->tp10_submit_mask      = 0U;
     hw->sof_steps             = 0U;
     hw->arm_cnt               = 0U;
+    hw->arm_sof               = 0U;
     hw->arm_none              = 0U;
     hw->arm_pending           = 0U;
     hw->arm_rc                = 0;
@@ -3732,26 +3734,26 @@ static uint32_t pipeline_dispatch_ife_comp_done(QcomCamPipeline *p, QcomCamStrea
 {
     QcomCamStreamHwState *hw = &s->hw;
     uint32_t ev_bits = 0U;
+    uint32_t closed  = 0U;
     if ((comp_mask & (1U << IFE780_COMP_GRP_VIDEO_FULL)) != 0U) {
         __atomic_add_fetch(&p->ife_vid_cnt, 1U, __ATOMIC_RELAXED);
         if (hw->exec_path != QCOM_CAM_HW_PATH_B_IFE_DIR) {
             hw->ife_frames++;
             s->hw_frames++;
             /* The write master reports the address it finished, as cam_vfe_bus_ver3 checks with
-             * last_consumed_addr. Unless another slot is armed for the next frame, the IFE goes on writing
-             * to this one, and the frame is not handed out. */
+             * last_consumed_addr. A slot the IFE still has as its newest address is not handed out. */
             const uint32_t slot  = pipeline_consumed_tp10_slot(p, hw);
-            const uint32_t armed = __atomic_exchange_n(&hw->tp10_next_armed, 0U, __ATOMIC_ACQ_REL);
+            const uint32_t armed = __atomic_load_n(&hw->tp10_next_armed, __ATOMIC_ACQUIRE);
             hw->done_slot = slot;
-            if (armed == 0U) hw->done_unarmed++;
-            else if (hw->tp10_armed_slot == slot) hw->done_same++;
-            if (armed != 0U && hw->tp10_armed_slot != slot) {
+            closed = 1U << slot;
+            const uint32_t newest = (armed != 0U) ? hw->tp10_armed_slot : hw->tp10_hw_slot;
+            if (newest != slot) {
                 hw->tp10_sof[slot % QCOM_CAM_TP10_SOF_SLOTS] = hw->done_sof_qtimer;
                 __atomic_store_n(&hw->tp10_ready_slot, slot, __ATOMIC_RELEASE);
-                hw->tp10_hw_slot = hw->tp10_armed_slot;
                 ev_bits |= QCOM_CAM_HWEVT_IFE_VIDEO;
             } else {
-                hw->tp10_hw_slot = slot;
+                if (armed == 0U) hw->done_unarmed++;
+                else             hw->done_same++;
                 hw->ipe_busy_drops++;
             }
         }
@@ -3792,6 +3794,8 @@ static uint32_t pipeline_dispatch_ife_comp_done(QcomCamPipeline *p, QcomCamStrea
     if (ev_bits != 0U) {
         __atomic_or_fetch(&hw->pending_events, ev_bits, __ATOMIC_RELEASE);
     }
+    /* After the event is visible: a finished slot must not look free before the worker has seen it. */
+    if (closed != 0U) __atomic_and_fetch(&hw->tp10_open_mask, ~closed, __ATOMIC_ACQ_REL);
     return ev_bits;
 }
 
@@ -3842,6 +3846,21 @@ int qcom_cam_pipeline_hw_csid_isr(QcomCamPipeline *p, uint32_t csid_region, uint
                 hw->prev_sof_qtimer = prev_t;
             }
             __atomic_or_fetch(&hw->pending_events, QCOM_CAM_HWEVT_CSID_SOF, __ATOMIC_RELEASE);
+            if (out_stream_mask) *out_stream_mask |= (1U << i);
+        }
+
+        /* RUP_DONE: the address written for the next frame is now the one in use, as
+         * __cam_isp_ctx_reg_upd_in_applied_state moves a request to the active list. A frame without a new
+         * address is not written and raises no BUF_DONE, so the next slot is armed from here on, and once
+         * more at EPOCH0 when no slot was free. */
+        if (is_pri && !is_lite && hw->exec_path == QCOM_CAM_HW_PATH_A_IFE_IPE &&
+            (ev.ipp_rup_done || ev.ipp_epoch0)) {
+            if (ev.ipp_rup_done && __atomic_load_n(&hw->tp10_next_armed, __ATOMIC_ACQUIRE) != 0U) {
+                hw->tp10_open_mask = (hw->tp10_open_mask & (1U << hw->tp10_hw_slot)) | (1U << hw->tp10_armed_slot);
+                hw->tp10_hw_slot   = hw->tp10_armed_slot;
+                __atomic_store_n(&hw->tp10_next_armed, 0U, __ATOMIC_RELEASE);
+            }
+            __atomic_or_fetch(&hw->pending_events, QCOM_CAM_HWEVT_CSID_RUP, __ATOMIC_RELEASE);
             if (out_stream_mask) *out_stream_mask |= (1U << i);
         }
 
@@ -4048,33 +4067,37 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
         work_done = 1;
     }
 
-    /* 2. TOP PRIORITY Path A SOF Pre-Arm: on Frame N CSID_SOF (BEFORE EOF / any slow IPE CONFIG_IO!),
-     *    immediately arm IFE WM + CSID_RUP_AUP_CMD for Frame N+1's free TP10 ring slot so Frame N+1
-     *    latches a disjoint slot at next SOF and NEVER overwrites tp10[N] while IPE is reading it! */
-    if ((ev & QCOM_CAM_HWEVT_CSID_SOF) != 0U && hw->exec_path == QCOM_CAM_HW_PATH_A_IFE_IPE &&
-        hw->bufs.tp10_slots > 1U) {
-        const uint32_t ready_busy = ((ev & QCOM_CAM_HWEVT_IFE_VIDEO) != 0U) ? (1U << hw->tp10_ready_slot) : 0U;
-        const uint32_t next_slot  = pipeline_pick_free_tp10_slot(hw, ready_busy);
-        const uint32_t armed      = __atomic_load_n(&hw->tp10_next_armed, __ATOMIC_ACQUIRE);
-        hw->sof_steps++;
-        if (armed != 0U) hw->arm_pending++;
-        else if (next_slot == QCOM_CAM_TP10_NONE) hw->arm_none++;
-        if (armed == 0U && next_slot != QCOM_CAM_TP10_NONE) {
-            hw->tp10_armed_slot = next_slot;
-            __atomic_store_n(&hw->tp10_next_armed, 1U, __ATOMIC_RELEASE);
-            hw->arm_cnt++;
-            hw->arm_rc = pipeline_emit_and_submit_ife_cdm(p, idx, 0, NULL, next_slot);
-            if ((__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_CPU_CSID_RUP) != 0U) {
+    /* 2. Path A: arm the slot of the next frame. This comes first so that a slow IPE_CONFIG_IO cannot
+     *    delay it past the next SOF. */
+    if ((ev & (QCOM_CAM_HWEVT_CSID_SOF | QCOM_CAM_HWEVT_CSID_RUP)) != 0U &&
+        hw->exec_path == QCOM_CAM_HW_PATH_A_IFE_IPE && hw->bufs.tp10_slots > 1U) {
+        hw->sof_steps += (ev & QCOM_CAM_HWEVT_CSID_SOF) != 0U;
+        if (__atomic_load_n(&hw->tp10_next_armed, __ATOMIC_ACQUIRE) != 0U) {
+            hw->arm_pending++;
+            /* The update takes effect at the next SOF. Two SOFs without RUP_DONE: send the command again. */
+            if (hw->sof_steps - hw->arm_sof >= 2U) {
+                hw->arm_sof = hw->sof_steps;
                 qcom_cam_csid_rup_aup_ex(&p->ops, hw->route.primary.csid_region, 1, 0, 0U);
             }
-            work_done = 1;
         } else {
-            /* Keep CSID_IPP RUP alive on Master CSID if a previous frame did not yet complete
-             * IFE_VIDEO so CSID never stalls in permanent FRAME_DROP!
-             * NEVER write RUP_AUP_CMD to Slave CSID (hardware sync drives Slave from Master). */
-            qcom_cam_csid_rup_aup_ex(&p->ops, hw->route.primary.csid_region, 1, 0, 0U);
-            work_done = 1;
+            const uint32_t open       = __atomic_load_n(&hw->tp10_open_mask, __ATOMIC_ACQUIRE);
+            const uint32_t seen       = ev | __atomic_load_n(&hw->pending_events, __ATOMIC_ACQUIRE);
+            const uint32_t ready_busy = ((seen & QCOM_CAM_HWEVT_IFE_VIDEO) != 0U) ? (1U << hw->tp10_ready_slot) : 0U;
+            const uint32_t next_slot  = pipeline_pick_free_tp10_slot(hw, ready_busy | open);
+            if (next_slot != QCOM_CAM_TP10_NONE) {
+                hw->tp10_armed_slot = next_slot;
+                __atomic_store_n(&hw->tp10_next_armed, 1U, __ATOMIC_RELEASE);
+                hw->arm_cnt++;
+                hw->arm_sof = hw->sof_steps;
+                hw->arm_rc = pipeline_emit_and_submit_ife_cdm(p, idx, 0, NULL, next_slot);
+                if ((__atomic_load_n(&p->dbg_flags, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG_CPU_CSID_RUP) != 0U) {
+                    qcom_cam_csid_rup_aup_ex(&p->ops, hw->route.primary.csid_region, 1, 0, 0U);
+                }
+            } else {
+                hw->arm_none++;
+            }
         }
+        work_done = 1;
     }
 
     /* 3. Run hardware AE / AWB / AFD / LTM closed loop from WM11/14/18/26 stats */

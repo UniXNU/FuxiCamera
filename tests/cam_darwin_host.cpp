@@ -108,7 +108,7 @@ static void testPipelineP0UnitGuards()
     assert(qcom_cam_pipeline_submit_bps_still(p, 0U, &tgt, 0x40000000ULL, 5480U) == -16);
     assert(p->streams[0].hw.pending_still_target.job_cookie == 0xAAAAULL);
 
-    /* P0-6: hw_vfe_isr skips busy in-flight tp10 slots when advancing tp10_hw_slot! */
+    /* A finished slot is handed out only once another slot is armed. */
     static uint32_t mockBusStatus = 0U;
     ops.rd32 = [](void *, uint32_t, uint32_t off) -> uint32_t {
         if (off == IFE780_BUS_IRQ_STATUS_0) {
@@ -141,7 +141,7 @@ static void testPipelineP0UnitGuards()
     mockBusStatus = IFE780_BUS_IRQ0_COMP_GRP(IFE780_COMP_GRP_VIDEO_FULL);
     assert(qcom_cam_pipeline_hw_vfe_isr(p, QCOM_CAM_REG_VFE0, &sidx) == 1);
     assert((hw->pending_events & QCOM_CAM_HWEVT_IFE_VIDEO) != 0U);
-    assert(hw->tp10_ready_slot == 0U && hw->tp10_hw_slot == 3U);
+    assert(hw->tp10_ready_slot == 0U);
 
     /* P1-4: Verify QCOM_CAM_HW_DONE_RING_CAP == 512 (comfortably exceeds 4 x 68 = 272 max flush items!) */
     static_assert(QCOM_CAM_HW_DONE_RING_CAP == 512U, "done_ring must hold >= 512 completions");

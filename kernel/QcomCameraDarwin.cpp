@@ -3231,10 +3231,10 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             const QcomCamStreamHwState &sh = gCam.pipe.streams[i].hw;
             if (!sh.hw_active) continue;
             pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos,
-                "s%u: ife=%u ipe=%u sdrop=%u bdrop=%u slots=%u hw=%u rdy=%u arm=%u/%u done=%u sub=%#x "
+                "s%u: ife=%u ipe=%u sdrop=%u bdrop=%u slots=%u hw=%u open=%#x rdy=%u arm=%u/%u done=%u sub=%#x "
                 "fly=%u%u%u%u:%u%u%u%u ev=%#x sof=%u armed=%u none=%u pend=%u rc=%d unarmed=%u same=%u\n",
                 i, sh.ife_frames, sh.ipe_frames, sh.scratch_drops, sh.ipe_busy_drops, sh.bufs.tp10_slots,
-                sh.tp10_hw_slot, sh.tp10_ready_slot, sh.tp10_next_armed, sh.tp10_armed_slot, sh.done_slot,
+                sh.tp10_hw_slot, sh.tp10_open_mask, sh.tp10_ready_slot, sh.tp10_next_armed, sh.tp10_armed_slot, sh.done_slot,
                 sh.tp10_submit_mask, sh.inflight_ipe_valid[0], sh.inflight_ipe_valid[1], sh.inflight_ipe_valid[2],
                 sh.inflight_ipe_valid[3], sh.inflight_ipe_tp10_slot[0], sh.inflight_ipe_tp10_slot[1],
                 sh.inflight_ipe_tp10_slot[2], sh.inflight_ipe_tp10_slot[3], sh.pending_events, sh.sof_steps,

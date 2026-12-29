@@ -980,7 +980,7 @@ extern "C" int armcpu_spi_mask(uint32_t intid, bool masked)
 static inline void mockFireCsidSof(uint32_t csid_spi, uint64_t csid_pa, uint64_t qtimer_ticks)
 {
     const uint64_t prev_ticks = (qtimer_ticks > 640000ULL) ? (qtimer_ticks - 640000ULL) : 0ULL;
-    *regWord(csid_pa, CSID780_IPP_IRQ_STATUS)                     = CSID780_PATH_IRQ_SOF;
+    *regWord(csid_pa, CSID780_IPP_IRQ_STATUS)                     = CSID780_PATH_IRQ_SOF | CSID780_PATH_IRQ_RUP_DONE;
     *regWord(csid_pa, CSID780_PXL_TS_CURR0_SOF(CSID780_IPP_BASE)) = static_cast<uint32_t>(qtimer_ticks & 0xFFFFFFFFULL);
     *regWord(csid_pa, CSID780_PXL_TS_CURR1_SOF(CSID780_IPP_BASE)) = static_cast<uint32_t>(qtimer_ticks >> 32);
     *regWord(csid_pa, CSID780_PXL_TS_PREV0_SOF(CSID780_IPP_BASE)) = static_cast<uint32_t>(prev_ticks & 0xFFFFFFFFULL);

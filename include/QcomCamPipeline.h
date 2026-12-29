@@ -161,6 +161,7 @@ extern "C" {
 #define QCOM_CAM_HWEVT_ICP_DONE       (1U << 9)
 #define QCOM_CAM_HWEVT_STILL_REQ      (1U << 10)
 #define QCOM_CAM_HWEVT_IFE_CAF        (1U << 11)
+#define QCOM_CAM_HWEVT_CSID_RUP       (1U << 12) /* The IFE took the armed buffer, or half a frame passed */
 
 /* TMP_CAMDBG live bisection flags (removed once camera bring-up is complete) */
 #define QCOM_CAM_DBG_FORCE_PATH_B     (1U << 0) /* Force DISPLAY_FULL WM4/5 Linear NV12 */
@@ -591,10 +592,11 @@ typedef struct QcomCamStreamHwState {
     uint32_t                 ipe_fw_cdm_req;
     uint32_t                 bps_fw_scratch_req;/* Reported by BPS_CONFIG_IO_ACK */
     uint32_t                 bps_fw_cdm_req;
-    uint32_t                 tp10_hw_slot;
+    uint32_t                 tp10_hw_slot;      /* Slot of the current frame; set on RUP_DONE */
+    uint32_t                 tp10_open_mask;    /* Slots given to the IFE whose BUF_DONE is outstanding */
     uint32_t                 tp10_ready_slot;
     uint32_t                 tp10_armed_slot;   /* Pre-armed on CSID_SOF for Frame N+1 */
-    uint8_t                  tp10_next_armed;   /* 1 when Path A next TP10 slot is already armed */
+    uint8_t                  tp10_next_armed;   /* 1 from the arm to its RUP_DONE */
     uint8_t                  ife_next_armed;    /* 1 when Path B next IOSurface/scratch is already armed */
     uint8_t                  armed_ife_is_scratch;
     uint8_t                  pad_arm;
@@ -611,6 +613,7 @@ typedef struct QcomCamStreamHwState {
     uint32_t                 tp10_submit_mask;  /* Slot being submitted to the IPE */
     uint32_t                 sof_steps;         /* Worker steps that handled a SOF */
     uint32_t                 arm_cnt;           /* Slots armed for the next frame */
+    uint32_t                 arm_sof;           /* sof_steps at the last register update command */
     uint32_t                 arm_none;          /* SOFs with no free slot */
     uint32_t                 arm_pending;       /* SOFs with the previous arm not consumed yet */
     int32_t                  arm_rc;            /* Last register update submit */
