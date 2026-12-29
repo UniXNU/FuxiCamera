@@ -1941,11 +1941,17 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     pipe_zero(bl_va, 0x2C00U);
 
     {
-        const uint8_t *g257 = qcom_cam_isp_sensor_gamma_lut(s->sensor_id);
         uint16_t knots[257];
-        for (uint32_t i = 0U; i < 257U; i++) {
-            const uint32_t g = g257 ? (uint32_t)g257[i] : ((i < 256U) ? i : 255U);
-            knots[i] = (uint16_t)((g * 1023U + 127U) / 255U);
+        const QcomCamTransfer transfer = (QcomCamTransfer)s->isp_cfg.color.transfer;
+        if (transfer != QCOM_CAM_TRANSFER_SDR ||
+            (__atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE) & QCOM_CAM_IQ_GAMMA10) != 0U) {
+            qcom_cam_isp_gamma_knots(s->sensor_id, transfer, s->ae.lux_idx, knots);
+        } else {
+            const uint8_t *g257 = qcom_cam_isp_sensor_gamma_lut(s->sensor_id);
+            for (uint32_t i = 0U; i < 257U; i++) {
+                const uint32_t g = g257 ? (uint32_t)g257[i] : ((i < 256U) ? i : 255U);
+                knots[i] = (uint16_t)((g * 1023U + 127U) / 255U);
+            }
         }
         uint32_t *gam_g = (uint32_t *)(void *)(dmi_va + 0x0000U);
         uint32_t *gam_b = (uint32_t *)(void *)(dmi_va + 0x0400U);
@@ -1967,10 +1973,15 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     memcpy(bl_va + 0x0200U, kFuxiIpePre2,  sizeof(kFuxiIpePre2));
     memcpy(bl_va + 0x0400U, kFuxiIpePst0,  sizeof(kFuxiIpePst0));
     {
-        /* The captured block carries the matrix of its own scene; put in the one for this sensor and light. */
+        /* The captured block carries the matrices of its own scene and of BT.601 full range; put in the ones for this
+         * sensor, light and output colour space. */
+        uint32_t *pst0 = (uint32_t *)(void *)(bl_va + 0x0400U);
+        const uint32_t cct = s->awb.cct_k ? s->awb.cct_k : 5000U;
         int16_t m13[9];
-        qcom_cam_isp_ccm_q13(s->sensor_id, s->ae.lux_idx, s->awb.cct_k ? s->awb.cct_k : 5000U, m13);
-        qcom_cam_ipe_pack_cc141_q7(m13, (uint32_t *)(void *)(bl_va + 0x0400U) + QCOM_CAM_IPE_PST0_CC141_WORD + 2U);
+        qcom_cam_isp_ccm_q13(s->sensor_id, (QcomCamGamut)s->isp_cfg.color.gamut, s->ae.lux_idx, cct, m13);
+        qcom_cam_ipe_pack_cc141_q7(m13, &pst0[QCOM_CAM_IPE_PST0_CC141_WORD + 2U]);
+        qcom_cam_isp_cv12_regs(s->sensor_id, (QcomCamYcc)s->isp_cfg.color.ycc, s->ae.lux_idx, cct,
+                               &pst0[QCOM_CAM_IPE_PST0_CV12_WORD + 2U]);
     }
     memcpy(bl_va + 0x0A00U, kFuxiIpePst2,  sizeof(kFuxiIpePst2));
     memcpy(bl_va + 0x0C00U, kFuxiIpePst4,  sizeof(kFuxiIpePst4));
@@ -2085,12 +2096,6 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
             off += kAsfLen[i];
         }
         n_pst = 4U;
-    }
-    if ((iqf & QCOM_CAM_IQ_GAMMA10) != 0U) {
-        for (uint32_t k = 0U; k < 3U; k++) {
-            (void)qcom_cam_ipe_iq_copy(s->sensor_id, QCOM_CAM_IPE_IQ_GAMMA, lux_node,
-                                       (uint32_t *)(void *)(dmi_va + k * 0x0400U), 256U);
-        }
     }
     #undef PIPE_DMI
     /* Write CDMProgramArray entries via typed 24-byte QcomCamIcpCdmProgram (DIE 0x257c4)!

@@ -747,8 +747,7 @@ typedef enum QcomCamIpeIqTableId {
     QCOM_CAM_IPE_IQ_ASF_LUT   = 3, /* gain; 13 LUTs */
     QCOM_CAM_IPE_IQ_LNR       = 4, /* gain; radial scale x, y */
     QCOM_CAM_IPE_IQ_2DLUT     = 5, /* illumination and colour temperature; 22 LUTs */
-    QCOM_CAM_IPE_IQ_GAMMA     = 6, /* illumination; 256 GAMMA15 words */
-    QCOM_CAM_IPE_IQ_LTM_LUT   = 7, /* illumination; 3 x 7 LUTs, Full, DS4, DS16 */
+    QCOM_CAM_IPE_IQ_LTM_LUT   = 6, /* illumination; 3 x 7 LUTs, Full, DS4, DS16 */
     QCOM_CAM_IPE_IQ_TABLE_COUNT
 } QcomCamIpeIqTableId;
 
