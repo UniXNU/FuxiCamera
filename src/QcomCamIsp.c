@@ -21,6 +21,7 @@
 #include "QcomCamIsp.h"
 #include "QcomCamFocus.h"
 #include "QcomCamChromatixTables.h"
+#include "QcomCamColorTables.h"
 
 /* ---- Pure-integer utility helpers (zero float/double/NEON) ---- */
 
@@ -625,6 +626,95 @@ size_t qcom_cam_bgra_bytes(uint32_t width, uint32_t height)
 {
     if (width == 0U || height == 0U) return 0U;
     return (size_t)width * (size_t)height * 4U;
+}
+
+/* ---- Chromatix trigger interpolation (camera.qcom.so IQSettingUtils 0xfc7010) ---- */
+
+typedef struct TrigSel {
+    uint8_t  i0;
+    uint8_t  i1;
+    uint32_t w1_q16; /* weight of i1; i0 has 65536 - w1_q16 */
+} TrigSel;
+
+/* Each element starts with its int16/uint16 [lo, hi] range. Inside a range the node applies alone, between two
+ * ranges the weight grows linearly from the end of the first to the start of the second. */
+static TrigSel trig_select(const void *nodes, size_t stride, uint32_t count, int32_t v, int is_signed)
+{
+    TrigSel sel = { 0U, 0U, 0U };
+    int32_t prev_hi = 0;
+    for (uint32_t i = 0U; i < count; i++) {
+        const uint16_t *r = (const uint16_t *)(const void *)((const uint8_t *)nodes + (size_t)i * stride);
+        const int32_t lo = is_signed ? (int32_t)(int16_t)r[0] : (int32_t)r[0];
+        const int32_t hi = is_signed ? (int32_t)(int16_t)r[1] : (int32_t)r[1];
+        sel.i0 = sel.i1 = (uint8_t)i;
+        if (v < lo && i > 0U) {
+            sel.i0     = (uint8_t)(i - 1U);
+            sel.w1_q16 = ((uint32_t)(v - prev_hi) << 16) / (uint32_t)(lo - prev_hi);
+            return sel;
+        }
+        if (v <= hi) return sel;
+        prev_hi = hi;
+    }
+    return sel;
+}
+
+static inline uint32_t trig_lerp_u32(uint32_t a, uint32_t b, uint32_t w1_q16)
+{
+    return (uint32_t)(((uint64_t)a * (65536U - w1_q16) + (uint64_t)b * w1_q16 + 32768ULL) >> 16);
+}
+
+/* ---- LSC 4.2.1: tuned mesh x golden module / this module ---- */
+
+/* LSC421Interpolation::RunInterpolation (camera.qcom.so 0x149bb40):
+ *   gain[ch][node] = lsc42(lux, cct)[ch][node] * lscgolden42[ch][node] / eeprom[ch][node]
+ * Output is Q16 over the full field of the sensor mode group, readout order, R, Gr, Gb, B. */
+int qcom_cam_isp_lsc42_mesh(QcomCamSensorId id, uint32_t official_mode, const struct QcomCamLscCal *cal,
+                            uint32_t lux_idx, uint32_t cct_k, uint32_t out_q16[4][FUXI_EEPROM_LSC_NODES])
+{
+    if (!out_q16) return -1;
+    uint32_t set_idx = 0U;
+    uint32_t eep_idx = 0U;
+    switch (id) {
+    case QCOM_CAM_REAR_MAIN:
+        if (official_mode == 2U) set_idx = 1U;
+        else if (official_mode >= 3U && official_mode <= 5U) set_idx = 2U;
+        else if (official_mode == 9U || official_mode == 12U) set_idx = 3U;
+        /* EEPROMDriverData EnableMode of fuxi_semco_imx800_wide.bin: sensor modes 2, 3, 5, 9, 12 */
+        eep_idx = (official_mode == 2U || official_mode == 3U || official_mode == 5U ||
+                   official_mode == 9U || official_mode == 12U) ? 1U : 0U;
+        break;
+    case QCOM_CAM_FRONT:      set_idx = 4U; break;
+    case QCOM_CAM_REAR_ULTRA: set_idx = 5U; break;
+    case QCOM_CAM_REAR_TELE:  set_idx = 6U; break;
+    default: return -1;
+    }
+
+    const QcomCamLscSet *set = &kLsc42Sets[set_idx];
+    const TrigSel lt = trig_select(set->lux, sizeof(set->lux[0]), set->count, (int32_t)lux_idx, 0);
+    const QcomCamLscLuxTier *l0 = &set->lux[lt.i0];
+    const QcomCamLscLuxTier *l1 = &set->lux[lt.i1];
+    const TrigSel c0 = trig_select(l0->cct, sizeof(l0->cct[0]), l0->count, (int32_t)cct_k, 0);
+    const TrigSel c1 = trig_select(l1->cct, sizeof(l1->cct[0]), l1->count, (int32_t)cct_k, 0);
+    const uint16_t (*golden)[FUXI_EEPROM_LSC_NODES] = kLscGolden42[set->golden];
+    const int has_cal = (cal != NULL && cal->valid[eep_idx] != 0U) ? 1 : 0;
+
+    for (uint32_t ch = 0U; ch < 4U; ch++) {
+        const uint16_t *m00 = kLsc42Mesh[l0->cct[c0.i0].idx][ch];
+        const uint16_t *m01 = kLsc42Mesh[l0->cct[c0.i1].idx][ch];
+        const uint16_t *m10 = kLsc42Mesh[l1->cct[c1.i0].idx][ch];
+        const uint16_t *m11 = kLsc42Mesh[l1->cct[c1.i1].idx][ch];
+        for (uint32_t i = 0U; i < FUXI_EEPROM_LSC_NODES; i++) {
+            const uint32_t a = trig_lerp_u32((uint32_t)m00[i] << 4, (uint32_t)m01[i] << 4, c0.w1_q16);
+            const uint32_t b = trig_lerp_u32((uint32_t)m10[i] << 4, (uint32_t)m11[i] << 4, c1.w1_q16);
+            uint64_t g = (uint64_t)trig_lerp_u32(a, b, lt.w1_q16);
+            if (has_cal) {
+                const uint32_t mod = cal->mesh[eep_idx][ch][i];
+                g = (g * (uint64_t)golden[ch][i] + (uint64_t)(mod >> 1)) / (uint64_t)mod;
+            }
+            out_q16[ch][i] = (g > 0xFFFFFFULL) ? 0xFFFFFFU : (uint32_t)g;
+        }
+    }
+    return 0;
 }
 
 /* ---- Planckian Locus Projection, CCT, & 5-CCT CCM Interpolation ---- */

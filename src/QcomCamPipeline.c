@@ -410,17 +410,61 @@ static uint32_t pipeline_cdm_idx_for_region(uint32_t region)
     return 0U;
 }
 
-static void pipeline_pack_stream_luts(const QcomCamPipeline *p, uint32_t idx)
+/* Recompute the stream's LSC mesh when the lux index or the CCT moved. Full sensor field per mode group:
+ * sensormodule .bin resolutionData (IMX800 4:3 field 8192x6144, 16:9 field 8768x4928). */
+static void pipeline_update_lsc(QcomCamPipeline *p, uint32_t idx, int force)
 {
-    const QcomCamStreamState   *s  = &p->streams[idx];
+    QcomCamStreamState *s = &p->streams[idx];
+    QcomCamLscState    *l = &s->lsc;
+    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
+    if (!m) return;
+    const uint32_t lux = s->ae.lux_idx;
+    const uint32_t cct = s->awb.cct_k ? s->awb.cct_k : 5000U;
+    if (!force && l->table.valid && lux == l->lux_idx && cct == l->cct_k) return;
+
+    QcomCamLscWindow w;
+    w.stream_w = m->raw_width;
+    w.stream_h = m->raw_height;
+    w.scale    = m->binning_h ? m->binning_h : 1U;
+    switch (s->sensor_id) {
+    case QCOM_CAM_REAR_MAIN:
+        if (w.stream_w * w.scale > 8192U || m->official_mode_idx == 5U) { w.full_w = 8768U; w.full_h = 4928U; }
+        else { w.full_w = 8192U; w.full_h = 6144U; }
+        break;
+    case QCOM_CAM_FRONT:      w.full_w = 6528U; w.full_h = 4896U; break;
+    case QCOM_CAM_REAR_ULTRA: w.full_w = 4000U; w.full_h = 3000U; break;
+    case QCOM_CAM_REAR_TELE:  w.full_w = 3648U; w.full_h = 2736U; break;
+    default: return;
+    }
+    l->lux_idx = lux;
+    l->cct_k   = cct;
+    if (qcom_cam_isp_lsc42_mesh(s->sensor_id, m->official_mode_idx, &p->lsc_cal[s->sensor_id], lux, cct,
+                                l->mesh_q16) != 0 ||
+        qcom_cam_ife780_lsc421_scale((const uint32_t (*)[FUXI_EEPROM_LSC_NODES])l->mesh_q16, &w, l->ext,
+                                     &l->next) != 0) {
+        l->table.valid = 0U;
+        return;
+    }
+    if (!l->table.valid || memcmp(l->table.gain_q10, l->next.gain_q10, sizeof(l->next.gain_q10)) != 0) {
+        memcpy(&l->table, &l->next, sizeof(l->table));
+        l->dirty = 1U;
+    }
+}
+
+static void pipeline_pack_stream_luts(QcomCamPipeline *p, uint32_t idx)
+{
+    QcomCamStreamState         *s  = &p->streams[idx];
     const QcomCamStreamHwState *hw = &s->hw;
     if (!hw->bufs.lut_va || hw->bufs.lut_bytes < QCOM_CAM_LUT_SLAB_BYTES) return;
 
     uint32_t *grr  = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_LSC_GRR / 4U);
     uint32_t *gbb  = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_LSC_GBB / 4U);
     uint32_t *grid = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_LSC_GRID / 4U);
-    const QcomCamLscTable *lsc = p->lsc[s->sensor_id].valid ? &p->lsc[s->sensor_id] : NULL;
-    qcom_cam_ife780_pack_lsc421_luts(lsc, grr, gbb, grid);
+    pipeline_update_lsc(p, idx, 1);
+    qcom_cam_ife780_pack_lsc421_luts(&s->lsc.table, grr, gbb, grid);
+    s->lsc.bank     = 0U;
+    s->lsc.dirty    = 0U;
+    s->lsc.last_seq = 0U;
 
     uint32_t *gam_r = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_R / 4U);
     uint32_t *gam_g = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_G / 4U);
@@ -783,6 +827,21 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         }
     }
 
+    /* A new LSC mesh goes to the idle DMI bank and its own LUT slot. Two submissions between uploads keep the
+     * slot of the previous upload untouched until its CDM fetch is over. */
+    uint8_t lsc_upload = 0U;
+    if (is_initial == 0 && s->lsc.dirty != 0U && s->lsc.table.valid != 0U && hw->bufs.lut_va != NULL &&
+        hw->bufs.lut_bytes >= QCOM_CAM_LUT_SLAB_BYTES && (hw->cdm_seq - s->lsc.last_seq) >= 2U) {
+        s->lsc.bank ^= 1U;
+        qcom_cam_ife780_pack_lsc421_luts(&s->lsc.table,
+            hw->bufs.lut_va + ((s->lsc.bank ? QCOM_CAM_LUT_OFF_LSC_GRR1 : QCOM_CAM_LUT_OFF_LSC_GRR) / 4U),
+            hw->bufs.lut_va + ((s->lsc.bank ? QCOM_CAM_LUT_OFF_LSC_GBB1 : QCOM_CAM_LUT_OFF_LSC_GBB) / 4U), NULL);
+        s->lsc.last_seq = hw->cdm_seq;
+        s->lsc.dirty    = 0U;
+        s->lsc.uploads++;
+        lsc_upload = 1U;
+    }
+
     /* Official Xiaomi 13 Dual-IFE CDM order: submit Secondary (Right/Slave) BEFORE Primary (Left/Master)
      * so Primary's final atomic CSID_RUP_AUP_CMD latches both master & slave IFEs at the exact same VSYNC! */
     for (uint32_t step = 0U; step < stripe_cnt; step++) {
@@ -857,8 +916,10 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         pcfg.fd_out_w            = IFE780_FD_DEFAULT_W;
         pcfg.fd_out_h            = IFE780_FD_DEFAULT_H;
         if (hw->bufs.lut_iova != 0U) {
-            pcfg.lsc_grr_iova  = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_LSC_GRR;
-            pcfg.lsc_gbb_iova  = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_LSC_GBB;
+            pcfg.lsc_bank       = s->lsc.bank;
+            pcfg.lsc_dmi_update = lsc_upload;
+            pcfg.lsc_grr_iova  = hw->bufs.lut_iova + (s->lsc.bank ? QCOM_CAM_LUT_OFF_LSC_GRR1 : QCOM_CAM_LUT_OFF_LSC_GRR);
+            pcfg.lsc_gbb_iova  = hw->bufs.lut_iova + (s->lsc.bank ? QCOM_CAM_LUT_OFF_LSC_GBB1 : QCOM_CAM_LUT_OFF_LSC_GBB);
             pcfg.lsc_grid_iova = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_LSC_GRID;
             pcfg.lsc_zero_iova = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_ZERO_4K;
             pcfg.gamma_r_iova  = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_R;
@@ -2325,6 +2386,7 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx)
                                      QCOM_CAM_BG_GRID_W, QCOM_CAM_BG_GRID_H, 1,
                                      s->sensor_id, &s->isp_cfg, &s->last_stats) == 0) {
         qcom_cam_isp_awb_step(&s->awb, &s->isp_cfg, &s->last_stats);
+        pipeline_update_lsc(p, idx, 0);
         s->last_metrics.est_cct_k       = s->awb.cct_k;
         s->last_metrics.wb_gains_q12[0] = s->awb.gain_r_q12;
         s->last_metrics.wb_gains_q12[1] = s->awb.gain_g_q12;
@@ -2554,7 +2616,8 @@ int qcom_cam_pipeline_bringup(QcomCamPipeline *p, const uint8_t *cmd_db, uint32_
         if (p->streams[0].probed) {
             if (qcom_cam_eeprom_read(&p->ops, QCOM_CAM_REAR_MAIN, &p->eeprom[QCOM_CAM_REAR_MAIN]) == 0U &&
                 (p->eeprom[QCOM_CAM_REAR_MAIN].module_valid || p->eeprom[QCOM_CAM_REAR_MAIN].awb_valid)) {
-                (void)qcom_cam_eeprom_read_lsc(&p->ops, QCOM_CAM_REAR_MAIN, &p->lsc[QCOM_CAM_REAR_MAIN]);
+                (void)qcom_cam_eeprom_read_lsc(&p->ops, QCOM_CAM_REAR_MAIN, &p->lsc[QCOM_CAM_REAR_MAIN],
+                                               &p->lsc_cal[QCOM_CAM_REAR_MAIN]);
                 (void)qcom_cam_eeprom_read_ois_cal(&p->ops, QCOM_CAM_REAR_MAIN,
                                                    p->eeprom[QCOM_CAM_REAR_MAIN].module_id,
                                                    &p->eeprom[QCOM_CAM_REAR_MAIN].ois_cal);
@@ -2570,7 +2633,8 @@ int qcom_cam_pipeline_bringup(QcomCamPipeline *p, const uint8_t *cmd_db, uint32_
         if (p->ultra_probed) {
             if (qcom_cam_eeprom_read(&p->ops, QCOM_CAM_REAR_ULTRA, &p->eeprom[QCOM_CAM_REAR_ULTRA]) == 0U &&
                 (p->eeprom[QCOM_CAM_REAR_ULTRA].module_valid || p->eeprom[QCOM_CAM_REAR_ULTRA].awb_valid)) {
-                (void)qcom_cam_eeprom_read_lsc(&p->ops, QCOM_CAM_REAR_ULTRA, &p->lsc[QCOM_CAM_REAR_ULTRA]);
+                (void)qcom_cam_eeprom_read_lsc(&p->ops, QCOM_CAM_REAR_ULTRA, &p->lsc[QCOM_CAM_REAR_ULTRA],
+                                               &p->lsc_cal[QCOM_CAM_REAR_ULTRA]);
             }
         }
     }
@@ -2584,7 +2648,8 @@ int qcom_cam_pipeline_bringup(QcomCamPipeline *p, const uint8_t *cmd_db, uint32_
         if (p->streams[1].probed) {
             if (qcom_cam_eeprom_read(&p->ops, QCOM_CAM_FRONT, &p->eeprom[QCOM_CAM_FRONT]) == 0U &&
                 (p->eeprom[QCOM_CAM_FRONT].module_valid || p->eeprom[QCOM_CAM_FRONT].awb_valid)) {
-                (void)qcom_cam_eeprom_read_lsc(&p->ops, QCOM_CAM_FRONT, &p->lsc[QCOM_CAM_FRONT]);
+                (void)qcom_cam_eeprom_read_lsc(&p->ops, QCOM_CAM_FRONT, &p->lsc[QCOM_CAM_FRONT],
+                                               &p->lsc_cal[QCOM_CAM_FRONT]);
             }
         }
 
@@ -2596,7 +2661,8 @@ int qcom_cam_pipeline_bringup(QcomCamPipeline *p, const uint8_t *cmd_db, uint32_
         if (p->tele_probed) {
             if (qcom_cam_eeprom_read(&p->ops, QCOM_CAM_REAR_TELE, &p->eeprom[QCOM_CAM_REAR_TELE]) == 0U &&
                 (p->eeprom[QCOM_CAM_REAR_TELE].module_valid || p->eeprom[QCOM_CAM_REAR_TELE].awb_valid)) {
-                (void)qcom_cam_eeprom_read_lsc(&p->ops, QCOM_CAM_REAR_TELE, &p->lsc[QCOM_CAM_REAR_TELE]);
+                (void)qcom_cam_eeprom_read_lsc(&p->ops, QCOM_CAM_REAR_TELE, &p->lsc[QCOM_CAM_REAR_TELE],
+                                               &p->lsc_cal[QCOM_CAM_REAR_TELE]);
                 (void)qcom_cam_eeprom_read_ois_cal(&p->ops, QCOM_CAM_REAR_TELE,
                                                    p->eeprom[QCOM_CAM_REAR_TELE].module_id,
                                                    &p->eeprom[QCOM_CAM_REAR_TELE].ois_cal);

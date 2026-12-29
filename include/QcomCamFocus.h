@@ -93,6 +93,7 @@ extern "C" {
 #define FUXI_EEPROM_LSC_H            13U
 #define FUXI_EEPROM_LSC_NODES        (FUXI_EEPROM_LSC_W * FUXI_EEPROM_LSC_H)
 #define FUXI_EEPROM_LSC_OFF          0x0060U /* Valid flag [0x60]==1, sum[0x61..0x74C] -> [0x74D] */
+#define FUXI_EEPROM_LSC_EXT_OFF      0x0750U /* IMX800 second mesh, same layout, checksum at 0x0E3D */
 #define FUXI_EEPROM_LSC_DATA_OFF     0x0065U /* 221 * 8 B (R, Gr, Gb, B BE16) [0x65..0x74C] */
 #define FUXI_EEPROM_LSC_CSUM_OFF     0x074DU
 #define FUXI_EEPROM_LSC_BLK_BYTES    (FUXI_EEPROM_LSC_CSUM_OFF - FUXI_EEPROM_LSC_OFF + 1U) /* 1774 B */
@@ -286,6 +287,13 @@ typedef struct QcomCamLscTable {
     uint8_t  pad[3];
     uint16_t gain_q10[4][FUXI_EEPROM_LSC_NODES]; /* 0=R, 1=Gr, 2=Gb, 3=B */
 } QcomCamLscTable;
+
+/* Module shading mesh from EEPROM in readout order: R, Gr, Gb, B luma counts, centre near 1023.
+ * mesh[0]: block at 0x0060. mesh[1]: IMX800 block at 0x0750, calibrated over the 8768x4928 field. */
+typedef struct QcomCamLscCal {
+    uint8_t  valid[2];
+    uint16_t mesh[2][4][FUXI_EEPROM_LSC_NODES];
+} QcomCamLscCal;
 
 typedef enum QcomCamAntibandingMode {
     QCOM_CAM_ANTIBAND_OFF  = 0,
@@ -529,7 +537,14 @@ uint32_t qcom_cam_eeprom_read_ois_cal(const QcomCamOps *ops, QcomCamSensorId id,
                                       uint8_t module_id, QcomCamOisCal *out_ois);
 int      qcom_cam_eeprom_parse_lsc(QcomCamSensorId id, const uint8_t *lsc_blk, uint32_t len,
                                    QcomCamLscTable *out_lsc);
-uint32_t qcom_cam_eeprom_read_lsc(const QcomCamOps *ops, QcomCamSensorId id, QcomCamLscTable *out_lsc);
+uint32_t qcom_cam_eeprom_read_lsc(const QcomCamOps *ops, QcomCamSensorId id, QcomCamLscTable *out_lsc,
+                                  QcomCamLscCal *out_cal);
+int      qcom_cam_eeprom_parse_lsc_mesh(QcomCamSensorId id, const uint8_t *lsc_blk, uint32_t len,
+                                        uint16_t out_mesh[4][FUXI_EEPROM_LSC_NODES]);
+/* Implemented in QcomCamIsp.c next to the tuning tables. official_mode is official_mode_idx. */
+int      qcom_cam_isp_lsc42_mesh(QcomCamSensorId id, uint32_t official_mode, const struct QcomCamLscCal *cal,
+                                 uint32_t lux_idx, uint32_t cct_k,
+                                 uint32_t out_q16[4][FUXI_EEPROM_LSC_NODES]);
 int      qcom_cam_eeprom_parse_pdaf(QcomCamSensorId id, const uint8_t *blk, uint32_t len,
                                     QcomCamPdafMap *out_map);
 int      qcom_cam_eeprom_parse_imx800_lrc(const uint8_t *lrc_blk, uint32_t len, uint8_t out_lrc[FUXI_IMX800_LRC_BYTES]);

@@ -1059,10 +1059,10 @@ void qcom_cam_ife780_pack_lsc421_luts(const QcomCamLscTable *lsc,
     for (uint32_t i = 0U; i < IFE780_LSC_NODES; i++) {
         uint32_t r  = 1024U, gr = 1024U, gb = 1024U, b = 1024U;
         if (lsc && lsc->valid) {
-            r  = ife780_clamp_u32(lsc->gain_q10[0][i], 1024U, 8192U);
-            gr = ife780_clamp_u32(lsc->gain_q10[1][i], 1024U, 8192U);
-            gb = ife780_clamp_u32(lsc->gain_q10[2][i], 1024U, 8192U);
-            b  = ife780_clamp_u32(lsc->gain_q10[3][i], 1024U, 8192U);
+            r  = ife780_clamp_u32(lsc->gain_q10[0][i], 1024U, 0x3FFFU);
+            gr = ife780_clamp_u32(lsc->gain_q10[1][i], 1024U, 0x3FFFU);
+            gb = ife780_clamp_u32(lsc->gain_q10[2][i], 1024U, 0x3FFFU);
+            b  = ife780_clamp_u32(lsc->gain_q10[3][i], 1024U, 0x3FFFU);
         }
         if (out_grr)  out_grr[i]  = (r & 0x3FFFU) | ((gr & 0x3FFFU) << 14);
         if (out_gbb)  out_gbb[i]  = (b & 0x3FFFU) | ((gb & 0x3FFFU) << 14);
@@ -1123,6 +1123,93 @@ static void ife780_lsc421_calc_subgrid(uint32_t in_w, uint32_t in_h,
     *out_sub_h    = sub_h ? sub_h : 9U;
     *out_mesh_h   = mesh_h;
     *out_mesh_v   = mesh_v;
+}
+
+/* Catmull-Rom weights for nodes -1, 0, +1, +2 at fraction f_q15; the four Q16 weights add up to 65536. */
+static void lsc_cubic_weights(int32_t f_q15, int32_t w[4])
+{
+    const int32_t f1 = f_q15;
+    const int32_t f2 = (int32_t)(((int64_t)f1 * f1) >> 15);
+    const int32_t f3 = (int32_t)(((int64_t)f2 * f1) >> 15);
+    w[0] = 2 * f2 - f3 - f1;
+    w[2] = f1 + 4 * f2 - 3 * f3;
+    w[3] = f3 - f2;
+    w[1] = 65536 - w[0] - w[2] - w[3];
+}
+
+/* LSC421Setting::ScaleTables (camera.qcom.so 0x1073890): resample the 17x13 mesh of the full sensor field onto
+ * the hardware grid of the streamed window, in Bayer quads. The mesh gains a border row and column by linear
+ * extrapolation; interior hardware nodes use Catmull-Rom weights, the outer ring uses bilinear weights.
+ * Nodes are rounded to Q10 and clamped to [0x400, 0x3FFF] (CalculateHWSetting 0x106c7f0..0x106c824). */
+int qcom_cam_ife780_lsc421_scale(const uint32_t mesh_q16[4][FUXI_EEPROM_LSC_NODES], const QcomCamLscWindow *win,
+                                 int32_t ext[QCOM_CAM_LSC_EXT_H][QCOM_CAM_LSC_EXT_W], QcomCamLscTable *out)
+{
+    if (!mesh_q16 || !win || !ext || !out || win->full_w < 64U || win->full_h < 64U || win->scale == 0U ||
+        win->stream_w * win->scale > win->full_w || win->stream_h * win->scale > win->full_h) {
+        return -1;
+    }
+    uint32_t sub_log2 = 0U, h_start = 0U, v_start = 0U, sub_w = 0U, sub_h = 0U, mesh_h = 0U, mesh_v = 0U;
+    ife780_lsc421_calc_subgrid(win->stream_w, win->stream_h, &sub_log2, &h_start, &v_start,
+                               &sub_w, &sub_h, &mesh_h, &mesh_v);
+    if (mesh_h != FUXI_EEPROM_LSC_W - 1U || mesh_v != FUXI_EEPROM_LSC_H - 1U) return -2;
+
+    const int32_t s     = (int32_t)win->scale;
+    const int32_t blk_w = (int32_t)(sub_w << sub_log2) * s;
+    const int32_t blk_h = (int32_t)(sub_h << sub_log2) * s;
+    const int32_t x_org = (int32_t)((win->full_w - win->stream_w * win->scale) >> 2) - (int32_t)h_start * s;
+    const int32_t y_org = (int32_t)((win->full_h - win->stream_h * win->scale) >> 2) - (int32_t)v_start * s;
+    const int32_t den_x = (int32_t)(win->full_w >> 1) - 1;
+    const int32_t den_y = (int32_t)(win->full_h >> 1) - 1;
+
+    for (uint32_t ch = 0U; ch < 4U; ch++) {
+        for (uint32_t r = 0U; r < FUXI_EEPROM_LSC_H; r++) {
+            for (uint32_t c = 0U; c < FUXI_EEPROM_LSC_W; c++) {
+                ext[r + 1U][c + 1U] = (int32_t)mesh_q16[ch][r * FUXI_EEPROM_LSC_W + c];
+            }
+            ext[r + 1U][0]                  = 2 * ext[r + 1U][1] - ext[r + 1U][2];
+            ext[r + 1U][FUXI_EEPROM_LSC_W + 1U] = 2 * ext[r + 1U][FUXI_EEPROM_LSC_W] - ext[r + 1U][FUXI_EEPROM_LSC_W - 1U];
+        }
+        /* Corners extrapolate along the diagonal, the rest of the border along its column. */
+        for (uint32_t c = 0U; c < QCOM_CAM_LSC_EXT_W; c++) {
+            const uint32_t c1 = (c == 0U) ? 1U : ((c == FUXI_EEPROM_LSC_W + 1U) ? FUXI_EEPROM_LSC_W : c);
+            const uint32_t c2 = (c == 0U) ? 2U : ((c == FUXI_EEPROM_LSC_W + 1U) ? FUXI_EEPROM_LSC_W - 1U : c);
+            ext[0][c] = 2 * ext[1][c1] - ext[2][c2];
+            ext[FUXI_EEPROM_LSC_H + 1U][c] = 2 * ext[FUXI_EEPROM_LSC_H][c1] - ext[FUXI_EEPROM_LSC_H - 1U][c2];
+        }
+
+        for (uint32_t r = 0U; r < FUXI_EEPROM_LSC_H; r++) {
+            const int32_t ny = (y_org + (int32_t)r * blk_h) * (int32_t)(FUXI_EEPROM_LSC_H - 1U) + den_y;
+            const int32_t iy = ife780_clamp_i32(ny / den_y, 0, (int32_t)FUXI_EEPROM_LSC_H);
+            const int32_t fy = ife780_clamp_i32(((ny - iy * den_y) << 15) / den_y, 0, 32768);
+            for (uint32_t c = 0U; c < FUXI_EEPROM_LSC_W; c++) {
+                const int32_t nx = (x_org + (int32_t)c * blk_w) * (int32_t)(FUXI_EEPROM_LSC_W - 1U) + den_x;
+                const int32_t ix = ife780_clamp_i32(nx / den_x, 0, (int32_t)FUXI_EEPROM_LSC_W);
+                const int32_t fx = ife780_clamp_i32(((nx - ix * den_x) << 15) / den_x, 0, 32768);
+                int64_t g;
+                if (r == 0U || c == 0U || r == FUXI_EEPROM_LSC_H - 1U || c == FUXI_EEPROM_LSC_W - 1U ||
+                    iy < 1 || ix < 1 || iy > (int32_t)FUXI_EEPROM_LSC_H - 1 || ix > (int32_t)FUXI_EEPROM_LSC_W - 1) {
+                    const int64_t top = (int64_t)ext[iy][ix] * (32768 - fx) + (int64_t)ext[iy][ix + 1] * fx;
+                    const int64_t bot = (int64_t)ext[iy + 1][ix] * (32768 - fx) + (int64_t)ext[iy + 1][ix + 1] * fx;
+                    g = ((top >> 15) * (32768 - fy) + (bot >> 15) * fy) >> 15;
+                } else {
+                    int32_t wx[4], wy[4];
+                    lsc_cubic_weights(fx, wx);
+                    lsc_cubic_weights(fy, wy);
+                    g = 0;
+                    for (int32_t j = 0; j < 4; j++) {
+                        int64_t row = 0;
+                        for (int32_t k = 0; k < 4; k++) row += (int64_t)ext[iy - 1 + j][ix - 1 + k] * wx[k];
+                        g += (row >> 16) * wy[j];
+                    }
+                    g >>= 16;
+                }
+                const int32_t q10 = (int32_t)((g + 32) >> 6);
+                out->gain_q10[ch][r * FUXI_EEPROM_LSC_W + c] = (uint16_t)ife780_clamp_i32(q10, 0x400, 0x3FFF);
+            }
+        }
+    }
+    out->valid = 1U;
+    return 0;
 }
 
 void qcom_cam_ife780_pack_gamma151_lut(QcomCamSensorId sensor_id,
@@ -1908,10 +1995,13 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
             const uint32_t init_px_y  = ife780_clamp_u32(v_start % eff_sh, 0U, 1005U);
             const uint32_t init_y_acc = ife780_clamp_u32(init_px_y * by_inv, 0U, 0xE38E0U);
 
+            const uint32_t lsc_bank = cfg->skip_dmi_luts ? (cfg->lsc_bank & 1U) : bank;
             uint32_t lsc_hdr[3];
-            lsc_hdr[0] = bank;
-            lsc_hdr[1] = bank;
+            lsc_hdr[0] = lsc_bank;
+            lsc_hdr[1] = lsc_bank;
+            /* bit 4 is set in all OV32C golden packets (ov32c_*_req*, 0x4360 = 0x..003011) and clear elsewhere */
             lsc_hdr[2] = 1U |
+                         ((cfg->sensor_id == QCOM_CAM_FRONT) ? 0x10U : 0U) |
                          ((sub_log2 & 0x3U) << 12) |
                          ((init_blk_x & 0xFU) << 16) |
                          ((init_blk_y & 0xFU) << 20) |
@@ -2141,8 +2231,9 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
         }
     }
 
-    if ((stage_mask & IFE780_CDM_STAGE_DMI_LUTS) != 0U && !cfg->skip_dmi_luts) {
-        /* DMI LUT uploads AFTER 0x4358..0x4360 & 0x5F58..0x5F60 headers (exact camera.qcom.so order) */
+    /* DMI LUT uploads AFTER 0x4358..0x4360 & 0x5F58..0x5F60 headers (exact camera.qcom.so order).
+     * A running stream uploads the LSC mesh to the idle bank when the trigger values move it. */
+    if ((stage_mask & IFE780_CDM_STAGE_DMI_LUTS) != 0U && (!cfg->skip_dmi_luts || cfg->lsc_dmi_update)) {
         if (cfg->enable_lsc) {
             if (cfg->lsc_grr_iova != 0U) {
                 rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, cfg->lsc_grr_iova,
@@ -2172,6 +2263,9 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
                 }
             }
         }
+    }
+
+    if ((stage_mask & IFE780_CDM_STAGE_DMI_LUTS) != 0U && !cfg->skip_dmi_luts) {
         if (cfg->enable_gamma) {
             if (cfg->gamma_r_iova != 0U) {
                 rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, cfg->gamma_r_iova,

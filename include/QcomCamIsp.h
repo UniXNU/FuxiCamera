@@ -26,6 +26,7 @@ extern "C" {
 #endif
 
 struct QcomCamLscTable;
+struct QcomCamLscCal;
 struct QcomCamAwbState;
 
 #define QCOM_CAM_BG_GRID_W     64U
