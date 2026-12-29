@@ -2864,9 +2864,8 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
         const int lnr_tuned = (passes == 3U && cfg->lnr_scale[0] != 0U && cfg->lnr_scale[1] != 0U) ? 1 : 0;
         if (passes == 3U && cfg->radius_by_size != 0U) {
             uint32_t r_scale = 0U, r_shift = 0U;
-            const uint32_t down = 2U * (full_pass_idx - p) * 2U;
-            qcom_cam_ipe_radius_scale(full_w, full_h, &r_scale, &r_shift);
-            radius_cfg = (r_scale << 16) | ((r_shift > down) ? (r_shift - down) : 0U);
+            qcom_cam_ipe_radius_scale(pw, ph, &r_scale, &r_shift);
+            radius_cfg = (((r_scale < 127U) ? r_scale : 127U) << 16) | r_shift;
         }
         if (lnr_tuned) {
             qcom_cam_ipe_lnr_ellipse(pw, (full_h + divs[p] - 1U) / divs[p], cfg->lnr_scale[0], cfg->lnr_scale[1], &lnr);
