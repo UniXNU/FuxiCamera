@@ -63,7 +63,8 @@ extern "C" {
 #define QCOM_CAM_LUT_OFF_LSC_GRR1     0x4000U /* LSC mesh for DMI bank 1 of a running stream */
 #define QCOM_CAM_LUT_OFF_LSC_GBB1     0x4400U
 #define QCOM_CAM_LUT_OFF_IFE_IQ       0x4800U /* 1.5 KiB BPCABF411, PDPC311, GIC311 and LCAC111 DMI LUTs */
-#define QCOM_CAM_LUT_SLAB_BYTES       0x5000U /* 20 KiB */
+#define QCOM_CAM_LUT_OFF_GTM131       0x5000U /* 2 KiB GTM131 DMI LUT for bank 0, bank 1 behind it */
+#define QCOM_CAM_LUT_SLAB_BYTES       0x6000U /* 24 KiB */
 
 /* Hardware 3A / AFD / CAF10 / LTM / FD Stats slab (CB_IFE WB-IS) — non-overlapping 4 KiB-aligned regions */
 #define QCOM_CAM_STATS_OFF_AEC_BE     0x00000U /* 16x16 x 24B = 6,144 B (32 KiB slot) */
@@ -249,14 +250,17 @@ extern "C" {
 #define QCOM_CAM_IQ_ASF_GEOMETRY      (1U << 7)  /* ASF centre, radius scale and anchors for the IPE input size */
 #define QCOM_CAM_IQ_STILL_TONE_MAPPED (1U << 13) /* still frames tone mapped although iOS asks for a linear encoding */
 #define QCOM_CAM_IQ_STILL_ANR         (1U << 14) /* noise reduction on in linear still frames that ask for none */
-#define QCOM_CAM_IQ_IFE_GAMMA         (1U << 15) /* next stream start: gamma15_ife_v2 in the IFE */
+#define QCOM_CAM_IQ_LEVEL_16BIT       (1U << 15) /* next stream start, for comparison: statistics taken as 16 bits, which exposes
+                                                  * a quarter, and gamma15_ipe_v2 in the IFE */
 #define QCOM_CAM_IQ_HNR               (1U << 16) /* HNR111 on the ultra wide and the telephoto */
 #define QCOM_CAM_IQ_STILL_NO_CURVE    (1U << 17) /* linear still frames without the tone curve of TMC141 in the metadata */
+#define QCOM_CAM_IQ_IFE_GTM           (1U << 18) /* next stream start: GTM131 with its share of the tone curve, rear cameras */
 #define QCOM_CAM_IQ_CS_MAIN_ONLY      (1U << 12) /* chroma suppression and skin enhancement on IMX800 only */
 #define QCOM_CAM_IQ_IFE_BPCABF        (1U << 8)  /* BPCABF411: defect pixels, Bayer noise */
 #define QCOM_CAM_IQ_IFE_PDPC          (1U << 9)  /* PDPC311: phase pixels */
 #define QCOM_CAM_IQ_IFE_GIC           (1U << 10) /* GIC311: green imbalance */
 #define QCOM_CAM_IQ_IFE_LCAC          (1U << 11) /* LCAC111: lateral colour */
+#define QCOM_CAM_DBG_IFE_OV_MAX       16U
 #define QCOM_CAM_IQ_IFE_MASK          0x00000F00U
 
 typedef enum QcomCamHwExecPath {
@@ -289,7 +293,7 @@ typedef struct QcomCamZeroCopyTarget {
     uint8_t  still_idx;          /* 1 + index in still_plan, 0 for a frame outside the plan */
     uint8_t  still_gen;          /* Capture and attempt it belongs to */
     uint8_t  still_try;
-    uint8_t  pad_still;
+    uint8_t  pair;               /* 0, or 1 + 2 * index in ipe_pair + part: the outputs of one frame in two IPE requests */
     uint16_t adrc_q8;            /* Gain of the tone curve left to the client with the matrix, 0 = no curve */
     uint64_t job_cookie;         /* Returned verbatim in completion callback */
     /* Optional simultaneous 2nd (Video) & 3rd (App/FD) outputs for Path A IPE 680 SIMO */
@@ -679,7 +683,11 @@ typedef struct QcomCamStreamHwState {
     uint8_t                  pending_still_active;
     uint8_t                  tnr_active;
     uint32_t                 ife_iq_mask;  /* QCOM_CAM_IQ_IFE_* of the running stream */
+    uint8_t                  gtm_on;       /* GTM131 runs in this stream */
+    uint8_t                  gtm_bank;
+    uint32_t                 gtm_key;      /* What the table in use was made from, 0 for a gain of 1.0 */
     uint32_t                 ife_gamma;    /* QCOM_CAM_IFE_GAMMA_* of the running stream */
+    uint32_t                 bg_shift;     /* BG statistics to 10 bits, IFE780_BG_SHIFT_10BIT */
     QcomCamIpeIoCfg          ipe_cfg;           /* Outputs of the last IPE_CONFIG_IO */
     uint32_t                 icp_ipe_sess;      /* 0xFFFFFFFF = none */
     uint32_t                 icp_bps_sess;      /* 0xFFFFFFFF = none */
@@ -722,8 +730,8 @@ typedef struct QcomCamStreamHwState {
     uint32_t                 scratch_drops;
     uint32_t                 frame_skip;     /* One frame of this many goes to the IPE; 0 and 1 = every frame, QCOM_CAM_FRAME_SKIP_ALL = stills only */
     uint32_t                 skipped_frames;
-    uint32_t                 rate_ratio;        /* Frame periods of the mode per sensor frame that the client asks for; 0 and 1 = every one */
-    uint32_t                 rate_ratio_set;    /* The same as written to the sensor */
+    uint32_t                 fps_limit_q8;      /* Highest frame rate the client asks for, Q8; 0 = that of the mode */
+    uint32_t                 fll_set;           /* Frame length written to the sensor, 0 = that of the mode */
     uint32_t                 ipe_busy_drops;    /* Finished frames not processed because all slots were in use */
     uint32_t                 tp10_submit_mask;  /* Slot being submitted to the IPE */
     uint32_t                 sof_steps;         /* Worker steps that handled a SOF */
@@ -803,6 +811,12 @@ typedef struct QcomCamStreamHwState {
     uint8_t                  inflight_ipe_tp10_slot[4];
     uint8_t                  inflight_ipe_is_bps_still[4];
     uint8_t                  inflight_ipe_offline[4];  /* Submitted to icp_ipe_still_sess */
+    struct {
+        uint32_t              left;                    /* Requests of the pair that have not ended */
+        int32_t               status;
+        QcomCamZeroCopyTarget first;                   /* Part 0 when it ended before part 1 */
+    }                        ipe_pair[2];              /* Two requests of a frame take two of the four slots */
+    uint32_t                 ipe_pair_next;
     QcomCamZeroCopyTarget    pending_still_target;
 } QcomCamStreamHwState;
 
@@ -827,6 +841,19 @@ typedef struct QcomCamLscState {
 #define QCOM_CAM_AF_JOB_QUEUED    1U
 #define QCOM_CAM_AF_JOB_COMPUTING 2U
 #define QCOM_CAM_AF_JOB_DONE      3U
+/* Focus windows of the last 0x841b or 0x841c for each stream as the client sent them, for camdbg af win. They are in
+ * thousandths of the frame of their own camera: the client scales one area by zoom over base zoom of each camera
+ * (CMCapture 0x1b044d918, 0x1b044dbb4), so the same area is 1.558 times as large on the main camera as on the ultra wide. */
+typedef struct FuxiH16AfWindows {
+    uint16_t channel;
+    uint16_t count;
+    uint16_t face;             /* Window that follows the largest face, 0xffff for none */
+    uint16_t mask;
+    uint16_t rect[16][4];      /* x, y, width, height in thousandths */
+    uint8_t  weight[16];
+} FuxiH16AfWindows;
+extern FuxiH16AfWindows g_fuxi_h16_af_windows[QCOM_CAM_ACTIVE_STREAMS];
+
 typedef struct QcomCamAfJob {
     uint32_t              state;
     QcomCamSensorId       sensor_id;
@@ -841,7 +868,7 @@ typedef struct QcomCamAfJob {
     uint16_t              cur_dac;
     int8_t                dcc_sign;
     uint8_t               pd_valid;
-    uint32_t              gain_q8;   /* sensor gain of the frame */
+    uint32_t              gain_q8;   /* total gain of the frame, as the AEC gain of the official tables */
     uint32_t              time_us;   /* duration of the last computation */
     QcomCamPdafResult     pd;
 } QcomCamAfJob;
@@ -1002,6 +1029,8 @@ typedef struct QcomCamPipeline {
     uint32_t               dbg_flags;
     uint32_t               dbg_flags2;
     uint32_t               dbg_iq;
+    uint32_t               dbg_ife_ov_cnt;                         /* camdbg ifeov: pixel path registers of stream 0 */
+    uint32_t               dbg_ife_ov[QCOM_CAM_DBG_IFE_OV_MAX][2]; /* offset and value, written last in every frame */
     /* Submission to completion of IPE frames, 19.2 MHz ticks, since the last camdbg iq <hex> */
     uint32_t               dbg_ipe_time_cnt;
     uint32_t               dbg_ipe_time_max;
@@ -1034,6 +1063,8 @@ typedef struct QcomCamPipeline {
     uint64_t               dbg_ipe_tgt_uv;
     uint32_t               dbg_ipe_tgt_wh;
     uint32_t               dbg_ipe_tgt_fmt;
+    uint32_t               dbg_ipe_vid_wh;      /* Second output of the last frame, width << 16 | height */
+    uint32_t               dbg_ipe_vid_fmt;
     uint32_t               dbg_ipe_scratch_req;
     uint32_t               dbg_ipe_cdm_req;
     uint32_t               dbg_ipe_tp10_iova;
@@ -1165,7 +1196,7 @@ int  qcom_cam_pipeline_set_awb_lock(QcomCamPipeline *p, uint32_t idx, int lock);
 int  qcom_cam_pipeline_set_manual_awb(QcomCamPipeline *p, uint32_t idx,
                                       uint32_t r_gain_q12, uint32_t g_gain_q12, uint32_t b_gain_q12);
 int  qcom_cam_pipeline_set_frame_skip(QcomCamPipeline *p, uint32_t idx, uint32_t ratio);
-int  qcom_cam_pipeline_set_rate_ratio(QcomCamPipeline *p, uint32_t idx, uint32_t ratio);
+int  qcom_cam_pipeline_set_fps_limit(QcomCamPipeline *p, uint32_t idx, uint32_t fps_q8);
 int  qcom_cam_pipeline_set_isp_quality(QcomCamPipeline *p, uint32_t idx, QcomCamIspQuality quality);
 int  qcom_cam_pipeline_set_orientation_compensate(QcomCamPipeline *p, uint32_t idx,
                                                   int enable, int allow_front_mirror);

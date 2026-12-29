@@ -89,6 +89,8 @@ static void pipeline_vote_hf_bandwidth(QcomCamPipeline *p)
     (void)qcom_cam_hw_vote_hf_bandwidth(&p->ops, &p->power, (uint32_t)kbps);
 }
 
+FuxiH16AfWindows g_fuxi_h16_af_windows[QCOM_CAM_ACTIVE_STREAMS];
+
 const QcomCamPdafCal *qcom_cam_pipeline_pdaf_cal(const QcomCamPipeline *p, QcomCamSensorId id)
 {
     if (!p) return NULL;
@@ -124,6 +126,16 @@ static int pipeline_done_push(QcomCamPipeline *p, uint32_t stream_idx,
                               const QcomCamZeroCopyTarget *target, int32_t status)
 {
     if (!p || !target) return 0;
+    if (target->pair != 0U && stream_idx < QCOM_CAM_ACTIVE_STREAMS) {
+        /* The frame is returned once, by the request that ends last */
+        QcomCamStreamHwState *hw = &p->streams[stream_idx].hw;
+        const uint32_t n = ((uint32_t)target->pair - 1U) / 2U, part = ((uint32_t)target->pair - 1U) & 1U;
+        if (status != 0) __atomic_store_n(&hw->ipe_pair[n].status, status, __ATOMIC_RELAXED);
+        if (part == 0U) hw->ipe_pair[n].first = *target;
+        if (__atomic_sub_fetch(&hw->ipe_pair[n].left, 1U, __ATOMIC_ACQ_REL) != 0U) return 1;
+        target = &hw->ipe_pair[n].first;
+        status = __atomic_load_n(&hw->ipe_pair[n].status, __ATOMIC_RELAXED);
+    }
     uint32_t tail = __atomic_load_n(&p->done_tail, __ATOMIC_ACQUIRE);
     for (;;) {
         const uint32_t head = __atomic_load_n(&p->done_head, __ATOMIC_ACQUIRE);
@@ -214,7 +226,9 @@ static void pipeline_icp_on_frame_done(void *ctx, uint32_t session_idx, uint64_t
         return;
     }
 
-    __atomic_add_fetch(&hw->ipe_frames, 1U, __ATOMIC_RELAXED);
+    if (hw->inflight_ipe[slot_idx].pair == 0U || (hw->inflight_ipe[slot_idx].pair & 1U) != 0U) {
+        __atomic_add_fetch(&hw->ipe_frames, 1U, __ATOMIC_RELAXED);
+    }
     __atomic_add_fetch(&p->dbg_ipe_done_cnt, 1U, __ATOMIC_RELAXED);
     __atomic_store_n(&p->dbg_ipe_done_err, err, __ATOMIC_RELAXED);
     /* Claim slot exclusively (1 -> 2), copy payload BEFORE releasing slot (2 -> 0) so worker cannot stomp it! */
@@ -535,8 +549,9 @@ static void pipeline_pack_stream_luts(QcomCamPipeline *p, uint32_t idx)
     uint32_t *gam_r = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_R / 4U);
     uint32_t *gam_g = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_G / 4U);
     uint32_t *gam_b = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GAMMA_B / 4U);
-    hw->ife_gamma = ((__atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE) & QCOM_CAM_IQ_IFE_GAMMA) != 0U)
-                        ? QCOM_CAM_IFE_GAMMA_OFFICIAL : QCOM_CAM_IFE_GAMMA_DISPLAY;
+    const int level16 = ((__atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE) & QCOM_CAM_IQ_LEVEL_16BIT) != 0U) ? 1 : 0;
+    hw->ife_gamma = level16 ? QCOM_CAM_IFE_GAMMA_DISPLAY : QCOM_CAM_IFE_GAMMA_OFFICIAL;
+    hw->bg_shift  = level16 ? 6U : IFE780_BG_SHIFT_10BIT;
     qcom_cam_ife780_pack_gamma151_lut(s->sensor_id, hw->ife_gamma, gam_r);
     memcpy(gam_g, gam_r, IFE780_GAMMA151_DMI_BYTES);
     memcpy(gam_b, gam_r, IFE780_GAMMA151_DMI_BYTES);
@@ -547,6 +562,7 @@ static void pipeline_pack_stream_luts(QcomCamPipeline *p, uint32_t idx)
     qcom_cam_ife780_pack_dsx_luts(dsx_y, dsx_c);
     uint32_t *uvg = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_UVGAMMA / 4U);
     qcom_cam_ife780_pack_uvgamma101_lut(uvg);
+    qcom_cam_ife780_pack_gtm131(s->sensor_id, 0U, 256U, 1, hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_GTM131 / 4U));
     qcom_cam_ife780_pack_iq_luts(s->sensor_id, (uint8_t *)(void *)(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_IFE_IQ / 4U)));
 }
 
@@ -996,6 +1012,24 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
         lsc_upload = 1U;
     }
 
+    /* GTM131 has 0.2 of the tone gain in the exponent, LTM201 of the IPE the rest (tmc14_sw_v2). A new table goes to the
+     * idle bank. The frames of a photo get a gain of 1.0: iOS wants them linear, and a gain by the luma cannot be taken
+     * out again by a curve per channel. */
+    uint8_t gtm_upload = 0U;
+    if (is_initial == 0 && hw->gtm_on != 0U) {
+        const uint32_t f     = __atomic_load_n(&hw->sof_id, __ATOMIC_ACQUIRE) + 1U;
+        const uint32_t still = hw->exp_still[f % QCOM_CAM_EXP_HIST];
+        const uint32_t adrc  = s->ae.adrc_q8 ? s->ae.adrc_q8 : 256U;
+        const uint32_t key   = (still != 0U) ? 0U : ((s->ae.lux_idx << 16) | (adrc & 0xFFFFU));
+        if (key != hw->gtm_key) {
+            hw->gtm_key   = key;
+            hw->gtm_bank ^= 1U;
+            qcom_cam_ife780_pack_gtm131(s->sensor_id, s->ae.lux_idx, adrc, still != 0U, hw->bufs.lut_va +
+                                        (QCOM_CAM_LUT_OFF_GTM131 + hw->gtm_bank * IFE780_GTM131_DMI_BYTES) / 4U);
+            gtm_upload = 1U;
+        }
+    }
+
     /* Official Xiaomi 13 Dual-IFE CDM order: submit Secondary (Right/Slave) BEFORE Primary (Left/Master)
      * so Primary's final atomic CSID_RUP_AUP_CMD latches both master & slave IFEs at the exact same VSYNC! */
     for (uint32_t step = 0U; step < stripe_cnt; step++) {
@@ -1095,6 +1129,10 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             const uint32_t iq_on = (minimal_ife || hw->bufs.lut_iova == 0U || hw->bufs.lut_bytes < QCOM_CAM_LUT_SLAB_BYTES)
                                        ? 0U : __atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE);
             hw->ife_iq_mask = iq_on & QCOM_CAM_IQ_IFE_MASK;
+            /* Off for the front camera, as in its official packets */
+            hw->gtm_on      = ((iq_on & QCOM_CAM_IQ_IFE_GTM) != 0U && s->sensor_id != QCOM_CAM_FRONT) ? 1U : 0U;
+            hw->gtm_bank    = 0U;
+            hw->gtm_key     = 0U;
         }
         const int staged_init = (is_initial && !is_sec && p->trace_step != NULL &&
                                  (dbgf & QCOM_CAM_DBG_SINGLE_BL) == 0U) ? 1 : 0;
@@ -1153,12 +1191,24 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             if (rc != 0) return rc;
         }
 
+        if ((is_initial && hw->gtm_on != 0U) || gtm_upload != 0U) {
+            rc = qcom_cam_ife780_emit_gtm131(&cbuf, hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GTM131 +
+                                             hw->gtm_bank * IFE780_GTM131_DMI_BYTES, hw->gtm_bank);
+            if (rc != 0) return rc;
+        }
+
         if (hw->ife_iq_mask != 0U && !hw->route.is_dual_ife) {
             rc = qcom_cam_ife780_emit_iq_modules(&cbuf, s->sensor_id, in_w, in_h, hw->ife_iq_mask >> 8,
                                                  qcom_cam_iq_gain_node((uint32_t)(((uint64_t)pcfg.analog_gain_q8 *
                                                      (s->ae.cur_isp_dgain_q8 ? s->ae.cur_isp_dgain_q8 : 256U)) >> 8)),
                                                  pcfg.wb_r_q10, pcfg.wb_g_q10, pcfg.wb_b_q10,
                                                  is_initial ? hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_IFE_IQ : 0U);
+            if (rc != 0) return rc;
+        }
+
+        const uint32_t ov = (idx == 0U) ? __atomic_load_n(&p->dbg_ife_ov_cnt, __ATOMIC_ACQUIRE) : 0U;
+        for (uint32_t i = 0U; i < ov && i < QCOM_CAM_DBG_IFE_OV_MAX; i++) {
+            rc = qcom_cam_cdm_emit_reg_cont(&cbuf, p->dbg_ife_ov[i][0], &p->dbg_ife_ov[i][1], 1U);
             if (rc != 0) return rc;
         }
 
@@ -1303,7 +1353,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
 
             /* Live Titan 780 silicon proof (H16CamHw17 0x059a/0x0b8b & imx800_preview 0xB860=0xFFFF0201):
              * AEC_BE & AWB_BG grid dimensions are in full sensor pixels and hardware ALWAYS emits 80-byte
-             * 64-bit/ch cells ([33:0]=14b sum, [63:48]=16b quad count). Clamp rgn_w/h <= 510 even. */
+             * 64-bit/ch cells ([33:0]=sum of 18-bit pixels, [63:48]=16b quad count). Clamp rgn_w/h <= 510 even. */
             uint32_t aec_rw = (st_w / QCOM_CAM_AE_GRID_W) & ~1U;
             uint32_t aec_rh = (in_h / QCOM_CAM_AE_GRID_H) & ~1U;
             if (aec_rw > 510U) aec_rw = 510U;
@@ -1320,7 +1370,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             aec_cfg.v_num          = QCOM_CAM_AE_GRID_H;
             aec_cfg.rgn_width      = (uint16_t)aec_rw;
             aec_cfg.rgn_height     = (uint16_t)aec_rh;
-            aec_cfg.sat_thresh_14b = 15424U;
+            aec_cfg.sat_thresh_18b = (s->sensor_id == QCOM_CAM_FRONT) ? IFE780_AEC_SAT_FRONT : IFE780_AEC_SAT_REAR;
             aec_cfg.dma_iova       = hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_AEC_BE;
             if (aec_cfg.rgn_width >= 2U && aec_cfg.rgn_height >= 2U) {
                 (void)qcom_cam_ife780_emit_bg_stats(&cbuf, &aec_cfg);
@@ -1342,7 +1392,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             awb_cfg.v_num          = QCOM_CAM_BG_GRID_H;
             awb_cfg.rgn_width      = (uint16_t)awb_rw;
             awb_cfg.rgn_height     = (uint16_t)awb_rh;
-            awb_cfg.sat_thresh_14b = 15424U;
+            awb_cfg.sat_thresh_18b = (s->sensor_id == QCOM_CAM_FRONT) ? IFE780_AWB_SAT_FRONT : IFE780_AWB_SAT_REAR;
             s->isp_cfg.awb_region_px = awb_rw * awb_rh;
             awb_cfg.dma_iova       = hw->bufs.stats_iova + QCOM_CAM_STATS_OFF_AWB_BG;
             if (awb_cfg.rgn_width >= 2U && awb_cfg.rgn_height >= 2U) {
@@ -1556,7 +1606,7 @@ static void pipeline_build_ipe_multi_out(const QcomCamStreamState *s,
         mo->disp_out.uv_iova     = target->uv_iova;
     }
 
-    if (target && target->video_y_iova != 0ULL && target->video_uv_iova != 0ULL) {
+    if (target && target->pair == 0U && target->video_y_iova != 0ULL && target->video_uv_iova != 0ULL) {
         mo->video_out.enabled     = 1U;
         mo->video_out.full_range  = (uint8_t)qcom_cam_px_full_range(target->video_pixel_format, 0);
         mo->video_out.format      = qcom_cam_px_is_p010(target->video_pixel_format) ? QCOM_CAM_ICP_FMT_LINEAR_P010
@@ -1871,7 +1921,8 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     }
     /* Stills have a handle of their own, so the configuration of the preview stays. Its scratch buffer is slot 0 of the
      * TNR ring, which is free while TNR is off (tnr_en below). */
-    int offline = (target->is_still != 0U && !use_bps_tp10 && hw->ipe_still_failed == 0U &&
+    int offline = ((target->is_still != 0U || (target->pair != 0U && (target->pair & 1U) == 0U)) &&
+                   !use_bps_tp10 && hw->ipe_still_failed == 0U &&
                    hw->bufs.tnr_slots != 0U && hw->bufs.tnr_iova[0] != 0ULL &&
                    (__atomic_load_n(&p->dbg_flags2, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG2_STILL_SHARED) == 0U) ? 1 : 0;
     int cfg_rc = pipeline_ensure_ipe_configured(p, idx, target, use_bps_tp10, offline);
@@ -2814,24 +2865,23 @@ static void pipeline_exposure_for_next_frame(QcomCamPipeline *p, uint32_t idx)
     qcom_cam_pipeline_sync_frame_isp_cfg(p, idx, f);
 }
 
-/* Sensor frame rate of a camera whose outputs iOS turned off: the frame length of the mode times the ratio, which leaves line
- * length, exposure and gain alone and takes effect with the next frame. S5K3K1 counts up to 39210 lines (max_line_count of its
- * sensor module), OV13B10 up to 0x7fff (Linux ov13b10.c OV13B10_VTS_MAX), IMX800 and OV32C fill the 16-bit register. Two sensors
- * take the value in two bytes; with 0xff in the low one a frame that starts between them is never shorter than the mode's. */
-static void pipeline_apply_rate_ratio(QcomCamPipeline *p, uint32_t idx, const QcomCamSensorModeDesc *m)
+/* Sensor frame rate. A client limit below the rate of the mode (24 or 25 fps in the 30 fps mode) lengthens the frame in
+ * proportion. Line length, exposure and gain stay; the length takes effect with the next frame. S5K3K1 counts up to 39210
+ * lines (max_line_count of its sensor module), OV13B10 up to 0x7fff (Linux ov13b10.c OV13B10_VTS_MAX), IMX800 and OV32C
+ * fill the 16-bit register. */
+static void pipeline_apply_fps_limit(QcomCamPipeline *p, uint32_t idx, const QcomCamSensorModeDesc *m)
 {
     static const uint32_t kMaxLines[4] QCOM_CAM_RO_DATA = {
         [QCOM_CAM_REAR_MAIN] = 0xFFFFU, [QCOM_CAM_FRONT] = 0xFFFFU, [QCOM_CAM_REAR_ULTRA] = 0x7FFFU, [QCOM_CAM_REAR_TELE] = 39210U,
     };
     QcomCamStreamState *s = &p->streams[idx];
     if (m->frame_length_lines == 0U) return;
-    const uint32_t max = (kMaxLines[(uint32_t)s->sensor_id & 3U] - 0xFFU) / m->frame_length_lines;
-    uint32_t r = __atomic_load_n(&s->hw.rate_ratio, __ATOMIC_ACQUIRE);
-    if (r > max) r = max;
-    if (r == 0U) r = 1U;
-    if (r == s->hw.rate_ratio_set) return;
-    const uint32_t fll = (r == 1U) ? m->frame_length_lines : ((m->frame_length_lines * r) | 0xFFU);
-    if (qcom_cam_sensor_set_vts(&p->ops, s->sensor_id, fll) == 0U) s->hw.rate_ratio_set = r;
+    const uint32_t lim = __atomic_load_n(&s->hw.fps_limit_q8, __ATOMIC_ACQUIRE), top = m->max_fps << 8;
+    const uint32_t len = (lim != 0U && lim < top) ? (uint32_t)(((uint64_t)m->frame_length_lines * top + lim / 2U) / lim)
+                                                  : m->frame_length_lines;
+    const uint32_t fll = (len < kMaxLines[(uint32_t)s->sensor_id & 3U]) ? len : m->frame_length_lines;
+    if (fll == (s->hw.fll_set ? s->hw.fll_set : m->frame_length_lines)) return;
+    if (qcom_cam_sensor_set_vts(&p->ops, s->sensor_id, fll) == 0U) s->hw.fll_set = fll;
 }
 
 /* After SOF n: write the exposure the AE decided on and note it for frame n + 2. Writing at a fixed point of
@@ -2842,7 +2892,7 @@ static void pipeline_exposure_at_sof(QcomCamPipeline *p, uint32_t idx, const Qco
     QcomCamStreamState   *s  = &p->streams[idx];
     QcomCamStreamHwState *hw = &s->hw;
     const uint32_t n = __atomic_load_n(&hw->sof_id, __ATOMIC_ACQUIRE);
-    pipeline_apply_rate_ratio(p, idx, m);
+    pipeline_apply_fps_limit(p, idx, m);
     QcomCamAePending next;
     pipe_zero(&next, sizeof(next));
     next.shutter_lines   = s->ae.cur_lines;
@@ -2882,11 +2932,14 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t 
     const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
     if (!m || !hw->bufs.stats_va || hw->bufs.stats_bytes < QCOM_CAM_STATS_SLAB_BYTES) return;
 
+    const uint32_t bg_shift = hw->bg_shift ? hw->bg_shift : IFE780_BG_SHIFT_10BIT;
+    s->ae.luma_shift = (uint8_t)(IFE780_BG_SHIFT_10BIT - bg_shift);
+
     /* 1. Hardware AEC_BE (WM[11]) -> unified N+2 AE controller (80-byte unsaturated + saturated cells) */
     QcomCamIfe780AecBeParsed aec;
     if ((groups & (1U << IFE780_COMP_GRP_STATS_BE0)) != 0U &&
         qcom_cam_ife780_parse_aec_be(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AEC_BE,
-                                     QCOM_CAM_AE_GRID_W, QCOM_CAM_AE_GRID_H, 1, &aec) == 0 && aec.valid) {
+                                     QCOM_CAM_AE_GRID_W, QCOM_CAM_AE_GRID_H, 1, bg_shift, &aec) == 0 && aec.valid) {
         s->last_metrics.avg_luma10    = aec.avg_luma10;
         s->last_metrics.p05_luma8     = aec.p05_luma8;
         s->last_metrics.p98_luma8     = aec.p98_luma8;
@@ -2916,7 +2969,7 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t 
     /* 2. Hardware AWB_BG (WM[14]) -> multi-zone Chromatix AWB (80-byte unsaturated + saturated cells) */
     if ((groups & (1U << IFE780_COMP_GRP_STATS_BG)) != 0U &&
         qcom_cam_ife780_parse_awb_bg(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AWB_BG,
-                                     QCOM_CAM_BG_GRID_W, QCOM_CAM_BG_GRID_H, 1, &s->isp_cfg, &s->last_stats) == 0) {
+                                     QCOM_CAM_BG_GRID_W, QCOM_CAM_BG_GRID_H, 1, bg_shift, &s->isp_cfg, &s->last_stats) == 0) {
         uint32_t sat_pct = 0U, sat_cells = 0U;
         s->af.spotlight = (qcom_cam_af_spotlight_limits(&s->af, s->ae.lux_idx, &sat_pct, &sat_cells) &&
                            qcom_cam_ife780_saturated_cells(hw->bufs.stats_va + QCOM_CAM_STATS_OFF_AWB_BG, QCOM_CAM_BG_GRID_W,
@@ -2978,10 +3031,11 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t 
     }
 }
 
-static uint32_t pipeline_sensor_gain_q8(const QcomCamAeState *ae)
+static uint32_t pipeline_total_gain_q8(const QcomCamAeState *ae)
 {
     const uint32_t dg = ae->applied_sensor_dgain_q8 ? ae->applied_sensor_dgain_q8 : 256U;
-    return (uint32_t)(((uint64_t)ae->applied_gain_q8 * dg) >> 8);
+    const uint32_t ig = ae->applied_isp_dgain_q8 ? ae->applied_isp_dgain_q8 : 256U;
+    return (uint32_t)(((uint64_t)ae->applied_gain_q8 * dg * ig) >> 16);
 }
 
 /* One AF step per frame: CAF10 score (WM16) + PDAF defocus (RDI1) -> FSM -> AK7314 + OIS drift. The step
@@ -3026,7 +3080,7 @@ static int pipeline_af_begin(QcomCamPipeline *p, uint32_t idx, QcomCamAfJob *job
     job->cur_dac   = s->af.cur_dac;
     job->dcc_sign  = s->af.dcc_sign;
     job->luma10    = s->last_metrics.avg_luma10;
-    job->gain_q8   = pipeline_sensor_gain_q8(&s->ae);
+    job->gain_q8   = pipeline_total_gain_q8(&s->ae);
     qcom_cam_af_set_exposure(&s->af, &s->ae, job->gain_q8);
     job->caf_score = 0ULL;
     if (hw->caf_active) {
@@ -3764,7 +3818,7 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
     hw->armed_ife_is_scratch  = 1U;
     hw->tp10_submit_mask      = 0U;
     hw->sof_steps             = 0U;
-    hw->rate_ratio_set        = 1U;
+    hw->fll_set               = 0U;
     hw->arm_cnt               = 0U;
     hw->arm_sof               = 0U;
     hw->arm_none              = 0U;
@@ -3790,6 +3844,8 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
         hw->inflight_ipe_tp10_slot[k]   = 0U;
         hw->inflight_ipe_is_bps_still[k] = 0U;
     }
+    hw->ipe_pair[0].left = 0U;
+    hw->ipe_pair[1].left = 0U;
     s->hw_frames     = 0U;
     s->pd_frames     = 0U;
     s->sensor_wr_ok  = 0U;
@@ -4076,10 +4132,10 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
 
     if (qcom_cam_sensor_has_vcm(s->sensor_id)) {
         if (qcom_cam_vcm_init(&p->ops, s->sensor_id) == 0U) {
-            qcom_cam_af_stream_start(&s->af, pipeline_peer_distance(p, idx));
+            const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
+            const int use_pdaf = (s->pd_active && pdaf_cal_usable(pcal, &s->pd_mode)) ? 1 : 0;
+            qcom_cam_af_stream_start(&s->af, pipeline_peer_distance(p, idx), use_pdaf);
             if (s->af.auto_enabled || s->af.continuous) {
-                const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
-                const int use_pdaf = (s->pd_active && pdaf_cal_usable(pcal, &s->pd_mode)) ? 1 : 0;
                 qcom_cam_af_trigger_hybrid(&s->af, use_pdaf);
             }
             if (qcom_cam_vcm_set_dac_ex(&p->ops, s->sensor_id, s->af.cur_dac, s->af.vcm_data_bits) == 0U) {
@@ -4527,6 +4583,45 @@ int qcom_cam_pipeline_submit_bps_still(QcomCamPipeline *p, uint32_t idx,
  * Hard ISRs (100% Lock-Free — ZERO IOLock or SMMU Lock!)
  * ============================================================================ */
 
+/* A frame with an enlarged output and a second output. The stripes of the enlarged ones come from the official library for
+ * the output alone, so the second one gets a request of its own on the other handle. The frame returns to the client when both
+ * requests have ended. */
+static int pipeline_submit_ipe_target(QcomCamPipeline *p, uint32_t idx, uint32_t slot, const QcomCamZeroCopyTarget *target)
+{
+    QcomCamStreamHwState *hw = &p->streams[idx].hw;
+    __atomic_store_n(&p->dbg_ipe_vid_wh, (target->video_width << 16) | (target->video_height & 0xFFFFU), __ATOMIC_RELAXED);
+    __atomic_store_n(&p->dbg_ipe_vid_fmt, target->video_pixel_format, __ATOMIC_RELAXED);
+    if (target->video_y_iova == 0ULL ||
+        (target->width <= hw->tp10_layout.width && target->height <= hw->tp10_layout.height)) {
+        return pipeline_submit_ipe_frame(p, idx, slot, target, 0, QCOM_CAM_IPE_OP_RT, 0);
+    }
+    const uint32_t n = hw->ipe_pair_next & 1U;
+    if (__atomic_load_n(&hw->ipe_pair[n].left, __ATOMIC_ACQUIRE) != 0U) return -3;
+    QcomCamZeroCopyTarget part = *target;
+    part.pair = (uint8_t)(1U + 2U * n);
+    hw->ipe_pair[n].status = 0;
+    __atomic_store_n(&hw->ipe_pair[n].left, 2U, __ATOMIC_RELEASE);
+    const int rc = pipeline_submit_ipe_frame(p, idx, slot, &part, 0, QCOM_CAM_IPE_OP_RT, 0);
+    if (rc != 0) {
+        __atomic_store_n(&hw->ipe_pair[n].left, 0U, __ATOMIC_RELEASE);
+        return rc;
+    }
+    hw->ipe_pair_next++;
+    part.pair          = (uint8_t)(2U + 2U * n);
+    part.y_iova        = target->video_y_iova;
+    part.uv_iova       = target->video_uv_iova;
+    part.y_stride      = target->video_y_stride;
+    part.uv_stride     = target->video_uv_stride;
+    part.width         = target->video_width;
+    part.height        = target->video_height;
+    part.pixel_format  = target->video_pixel_format;
+    part.video_y_iova  = 0ULL;
+    part.video_uv_iova = 0ULL;
+    const int rc2 = pipeline_submit_ipe_frame(p, idx, slot, &part, 0, QCOM_CAM_IPE_OP_RT, 0);
+    if (rc2 != 0) (void)pipeline_done_push(p, idx, &part, -5);
+    return 0;
+}
+
 static uint32_t pipeline_consumed_tp10_slot(const QcomCamPipeline *p, const QcomCamStreamHwState *hw)
 {
     if (p->ops.rd32) {
@@ -4971,7 +5066,7 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
                 tgt.still_idx = (tgt.on_capture != 0U) ? (uint8_t)still : 0U;
                 tgt.still_gen = hw->still_gen;
                 tgt.still_try = hw->still_try;
-                const int ipe_rc = pipeline_submit_ipe_frame(p, idx, slot, &tgt, 0, QCOM_CAM_IPE_OP_RT, 0);
+                const int ipe_rc = pipeline_submit_ipe_target(p, idx, slot, &tgt);
                 __atomic_store_n(&p->dbg_ipe_sub_rc, (int32_t)ipe_rc, __ATOMIC_RELAXED);
                 if (ipe_rc != 0) (void)pipeline_done_push(p, idx, &tgt, -5);
             }
@@ -5683,7 +5778,7 @@ int qcom_cam_pipeline_start_mode(QcomCamPipeline *p, uint32_t idx, QcomCamModeId
         if (qcom_cam_vcm_init(&p->ops, s->sensor_id) == 0U) {
             const QcomCamPdafCal *pcal = qcom_cam_pipeline_pdaf_cal(p, s->sensor_id);
             const int use_pdaf = (pd_active && pdaf_cal_usable(pcal, &s->pd_mode)) ? 1 : 0;
-            qcom_cam_af_stream_start(&s->af, pipeline_peer_distance(p, idx));
+            qcom_cam_af_stream_start(&s->af, pipeline_peer_distance(p, idx), use_pdaf);
             if (s->af.auto_enabled || s->af.continuous) {
                 qcom_cam_af_trigger_hybrid(&s->af, use_pdaf);
             }
@@ -6093,7 +6188,7 @@ int qcom_cam_pipeline_step_af(QcomCamPipeline *p, uint32_t idx)
         uint32_t pd_bytes = 0U;
         if (qcom_cam_pipeline_acquire_pd_slot(p, idx, &pd_va, &pd_bytes) == 0 && pd_va) {
             if (qcom_cam_pdaf_compute_defocus(s->sensor_id, pd_va, pd_bytes, &s->pd_mode, pcal,
-                                              &s->af.roi, pipeline_sensor_gain_q8(&s->ae), s->af.dcc_sign,
+                                              &s->af.roi, pipeline_total_gain_q8(&s->ae), s->af.dcc_sign,
                                               &p->pdaf_scratch, &pd_res) == 0) {
                 pd_ptr = &pd_res;
             }
@@ -6199,14 +6294,10 @@ int qcom_cam_pipeline_set_frame_skip(QcomCamPipeline *p, uint32_t idx, uint32_t 
     return 0;
 }
 
-/* Written at once as well as after a SOF, so that a camera iOS needs again only finishes the frame it is in. */
-int qcom_cam_pipeline_set_rate_ratio(QcomCamPipeline *p, uint32_t idx, uint32_t ratio)
+int qcom_cam_pipeline_set_fps_limit(QcomCamPipeline *p, uint32_t idx, uint32_t fps_q8)
 {
     if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
-    QcomCamStreamState *s = &p->streams[idx];
-    __atomic_store_n(&s->hw.rate_ratio, ratio, __ATOMIC_RELEASE);
-    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
-    if (m && s->hw.hw_active != 0U && s->hw.sof_steps != 0U) pipeline_apply_rate_ratio(p, idx, m);
+    __atomic_store_n(&p->streams[idx].hw.fps_limit_q8, fps_q8, __ATOMIC_RELEASE); /* written after the next SOF */
     return 0;
 }
 

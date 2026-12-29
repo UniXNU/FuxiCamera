@@ -8,6 +8,7 @@
 #include "QcomCamPipeline.h"
 
 #ifdef __cplusplus
+class IOMemoryDescriptor;
 extern "C" {
 #endif
 
@@ -213,7 +214,7 @@ int  qcom_camera_set_manual_ae(uint32_t idx, uint64_t shutter_ns, uint32_t again
 int  qcom_camera_set_awb_lock(uint32_t idx, int lock);
 int  qcom_camera_set_manual_awb(uint32_t idx, uint32_t r_gain_q12, uint32_t g_gain_q12, uint32_t b_gain_q12);
 int  qcom_camera_set_frame_skip(uint32_t idx, uint32_t ratio);
-int  qcom_camera_set_rate_ratio(uint32_t idx, uint32_t ratio);
+int  qcom_camera_set_fps_limit(uint32_t idx, uint32_t fps_q8);
 void qcom_camera_set_three_rear(int on);
 int  qcom_camera_set_isp_quality(uint32_t idx, QcomCamIspQuality quality);
 int  qcom_camera_set_orientation_compensate(uint32_t idx, int enable, int allow_front_mirror);
@@ -239,6 +240,17 @@ void     qcom_camera_get_hw_telemetry(QcomCamHwTelemetry *out);
 void     qcom_camera_get_hw_debug(QcomCamHwDebug *out, uint32_t out_isr[4]);
 void     qcom_camera_get_hw_fault(QcomCamHwFaultDiag *out);
 uint32_t qcom_camera_hw_process_pending(void);
+
+/* ---- JPEG encoder core (cam-jpeg=1, or `camdbg jpeg 1`), for the VideoToolbox host in drivers/QcomIris ---- */
+/* 1 when encode requests are served. The core has power only while a stream runs. */
+int      qcom_camera_jpeg_available(void);
+#ifdef __cplusplus
+/* One NV12 image (Cb first, both planes of the same stride) from src into dst as a complete baseline JPEG file, 4:2:0. quant is
+ * the luma and then the chroma table, 64 entries each, by rows. Returns an IOReturn; kIOReturnOverrun: dst is too small. */
+int      qcom_camera_jpeg_encode(IOMemoryDescriptor *src, uint32_t width, uint32_t height, uint32_t stride,
+                                 uint64_t luma_offset, uint64_t chroma_offset, const uint16_t quant[128],
+                                 IOMemoryDescriptor *dst, uint32_t *out_bytes);
+#endif
 
 #ifdef __cplusplus
 }

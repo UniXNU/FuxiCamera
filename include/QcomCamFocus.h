@@ -382,7 +382,9 @@ typedef struct QcomCamAeState {
     uint8_t                locked;
     uint8_t                manual_mode;
     uint8_t                roi_active;
-    uint8_t                pad[3];
+    uint8_t                steady;               /* Commanded exposure equal to that of the frame for some frames */
+    uint8_t                steady_cnt;
+    uint8_t                pad;
     int32_t                ev_bias_q8;           /* EV exposure bias in Q7.8 (-1536..+1536) */
     uint32_t               cur_lines;            /* Latest commanded sensor exposure lines */
     uint32_t               cur_gain_q8;          /* Latest commanded sensor analog gain (Q8) */
@@ -408,6 +410,7 @@ typedef struct QcomCamAeState {
     uint32_t               adrc_q8;              /* Safe over short exposure, left to the tone mapping (256 = 1) */
     uint32_t               lux_idx;              /* Chromatix Lux Index (0..1000) */
     uint32_t               est_lux;              /* Estimated physical illuminance in Lux */
+    uint8_t                luma_shift;           /* Bits by which the luma is above its 18-bit scale */
     uint32_t               frame_seq;            /* Monotonic AE step frame sequence */
     QcomCamAeRoi           roi;
     QcomCamAePending       pending[4];           /* N+2 pipeline delay ring indexed by seq & 3 */
@@ -509,6 +512,7 @@ typedef struct QcomCamAfState {
     uint8_t           low_conf_frames;
     uint8_t           pd_retrigger_frames;
     uint8_t           first_run;           /* No search has ended since the stream started */
+    uint8_t           launch_wait;         /* The first search needs a settled exposure */
     uint8_t           lock_ok;             /* The last search found a peak */
     uint8_t           ae_settled;          /* Exposure state of the frame, with the distance of its luma from the target */
     uint8_t           spotlight;           /* Saturated cells in the focus region */
@@ -532,12 +536,17 @@ typedef struct QcomCamAfState {
     uint16_t          macro_cm;
     uint16_t          cur_dac;
     uint16_t          best_dac;
+    uint16_t          start_dac;           /* Start position not taken yet, the lens is where the last stream left it */
     uint16_t          lens_steps;          /* Lens steps between max_dac and min_dac */
     uint16_t          verify_dacs[3];
     int16_t           verify_step;         /* Signed step of the contrast climb */
     uint8_t           verify_wait;         /* The contrast check waits for the exposure */
     uint8_t           verify_unsettled;    /* The exposure was changing during the contrast check */
     uint8_t           ref_retry;           /* Scene or exposure changed during the check: 1 until the next lock */
+    uint8_t           verify_edge;         /* The climb has reached the end of its range */
+    uint8_t           pd_conflict;         /* Phase and contrast of the lock name different positions */
+    uint8_t           pd_run;              /* Entries of pd_track */
+    int16_t           pd_track[8];         /* Defocus of the last confident measurements of the locked lens */
     int32_t           verify_zero_dac;     /* Lens position of zero phase at the start of the check, below 0 without one */
     uint32_t          verify_x_q16;        /* Window of that phase; a width of 0 stands for the region */
     uint32_t          verify_y_q16;
@@ -545,6 +554,8 @@ typedef struct QcomCamAfState {
     uint32_t          verify_h_q16;
     uint8_t           pd_ref_wait;         /* Measurements left for the phase reference of the lock */
     int32_t           pd_ref_dac;          /* Defocus reported by the phase at the contrast peak */
+    uint8_t           pd_ref_ok;           /* pd_ref_dac holds for the searches that follow the lock */
+    uint8_t           refocus;             /* The search follows a defocus of the locked lens */
     uint64_t          verify_scores[3];
     uint64_t          best_score;
     uint64_t          locked_score;
@@ -710,12 +721,13 @@ int      qcom_cam_pdaf_compute_defocus(QcomCamSensorId id, const uint8_t *pd_buf
 uint32_t qcom_cam_pdaf_conf_min(QcomCamSensorId id, uint32_t gain_q8);
 /* The same over the focus region of af: one window, or the nearest one of a grid when the region holds several
  * distances. out_res carries the result of the previous frame in. */
+extern uint32_t qcom_cam_af_single_window; /* camdbg af 0 near: 1 measures the whole region only */
 int      qcom_cam_pdaf_measure(const QcomCamAfState *af, const uint8_t *pd_buf, uint32_t pd_bytes,
                                const QcomCamPdModeInfo *pd_mode, const QcomCamPdafCal *cal,
                                const QcomCamAfRoi *roi, uint32_t gain_q8, int8_t dcc_sign, uint16_t cur_dac,
                                QcomCamPdafScratch *scratch, QcomCamPdafResult *out_res);
 void     qcom_cam_af_init(QcomCamAfState *af, QcomCamSensorId id, const QcomCamEepromCal *cal);
-void     qcom_cam_af_stream_start(QcomCamAfState *af, uint32_t peer_cm_q8);
+void     qcom_cam_af_stream_start(QcomCamAfState *af, uint32_t peer_cm_q8, int use_pdaf);
 void     qcom_cam_af_set_temperature(QcomCamAfState *af, int32_t temp_c, uint64_t qtimer);
 int      qcom_cam_af_searching(const QcomCamAfState *af);
 /* Exposure of the frame and luma grid (16 x 16, 256 per 8-bit code) behind the next steps */

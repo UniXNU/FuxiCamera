@@ -914,14 +914,14 @@ static void test_hw_stats_emit_and_parse(void)
     assert(ext_cells != NULL);
     for (uint32_t i = 0U; i < 64U * 48U; i++) {
         const uint64_t cnt = 100ULL;
-        ext_cells[i].unsat[0] = (cnt << 48) | (3840ULL * cnt); /* R = 3840 (16b -> 60 in 10b) */
-        ext_cells[i].unsat[1] = (cnt << 48) | (3840ULL * cnt); /* Gr = 3840 */
-        ext_cells[i].unsat[2] = (cnt << 48) | (3840ULL * cnt); /* Gb = 3840 */
-        ext_cells[i].unsat[3] = (cnt << 48) | (3840ULL * cnt); /* B = 3840 */
-        ext_cells[i].unsat[4] = (cnt << 48) | (3840ULL * cnt); /* Y */
+        ext_cells[i].unsat[0] = (cnt << 48) | (15360ULL * cnt); /* R = 15360 (18 bits, 60 in 10) */
+        ext_cells[i].unsat[1] = (cnt << 48) | (15360ULL * cnt); /* Gr = 15360 */
+        ext_cells[i].unsat[2] = (cnt << 48) | (15360ULL * cnt); /* Gb = 15360 */
+        ext_cells[i].unsat[3] = (cnt << 48) | (15360ULL * cnt); /* B = 15360 */
+        ext_cells[i].unsat[4] = (cnt << 48) | (15360ULL * cnt); /* Y */
     }
     QcomCamIfe780AecBeParsed be_parsed;
-    assert(qcom_cam_ife780_parse_aec_be(ext_cells, 64U, 48U, 1, &be_parsed) == 0);
+    assert(qcom_cam_ife780_parse_aec_be(ext_cells, 64U, 48U, 1, IFE780_BG_SHIFT_10BIT, &be_parsed) == 0);
     assert(be_parsed.valid == 1U && be_parsed.valid_cells == 3072U);
     assert(be_parsed.sat_ratio_q10 == 0U); /* The Y count never triggers saturation */
     assert(be_parsed.avg_luma10 >= 58U && be_parsed.avg_luma10 <= 62U);
@@ -940,10 +940,10 @@ static void test_hw_stats_emit_and_parse(void)
     QcomCamIfe780BgRegularCell *reg_cells = (QcomCamIfe780BgRegularCell *)calloc(64U * 48U, sizeof(*reg_cells));
     assert(reg_cells != NULL);
     for (uint32_t i = 0U; i < 64U * 48U; i++) {
-        reg_cells[i].r_sum  = (250U << 6) * 64U;
-        reg_cells[i].gr_sum = (512U << 6) * 64U;
-        reg_cells[i].gb_sum = (512U << 6) * 64U;
-        reg_cells[i].b_sum  = (300U << 6) * 64U;
+        reg_cells[i].r_sum  = (250U << 8) * 64U;
+        reg_cells[i].gr_sum = (512U << 8) * 64U;
+        reg_cells[i].gb_sum = (512U << 8) * 64U;
+        reg_cells[i].b_sum  = (300U << 8) * 64U;
         reg_cells[i].r_cnt  = 64U;
         reg_cells[i].gr_cnt = 64U;
         reg_cells[i].gb_cnt = 64U;
@@ -955,7 +955,7 @@ static void test_hw_stats_emit_and_parse(void)
     QcomCamAwbState awb;
     qcom_cam_awb_init(&awb, QCOM_CAM_REAR_MAIN);
     isp_cfg.awb_state = &awb;
-    assert(qcom_cam_ife780_parse_awb_bg(reg_cells, 64U, 48U, 0, &isp_cfg, &cstats) == 0);
+    assert(qcom_cam_ife780_parse_awb_bg(reg_cells, 64U, 48U, 0, IFE780_BG_SHIFT_10BIT, &isp_cfg, &cstats) == 0);
     assert(cstats.valid == 1U && cstats.bg_valid_zones == 3072U);
     qcom_cam_isp_awb_step(&awb, &isp_cfg, &cstats);
     assert(awb.cct_k >= 4700U && awb.cct_k <= 5700U); /* triglGAV1 makes D50 slightly warmer */
@@ -1242,11 +1242,11 @@ int main(void)
         assert(awb40 != NULL);
         for (uint32_t i = 0U; i < 64U * 48U; i++) {
             const uint64_t cnt = 512ULL;
-            awb40[i].unsat[0] = (cnt << 48) | ((250ULL << 6) * cnt);
-            awb40[i].unsat[1] = (cnt << 48) | ((512ULL << 6) * cnt);
-            awb40[i].unsat[2] = (cnt << 48) | ((512ULL << 6) * cnt);
-            awb40[i].unsat[3] = (cnt << 48) | ((300ULL << 6) * cnt);
-            awb40[i].unsat[4] = (cnt << 48) | ((400ULL << 6) * cnt);
+            awb40[i].unsat[0] = (cnt << 48) | ((250ULL << 8) * cnt);
+            awb40[i].unsat[1] = (cnt << 48) | ((512ULL << 8) * cnt);
+            awb40[i].unsat[2] = (cnt << 48) | ((512ULL << 8) * cnt);
+            awb40[i].unsat[3] = (cnt << 48) | ((300ULL << 8) * cnt);
+            awb40[i].unsat[4] = (cnt << 48) | ((400ULL << 8) * cnt);
         }
         QcomCamIspConfig icfg40;
         qcom_cam_isp_default_config(&icfg40, QCOM_CAM_REAR_MAIN);
@@ -1254,7 +1254,7 @@ int main(void)
         QcomCamAwbState awb_st40;
         qcom_cam_awb_init(&awb_st40, QCOM_CAM_REAR_MAIN);
         icfg40.awb_state = &awb_st40;
-        assert(qcom_cam_ife780_parse_awb_bg(awb40, 64U, 48U, 1, &icfg40, &cs40) == 0);
+        assert(qcom_cam_ife780_parse_awb_bg(awb40, 64U, 48U, 1, IFE780_BG_SHIFT_10BIT, &icfg40, &cs40) == 0);
         assert(cs40.valid == 1U && cs40.bg_valid_zones == 3072U);
         free(awb40);
         printf("  [PASS] test_dual_ife_4000x3000_aa_and_40b_awb\n");

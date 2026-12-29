@@ -24,10 +24,12 @@
 #if defined(QCOM_CAM_HOST_STUB)
 #include <stdio.h>
 #else
+#include <pexpert/pexpert.h>
 extern "C" int snprintf(char *, size_t, const char *, ...);
 #endif
 
 #include "QcomCameraDarwin.h"
+#include "QcomCamJpeg.h"
 #include "QcomCamM14Replay.h"
 
 extern "C" {
@@ -226,6 +228,25 @@ struct CameraBridge {
     volatile uint32_t isrKindCnt[4]{};
     bool              firstStartTraceDone = false;
     volatile int32_t  firstStartTraceActive = 0;
+
+    /* JPEG encoder core. One request at a time, under boardLock. */
+    IOSimpleLock     *jpegLock     = nullptr; /* the core's registers against its interrupt */
+    DmaBuf            jpegOut{};
+    bool              jpegIrqTried = false;
+    bool              jpegIrq      = false;
+    bool              jpegOn       = false;   /* clocked, under jpegLock */
+    uint32_t          jpegStatus   = 0u;      /* interrupt bits since the last step, under jpegLock */
+    uint32_t          jpegBytes    = 0u;
+    volatile uint32_t jpegSeq      = 0u;
+    volatile uint32_t jpegEnabled  = 0u;
+    uint32_t          jpegDone     = 0u;
+    uint32_t          jpegFailed   = 0u;
+    uint32_t          jpegLastErr  = 0u;
+    uint32_t          jpegLastIrq  = 0u;
+    uint32_t          jpegLastSize = 0u;
+    uint32_t          jpegCoreUs   = 0u;      /* of the last frame: the core, and the whole request */
+    uint32_t          jpegTotalUs  = 0u;
+    uint32_t          jpegMaxUs    = 0u;
 };
 
 CameraBridge gCam;
@@ -645,9 +666,10 @@ bool allocAllLocks()
     gCam.cciLock[1] = IOLockAlloc();
     gCam.irqLock    = IOSimpleLockAlloc();
     gCam.icpLock    = IOSimpleLockAlloc();
+    gCam.jpegLock   = IOSimpleLockAlloc();
     bool ok = (gCam.boardLock != nullptr && gCam.hwLock != nullptr &&
                gCam.cciLock[0] != nullptr && gCam.cciLock[1] != nullptr &&
-               gCam.irqLock != nullptr && gCam.icpLock != nullptr);
+               gCam.irqLock != nullptr && gCam.icpLock != nullptr && gCam.jpegLock != nullptr);
     for (uint32_t i = 0u; i < QCOM_CAM_ACTIVE_STREAMS; i++) {
         gCam.streamLock[i] = IOLockAlloc();
         if (!gCam.streamLock[i]) ok = false;
@@ -684,6 +706,10 @@ void freeAllLocks()
     if (gCam.icpLock) {
         IOSimpleLockFree(gCam.icpLock);
         gCam.icpLock = nullptr;
+    }
+    if (gCam.jpegLock) {
+        IOSimpleLockFree(gCam.jpegLock);
+        gCam.jpegLock = nullptr;
     }
 }
 
@@ -1392,6 +1418,7 @@ void releaseIdleBoardResourcesLocked()
         }
         gCam.gyroDemanded = false;
     }
+    freeDmaBuf(gCam.jpegOut);
     qcom_cam_pipeline_idle(&gCam.pipe);
     if (gCam.mmRailHeld) {
         if (&fuxi_mm_rail_put != nullptr) {
@@ -1737,6 +1764,11 @@ extern "C" int qcom_camera_probe(void)
 
     startHwWorker();
     startAfWorker();
+#if !defined(QCOM_CAM_HOST_STUB)
+    uint32_t jpeg = 0u;
+    PE_parse_boot_argn("cam-jpeg", &jpeg, sizeof(jpeg));
+    gCam.jpegEnabled = jpeg != 0u ? 1u : 0u;
+#endif
     gCam.initialized = true;
     setProbeStage(2); /* 2 = fully ready */
     syncStats();
@@ -2228,7 +2260,6 @@ extern "C" int qcom_camera_capture_still_zero_copy(uint32_t idx, const QcomCamZe
     QcomCamStreamState &s = gCam.pipe.streams[idx];
     const QcomCamFlashMode fm    = gCam.flashMode[idx];
     const uint32_t sceneCct      = s.awb.cct_k ? s.awb.cct_k : s.last_metrics.est_cct_k;
-    const uint32_t sceneLuma     = s.last_metrics.avg_luma10;
     const bool afActive          = (s.af.auto_enabled != 0u);
     const QcomCamSensorId sid    = s.sensor_id;
     const bool hasOis            = (qcom_cam_sensor_has_ois(sid) != 0) &&
@@ -2240,9 +2271,8 @@ extern "C" int qcom_camera_capture_still_zero_copy(uint32_t idx, const QcomCamZe
     IOLockUnlock(gCam.streamLock[idx]);
 
     const bool isRear = (idx != 1u);
-    const bool autoWantsFlash = (fm == QCOM_CAM_FLASH_AUTO) && (sceneLuma > 0u && sceneLuma < 80u);
     const bool doFlash = isRear && flashHookAvailable() &&
-                         (target->use_flash != 0u || fm == QCOM_CAM_FLASH_ON || autoWantsFlash);
+                         (target->use_flash != 0u || fm == QCOM_CAM_FLASH_ON);
     const uint32_t warmPermille = (target->warm_permille <= 1000u && target->warm_permille > 0u)
                                       ? target->warm_permille
                                       : cctToWarmPermille(sceneCct);
@@ -2483,13 +2513,9 @@ extern "C" int qcom_camera_set_frame_skip(uint32_t idx, uint32_t ratio)
     return qcom_cam_pipeline_set_frame_skip(&gCam.pipe, idx, ratio);
 }
 
-extern "C" int qcom_camera_set_rate_ratio(uint32_t idx, uint32_t ratio)
+extern "C" int qcom_camera_set_fps_limit(uint32_t idx, uint32_t fps_q8)
 {
-    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
-    IOLockLock(gCam.streamLock[idx]);
-    const int rc = qcom_cam_pipeline_set_rate_ratio(&gCam.pipe, idx, ratio);
-    IOLockUnlock(gCam.streamLock[idx]);
-    return rc;
+    return gCam.initialized ? qcom_cam_pipeline_set_fps_limit(&gCam.pipe, idx, fps_q8) : -1;
 }
 
 extern "C" int qcom_camera_set_isp_quality(uint32_t idx, QcomCamIspQuality quality)
@@ -2932,6 +2958,237 @@ extern "C" int qcom_camera_get_stream_telemetry(uint32_t idx, QcomCameraStreamTe
     return 0;
 }
 
+/* ---- JPEG encoder core (jpegenc0) ----
+ * The order of steps is that of cam_jpeg_hw_mgr.c and jpeg_enc_core.c: clocks, reset, image registers, start, frame done, encoded
+ * size, clocks off. The registers are written by the CPU; the CDM the official driver uses carries the same list. */
+namespace {
+
+constexpr uint32_t kJpegResetMs   = 500u;   /* CAM_JPEG_ENC_RESET_TIMEOUT */
+constexpr uint32_t kJpegFrameMs   = 200u;
+constexpr uint32_t kJpegGuard     = 65536u; /* room past the limit the core is given */
+constexpr uint32_t kJpegEoiSearch = 64u;
+
+/* The core's interrupt bits into jpegStatus. In the interrupt, or in the waiting thread. */
+bool jpegService()
+{
+    const IOInterruptState st = IOSimpleLockLockDisableInterrupt(gCam.jpegLock);
+    uint32_t bits = 0u;
+    if (gCam.jpegOn) {
+        bits = qcom_cam_jpeg_irq(&gCam.pipe.ops, &gCam.jpegBytes);
+        gCam.jpegStatus |= bits;
+    }
+    IOSimpleLockUnlockEnableInterrupt(gCam.jpegLock, st);
+    return bits != 0u;
+}
+
+void jpegIsr(void *)
+{
+    if (!jpegService()) return;
+    __atomic_add_fetch(&gCam.jpegSeq, 1u, __ATOMIC_RELEASE);
+    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.jpegSeq)));
+}
+
+void jpegSetOn(bool on)
+{
+    const IOInterruptState st = IOSimpleLockLockDisableInterrupt(gCam.jpegLock);
+    gCam.jpegOn     = on;
+    gCam.jpegStatus = 0u;
+    gCam.jpegBytes  = 0u;
+    IOSimpleLockUnlockEnableInterrupt(gCam.jpegLock, st);
+}
+
+/* The interrupt bits of the step running, once one of `bits` or an error is among them; what there is after `ms`. */
+uint32_t jpegWait(uint32_t bits, uint32_t ms)
+{
+    const uint64_t end = qcom_camera_qtimer_ticks() + static_cast<uint64_t>(ms) * 19200u;
+    for (;;) {
+        const uint32_t seq = __atomic_load_n(&gCam.jpegSeq, __ATOMIC_ACQUIRE);
+        const IOInterruptState st = IOSimpleLockLockDisableInterrupt(gCam.jpegLock);
+        const uint32_t seen = gCam.jpegStatus;
+        IOSimpleLockUnlockEnableInterrupt(gCam.jpegLock, st);
+        if ((seen & (bits | QCOM_CAM_JPEG_IRQ_ERROR)) != 0u) return seen;
+        const uint64_t now = qcom_camera_qtimer_ticks();
+        if (now >= end) {
+            (void)jpegService();
+            return gCam.jpegStatus;
+        }
+        if (gCam.jpegIrq) {
+            (void)waitForSeq(&gCam.jpegSeq, seq, static_cast<uint32_t>((end - now) / 19200u) + 1u);
+        } else if (!jpegService()) {
+            IOSleep(1u);
+        }
+    }
+}
+
+/* The pages of a surface in the JPEG context bank, for reading. */
+bool jpegMapSource(IOMemoryDescriptor *md, uint64_t bytes, uint64_t *iova, uint64_t *mapped)
+{
+    const size_t maxSegs = static_cast<size_t>(bytes / QCOM_CAM_SMMU_PAGE_SIZE);
+    auto *segs = static_cast<QcomCamSmmuSgSeg *>(IOMallocData(maxSegs * sizeof(QcomCamSmmuSgSeg)));
+    if (!segs) return false;
+    const uint64_t paLimit = 1ull << gCam.pipe.smmu.oas_bits;
+    size_t cnt = 0u;
+    uint64_t off = 0ull;
+    while (off < bytes) {
+        IOByteCount len = 0u;
+        const uint64_t pa = md->getPhysicalSegment(static_cast<IOByteCount>(off), &len, static_cast<IOOptionBits>(kIOMemoryMapperNone));
+        if (pa == 0ull || len == 0u || ((pa | len) & QCOM_CAM_SMMU_PAGE_MASK) != 0ull || pa >= paLimit || len > paLimit - pa) break;
+        if (len > bytes - off) len = static_cast<IOByteCount>(bytes - off);
+        if (cnt > 0u && segs[cnt - 1u].pa + segs[cnt - 1u].len == pa) {
+            segs[cnt - 1u].len += len;
+        } else {
+            segs[cnt].pa  = pa;
+            segs[cnt].len = len;
+            cnt++;
+        }
+        off += len;
+    }
+    const bool ok = off == bytes &&
+        qcom_cam_smmu_map_sg(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_JPEG, QCOM_CAM_SMMU_POOL_JPEG_IO, segs, cnt,
+                             QCOM_CAM_SMMU_MEM_NC_OS, QCOM_CAM_SMMU_PERM_READ, iova, mapped) == QCOM_CAM_SMMU_OK;
+    IOFreeData(segs, maxSegs * sizeof(QcomCamSmmuSgSeg));
+    return ok;
+}
+
+/* One frame through the core into jpegOut. Returns 0 with the size of its data, the EOI marker included. */
+IOReturn jpegRunLocked(const QcomCamJpegImage &img, uint32_t *bytes)
+{
+    const QcomCamOps *ops = &gCam.pipe.ops;
+    if (!gCam.jpegIrqTried && &armcpu_spi_attach != nullptr) {
+        gCam.jpegIrqTried = true;
+        uint32_t icfgr = 0u;
+        uint64_t flags = 0u;
+        gCam.jpegIrq = armcpu_spi_attach(32u + SM8550_CAM_SPI_JPEG_ENC0, true, jpegIsr, nullptr, &icfgr, &flags) == 0;
+    }
+    if (qcom_cam_jpeg_clock(ops, 1) != 0) {
+        (void)qcom_cam_jpeg_clock(ops, 0);
+        return kIOReturnNoPower;
+    }
+    jpegSetOn(true);
+    qcom_cam_jpeg_reset(ops);
+    IOReturn rc = kIOReturnTimeout;
+    uint32_t seen = jpegWait(QCOM_CAM_JPEG_IRQ_RESET_ACK, kJpegResetMs);
+    if ((seen & QCOM_CAM_JPEG_IRQ_RESET_ACK) != 0u) {
+        jpegSetOn(true);
+        if (qcom_cam_jpeg_program(ops, &img) != 0) {
+            rc = kIOReturnBadArgument;
+        } else {
+            qcom_cam_jpeg_start(ops);
+            seen = jpegWait(QCOM_CAM_JPEG_IRQ_FRAME_DONE, kJpegFrameMs);
+            *bytes = gCam.jpegBytes;
+            if ((seen & QCOM_CAM_JPEG_IRQ_ERROR) != 0u) rc = kIOReturnIOError;
+            else if ((seen & QCOM_CAM_JPEG_IRQ_FRAME_DONE) != 0u) rc = kIOReturnSuccess;
+        }
+    }
+    gCam.jpegLastIrq = seen;
+    if (rc != kIOReturnSuccess) {
+        /* The core may still be writing: stopped and reset before its memory goes. */
+        qcom_cam_jpeg_stop(ops);
+        opsUdelay(nullptr, 10u);
+        jpegSetOn(true);
+        qcom_cam_jpeg_reset(ops);
+        (void)jpegWait(QCOM_CAM_JPEG_IRQ_RESET_ACK, 10u);
+    }
+    jpegSetOn(false);
+    (void)qcom_cam_jpeg_clock(ops, 0);
+    return rc;
+}
+
+IOReturn jpegEncodeLocked(IOMemoryDescriptor *src, uint32_t width, uint32_t height, uint32_t stride,
+                          uint64_t lumaOffset, uint64_t chromaOffset, const uint16_t *quant,
+                          IOMemoryDescriptor *dst, uint32_t *outBytes)
+{
+    if (__atomic_load_n(&gCam.hwPowered, __ATOMIC_ACQUIRE) == 0) return kIOReturnNotReady;
+    const size_t room = static_cast<size_t>(qcom_cam_jpeg_limit(width, height)) + kJpegGuard;
+    if (gCam.jpegOut.bytes < room) {
+        freeDmaBuf(gCam.jpegOut);
+        if (!allocMappedDmaBuf(gCam.jpegOut, room, QCOM_CAM_SMMU_CB_MASK_JPEG, QCOM_CAM_SMMU_POOL_JPEG_IO,
+                               QCOM_CAM_SMMU_MEM_NC_OS)) return kIOReturnNoMemory;
+    }
+    const uint64_t srcBytes = src->getLength();
+    if (src->prepare(kIODirectionInOut) != kIOReturnSuccess) return kIOReturnVMError;
+    /* What the CPU wrote of the picture goes to memory; the core does not see the caches. */
+    (void)src->performOperation(kIOMemoryIncoherentIOFlush, 0u, static_cast<IOByteCount>(srcBytes));
+    uint64_t iova = 0ull, mapped = 0ull;
+    IOReturn rc = kIOReturnNoResources;
+    uint32_t bytes = 0u;
+    if (jpegMapSource(src, srcBytes, &iova, &mapped)) {
+        const QcomCamJpegImage img = {
+            width, height, stride,
+            static_cast<uint32_t>(iova + lumaOffset), static_cast<uint32_t>(iova + chromaOffset),
+            static_cast<uint32_t>(gCam.jpegOut.iova), quant, quant + QCOM_CAM_JPEG_QUANT_COUNT,
+        };
+        const uint64_t t0 = qcom_camera_qtimer_ticks();
+        rc = jpegRunLocked(img, &bytes);
+        gCam.jpegCoreUs = static_cast<uint32_t>((qcom_camera_qtimer_ticks() - t0) * 10u / 192u);
+        (void)qcom_cam_smmu_unmap_and_free(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_MASK_JPEG, QCOM_CAM_SMMU_POOL_JPEG_IO, iova, mapped);
+    }
+    (void)src->complete(kIODirectionInOut);
+    if (rc != kIOReturnSuccess) return rc;
+    if (bytes < 2u || bytes > gCam.jpegOut.bytes) return kIOReturnUnderrun;
+
+    uint8_t *data = gCam.jpegOut.va;
+    dcacheInval(data, bytes);
+    /* CamX looks for the EOI marker from the end of the data too (camera.qcom.so 0x1252628). */
+    uint32_t end = bytes;
+    while (end >= 2u && bytes - end < kJpegEoiSearch && (data[end - 2u] != 0xFFu || data[end - 1u] != 0xD9u)) end--;
+    if (end < 2u || data[end - 2u] != 0xFFu || data[end - 1u] != 0xD9u) return kIOReturnUnderrun;
+
+    uint8_t header[QCOM_CAM_JPEG_HEADER_BYTES];
+    const size_t head = qcom_cam_jpeg_header(header, sizeof(header), width, height, quant, quant + QCOM_CAM_JPEG_QUANT_COUNT);
+    if (head + end > dst->getLength()) return kIOReturnOverrun;
+    if (dst->prepare(kIODirectionInOut) != kIOReturnSuccess) return kIOReturnVMError;
+    const bool written = dst->writeBytes(0u, header, head) == head && dst->writeBytes(head, data, end) == end;
+    (void)dst->complete(kIODirectionInOut);
+    if (!written) return kIOReturnVMError;
+    *outBytes = static_cast<uint32_t>(head) + end;
+    return kIOReturnSuccess;
+}
+
+} // namespace
+
+extern "C" int qcom_camera_jpeg_available(void)
+{
+    return gCam.initialized && gCam.pipe.smmu_ready && __atomic_load_n(&gCam.jpegEnabled, __ATOMIC_ACQUIRE) != 0u ? 1 : 0;
+}
+
+extern "C" int qcom_camera_jpeg_encode(IOMemoryDescriptor *src, uint32_t width, uint32_t height, uint32_t stride,
+                                       uint64_t luma_offset, uint64_t chroma_offset, const uint16_t quant[128],
+                                       IOMemoryDescriptor *dst, uint32_t *out_bytes)
+{
+    if (!src || !dst || !quant || !out_bytes) return kIOReturnBadArgument;
+    if (qcom_camera_jpeg_available() == 0) return kIOReturnNotReady;
+    const uint64_t length = src->getLength();
+    const uint64_t luma = static_cast<uint64_t>(stride) * height, chroma = luma / 2u;
+    if (qcom_cam_jpeg_check(width, height, stride) != 0 || length == 0ull || length > 0x10000000ull ||
+        (length & QCOM_CAM_SMMU_PAGE_MASK) != 0ull ||
+        ((luma_offset | chroma_offset) % QCOM_CAM_JPEG_STRIDE_ALIGN) != 0ull ||
+        luma > length || luma_offset > length - luma || chroma_offset > length - chroma) return kIOReturnUnsupported;
+    for (uint32_t i = 0u; i < 2u * QCOM_CAM_JPEG_QUANT_COUNT; i++) {
+        if (quant[i] == 0u || quant[i] > 255u) return kIOReturnUnsupported;
+    }
+    const uint64_t t0 = qcom_camera_qtimer_ticks();
+    IOLockLock(gCam.boardLock);
+    const IOReturn rc = jpegEncodeLocked(src, width, height, stride, luma_offset, chroma_offset, quant, dst, out_bytes);
+    if (rc == kIOReturnSuccess) {
+        gCam.jpegDone++;
+        gCam.jpegLastSize = *out_bytes;
+        gCam.jpegTotalUs  = static_cast<uint32_t>((qcom_camera_qtimer_ticks() - t0) * 10u / 192u);
+        if (gCam.jpegTotalUs > gCam.jpegMaxUs) gCam.jpegMaxUs = gCam.jpegTotalUs;
+    } else {
+        gCam.jpegFailed++;
+        gCam.jpegLastErr = static_cast<uint32_t>(rc);
+        if (gCam.jpegFailed <= 8u) {
+            QcomCamSmmuFaultInfo fi{};
+            (void)qcom_cam_smmu_read_fault(&gCam.pipe.smmu, QCOM_CAM_SMMU_CB_JPEG, 1, &fi);
+            IOLog("[fuxi-cam] jpeg %ux%u/%u failed rc=%#x irq=%#x fsr=%#x far=%#llx\n", width, height, stride,
+                  static_cast<uint32_t>(rc), gCam.jpegLastIrq, fi.fsr, static_cast<unsigned long long>(fi.far));
+        }
+    }
+    IOLockUnlock(gCam.boardLock);
+    return rc;
+}
+
 /* TMP_CAMDBG: temporary live SSH MMIO/PERF/bisection helper (removed after bring-up) */
 namespace {
 
@@ -3070,6 +3327,36 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
                  st.hw.still_out[1], st.hw.still_tone_why);
         return 0;
     }
+    /* ifeov [clr | <offset> <value>]: registers of the pixel path, 0x3900 to 0x63fc, written after the driver's own in every
+     * frame of stream 0. clr ends it: registers the driver writes per frame are right again with the next frame, others
+     * with the next stream start. */
+    if (strcmp(tok[0], "ifeov") == 0) {
+        uint32_t n = __atomic_load_n(&gCam.pipe.dbg_ife_ov_cnt, __ATOMIC_ACQUIRE);
+        if (nt >= 2 && strcmp(tok[1], "clr") == 0) {
+            n = 0u;
+        } else if (nt >= 3) {
+            bool ok1 = false, ok2 = false;
+            const uint32_t off = dbgParseU32(tok[1], &ok1), val = dbgParseU32(tok[2], &ok2);
+            uint32_t i = 0u;
+            while (i < n && gCam.pipe.dbg_ife_ov[i][0] != off) i++;
+            if (!ok1 || !ok2 || (off & 3u) != 0u || off < 0x3900u || off >= 0x6400u || i >= QCOM_CAM_DBG_IFE_OV_MAX) {
+                snprintf(out, cap, "err: ifeov <0x3900..0x63fc> <value>, %u at most\n", QCOM_CAM_DBG_IFE_OV_MAX);
+                return 0;
+            }
+            gCam.pipe.dbg_ife_ov[i][0] = off;
+            gCam.pipe.dbg_ife_ov[i][1] = val;
+            if (i == n) n++;
+        }
+        __atomic_store_n(&gCam.pipe.dbg_ife_ov_cnt, n, __ATOMIC_RELEASE);
+        uint32_t pos = static_cast<uint32_t>(snprintf(out, cap, "ifeov=%u", n));
+        for (uint32_t i = 0u; i < n && pos + 24u < cap; i++) {
+            pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, " %#x=%#x", gCam.pipe.dbg_ife_ov[i][0],
+                                                  gCam.pipe.dbg_ife_ov[i][1]));
+        }
+        if (pos + 2u < cap) { out[pos++] = '\n'; out[pos] = '\0'; }
+        return 0;
+    }
+
     if (strcmp(tok[0], "cfg2") == 0) {
         if (nt >= 2) {
             bool ok = false;
@@ -3078,6 +3365,20 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             __atomic_store_n(&gCam.pipe.dbg_flags2, v, __ATOMIC_RELEASE);
         }
         snprintf(out, cap, "dbg_flags2=0x%x\n", __atomic_load_n(&gCam.pipe.dbg_flags2, __ATOMIC_ACQUIRE));
+        return 0;
+    }
+
+    if (strcmp(tok[0], "jpeg") == 0) { /* jpeg [0|1]: processes started after the change see it */
+        if (nt >= 2) {
+            bool ok = false;
+            const uint32_t v = dbgParseU32(tok[1], &ok);
+            if (!ok) { snprintf(out, cap, "err: bad hex\n"); return 0; }
+            __atomic_store_n(&gCam.jpegEnabled, v != 0u ? 1u : 0u, __ATOMIC_RELEASE);
+            gCam.jpegMaxUs = 0u;
+        }
+        snprintf(out, cap, "jpeg=%u done=%u failed=%u last_err=%#x irq=%#x spi=%u bytes=%u core_us=%u total_us=%u max_us=%u\n",
+                 __atomic_load_n(&gCam.jpegEnabled, __ATOMIC_ACQUIRE), gCam.jpegDone, gCam.jpegFailed, gCam.jpegLastErr,
+                 gCam.jpegLastIrq, gCam.jpegIrq ? 1u : 0u, gCam.jpegLastSize, gCam.jpegCoreUs, gCam.jpegTotalUs, gCam.jpegMaxUs);
         return 0;
     }
 
@@ -3163,7 +3464,21 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         bool ok = true;
         const uint32_t st = (nt >= 2) ? dbgParseU32(tok[1], &ok) : 0u;
         if (!ok || st >= QCOM_CAM_ACTIVE_STREAMS) {
-            snprintf(out, cap, "usage: af [0..3] [dac | auto | cal | points]\n");
+            snprintf(out, cap, "usage: af [0..3] [dac | auto | cal | points | near 0|1 | win]\n");
+            return 0;
+        }
+        if (nt >= 3 && strcmp(tok[2], "near") == 0) {
+            if (nt >= 4) qcom_cam_af_single_window = (dbgParseU32(tok[3], &ok) == 0u) ? 1u : 0u;
+            snprintf(out, cap, "near=%u\n", qcom_cam_af_single_window ? 0u : 1u);
+            return 0;
+        }
+        if (nt >= 3 && strcmp(tok[2], "win") == 0) {
+            const FuxiH16AfWindows &w = g_fuxi_h16_af_windows[st];
+            uint32_t pos = static_cast<uint32_t>(snprintf(out, cap, "ch=%u count=%u mask=%#x face=%#x\n", w.channel, w.count, w.mask, w.face));
+            for (uint32_t i = 0u; i < w.count && i < 16u && pos + 40u < cap; i++) {
+                pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%u,%u %ux%u w=%u\n", w.rect[i][0], w.rect[i][1],
+                                                      w.rect[i][2], w.rect[i][3], w.weight[i]));
+            }
             return 0;
         }
         if (nt >= 3 && strcmp(tok[2], "cal") == 0) {
@@ -3217,7 +3532,7 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             "caf=%u pd=%u ring=%u pd_frames=%u valid=%u conf=%u/%u raw=%d corr=%d dcc=%d delta=%d ref=%d sign=%d/%u us=%u\n"
             "step=%u/%u first=%u ok=%u scan n=%u best=%u pass=%u far=%u rev=%u fine=%u wait=%u noise=%u ae=%u/%u bv=%u temp=%d/%d(%u)"
             " turns=%u scene=%u/%u,%u spot=%u\n"
-            "win conf=%u near=%d far=%d multi=%u deep=%u sel=%u,%u %ux%u zero=%d retry=%u\n",
+            "win conf=%u near=%d far=%d multi=%u deep=%u sel=%u,%u %ux%u zero=%d retry=%u conflict=%u\n",
             st, live ? 1 : 0, static_cast<unsigned>(s.af.phase), s.af.auto_enabled, s.af.continuous, s.af.now_active,
             s.af.cur_dac, hall, herr, s.af.inf_dac, s.af.macro_dac, s.af.best_dac,
             qcom_cam_af_distance_cm_q8(&s.af, s.af.cur_dac) / 256u,
@@ -3237,7 +3552,7 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             s.af.scene_cnt, s.af.spotlight,
             s.af.last_pdaf.win_conf, s.af.last_pdaf.near_steps, s.af.last_pdaf.far_steps, s.af.last_pdaf.multi_depth,
             s.af.last_pdaf.deep_frames, s.af.last_pdaf.win_x_q16, s.af.last_pdaf.win_y_q16, s.af.last_pdaf.win_w_q16,
-            s.af.last_pdaf.win_h_q16, static_cast<int>(s.af.verify_zero_dac), s.af.ref_retry));
+            s.af.last_pdaf.win_h_q16, static_cast<int>(s.af.verify_zero_dac), s.af.ref_retry, s.af.pd_conflict));
         for (uint32_t i = 0u; i < s.af.scan.n && pos + 48u < cap; i++) {
             pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "%u:%llu/%u%s", s.af.scan.step[i],
                 static_cast<unsigned long long>(s.af.scan.fv[i]), s.af.scan.trend[i],
@@ -3584,7 +3899,7 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             "path=%u icp_rdy=%u sys=%u sess=%u st=%u fwh=%#x inf=%u serr=%#x io_cfg=%u\n"
             "cnt: ife=%u ipe=%u zc=%u zcq=%u sdrop=%u bdrop=%u cfg_cnt=%u sub_cnt=%u done_cnt=%u\n"
             "rc: cfg_rc=%d sub_rc=%d cfg_err=%#x done_err=%#x sreq=%#x creq=%#x\n"
-            "buf: tp10=%#x work=%#x/%#x is_scr=%u y=%#llx uv=%#llx wh=%ux%u fmt=%#x\n"
+            "buf: tp10=%#x work=%#x/%#x is_scr=%u y=%#llx uv=%#llx wh=%ux%u fmt=%#x vid=%ux%u/%#x\n"
             "hfi: tx=%u rx=%u q0=%u/%u q1=%u/%u q2=%u/%u\n"
             "smmu_icp: cb=%u asid=%u fsr=%#x s0=%#x s1=%#x far=%#llx sctlr=%#x tcr=%#x tt0=%#x:%08x gf=%#x/%#x:%08x\n",
             static_cast<unsigned>(hw.exec_path),
@@ -3609,6 +3924,9 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             (__atomic_load_n(&gCam.pipe.dbg_ipe_tgt_wh, __ATOMIC_RELAXED) >> 16),
             (__atomic_load_n(&gCam.pipe.dbg_ipe_tgt_wh, __ATOMIC_RELAXED) & 0xFFFFu),
             __atomic_load_n(&gCam.pipe.dbg_ipe_tgt_fmt, __ATOMIC_RELAXED),
+            (__atomic_load_n(&gCam.pipe.dbg_ipe_vid_wh, __ATOMIC_RELAXED) >> 16),
+            (__atomic_load_n(&gCam.pipe.dbg_ipe_vid_wh, __ATOMIC_RELAXED) & 0xFFFFu),
+            __atomic_load_n(&gCam.pipe.dbg_ipe_vid_fmt, __ATOMIC_RELAXED),
             gCam.pipe.icp.tx_packets, gCam.pipe.icp.rx_packets,
             qr[0], qw[0], qr[1], qw[1], qr[2], qw[2],
             fi.cb_idx, fi.asid, cb_fsr, cb_syn, cb_sy1,
@@ -3618,10 +3936,10 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             const QcomCamStreamHwState &sh = gCam.pipe.streams[i].hw;
             if (!sh.hw_active) continue;
             pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos,
-                "s%u: ife=%u ipe=%u sdrop=%u bdrop=%u skip=%u/%u rate=%u/%u slots=%u hw=%u open=%#x rdy=%u arm=%u/%u done=%u sub=%#x "
+                "s%u: ife=%u ipe=%u sdrop=%u bdrop=%u skip=%u/%u slots=%u hw=%u open=%#x rdy=%u arm=%u/%u done=%u sub=%#x "
                 "fly=%u%u%u%u:%u%u%u%u ev=%#x sof=%u armed=%u none=%u pend=%u rc=%d unarmed=%u same=%u still=%u q=%u plan=%u/%u redo=%u\n",
                 i, sh.ife_frames, sh.ipe_frames, sh.scratch_drops, sh.ipe_busy_drops, sh.skipped_frames, sh.frame_skip,
-                sh.rate_ratio_set, sh.rate_ratio, sh.bufs.tp10_slots,
+                sh.bufs.tp10_slots,
                 sh.tp10_hw_slot, sh.tp10_open_mask, sh.tp10_ready_slot, sh.tp10_next_armed, sh.tp10_armed_slot, sh.done_slot,
                 sh.tp10_submit_mask, sh.inflight_ipe_valid[0], sh.inflight_ipe_valid[1], sh.inflight_ipe_valid[2],
                 sh.inflight_ipe_valid[3], sh.inflight_ipe_tp10_slot[0], sh.inflight_ipe_tp10_slot[1],
@@ -4325,6 +4643,6 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
-    snprintf(out, cap, "usage: r|w|cfg|cfg2|iq|perf|mem|af|tele|dcal|ae|lsc|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
+    snprintf(out, cap, "usage: r|w|cfg|cfg2|jpeg|iq|perf|mem|af|tele|dcal|ae|lsc|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
     return 0;
 }

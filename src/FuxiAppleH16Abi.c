@@ -239,6 +239,8 @@ typedef struct FuxiH16V57CfgSpec {
     uint8_t  pad;
 } FuxiH16V57CfgSpec;
 
+/* 4224x2640 is the full width of the 4:3 readout, so its phys_mode is the 4:3 one (30 fps on every rear sensor). Above
+ * 30 fps command 0x0208 changes to the 60 fps mode. */
 /* ch0 — BackWide (0x0904, ncfg = 16, Apple table 0x24ed7fc10 48 entries) */
 static const FuxiH16V57CfgSpec kV57WideCfgs[16] QCOM_CAM_RO_DATA = {
     /*  0 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
@@ -251,8 +253,8 @@ static const FuxiH16V57CfgSpec kV57WideCfgs[16] QCOM_CAM_RO_DATA = {
     /*  7 */ { 2112U, 1192U, 4224U, 2384U, 120U, 1U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_1080P_120,  0U },
     /*  8 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /*  9 */ { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
-    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
-    /* 11 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
+    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /* 11 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /* 12 */ { 4224U, 2376U, 4224U, 2376U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4K_30,      0U },
     /* 13 */ { 4224U, 2376U, 4224U, 2376U, 120U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_1080P_120,  0U },
     /* 14 */ { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4_3_BIN_30, 0U },
@@ -287,13 +289,13 @@ static const FuxiH16V57CfgSpec kV57UltraCfgs[18] QCOM_CAM_RO_DATA = {
     /*  6 */ { 4224U, 2376U, 4224U, 2376U, 120U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
     /*  7 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /*  8 */ { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
-    /*  9 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
-    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
+    /*  9 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /* 11 */ { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4_3_BIN_30, 0U },
     /* 12 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
-    /* 13 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_4K_30,      0U },
-    /* 14 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
-    /* 15 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30,    0U },
+    /* 13 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /* 14 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
+    /* 15 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /* 16 */ { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,     0U },
     /* 17 */ { 2112U, 1188U, 4224U, 2376U,  60U, 1U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60,    0U },
 };
@@ -309,9 +311,9 @@ static const FuxiH16V57CfgSpec kV57TeleCfgs[16] QCOM_CAM_RO_DATA = {
     /*  6 */ { 4224U, 2376U, 4224U, 2376U, 120U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
     /*  7 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
     /*  8 */ { 4224U, 3024U, 4224U, 3024U,  30U, 0U, 1U, 1U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
-    /*  9 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_30, 0U },
-    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
-    /* 11 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
+    /*  9 */ { 4224U, 2640U, 4224U, 2640U,  30U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
+    /* 10 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
+    /* 11 */ { 4224U, 2640U, 4224U, 2640U,  60U, 0U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
     /* 12 */ { 4224U, 3024U, 4224U, 3024U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
     /* 13 */ { 4224U, 2376U, 4224U, 2376U,  60U, 0U, 0U, 0U, 0U, (uint8_t)QCOM_CAM_MODE_VIDEO_16_9_60, 0U },
     /* 14 */ { 2112U, 1512U, 4224U, 3024U,  60U, 1U, 1U, 2U, 0U, (uint8_t)QCOM_CAM_MODE_STILL_4_3_30,  0U },
@@ -1489,8 +1491,6 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
             wr_i32(s0, 0x0260U, snap->pinhole_f_q16 ? snap->pinhole_f_q16 : kV57FocalMmQ16[snap->phys_sensor]);
             wr_u8(s0, 0x02F4U, 1U);
         }
-        wr_u64(s0, 0x0224U, snap->preflash_on_ts);
-        wr_u64(s0, 0x022CU, snap->preflash_off_ts);
         wr_u32(s0, 0x0250U, snap->af.auto_enabled ? 1U : 0U);
         wr_i32(s0, 0x0264U, mean_ois_x_q8);
         wr_i32(s0, 0x0268U, mean_ois_y_q8);
@@ -1872,11 +1872,6 @@ static void ctrl_apply_frame_skip(FuxiH16Controller *ctrl, uint32_t ch, uint32_t
     if (cs->secondary_ratio > skip) skip = cs->secondary_ratio;
     if (cs->outputs_off != 0U) skip = QCOM_CAM_FRAME_SKIP_ALL;
     if (ctrl->ops.set_frame_skip != NULL) (void)ctrl->ops.set_frame_skip(ctrl->ops.ctx, stream_idx, skip);
-    /* PrimaryToSecondaryFrameRateRatio is the rate of the primary camera over that of the secondary one: the frame rate over the
-     * least rate a hidden camera needs, rounded up, and 1 as soon as streaming is required (CMCapture 0x1b0450b30..0x1b0450c78). A
-     * hidden camera then runs its sensor that much slower; the statistics continue at that rate. */
-    const uint32_t rate = (cs->outputs_off != 0U && cs->secondary_ratio > 1U) ? cs->secondary_ratio : 1U;
-    if (ctrl->ops.set_rate_ratio != NULL) (void)ctrl->ops.set_rate_ratio(ctrl->ops.ctx, stream_idx, rate);
 }
 
 static void ctrl_clear_secondary_config(FuxiH16Controller *ctrl, uint32_t ch_mask)
@@ -1915,6 +1910,7 @@ static void ctrl_sync_state_to_stream(FuxiH16Controller *ctrl, uint32_t ch, uint
         (void)ctrl->ops.set_eis_enable(ctrl->ops.ctx, stream_idx, cs->eis_enabled ? 1 : 0);
     }
     ctrl_apply_frame_skip(ctrl, ch, stream_idx);
+    if (ctrl->ops.set_fps_limit != NULL) (void)ctrl->ops.set_fps_limit(ctrl->ops.ctx, stream_idx, cs->max_fps_q8);
     if (ctrl->ops.set_ae_auto != NULL) {
         (void)ctrl->ops.set_ae_auto(ctrl->ops.ctx, stream_idx, cs->ae_enabled ? 1 : 0);
     }
@@ -2398,6 +2394,15 @@ static void ctrl_apply_af_windows(FuxiH16Controller *ctrl, FuxiH16ChState *cs, c
         for (uint32_t k = 0U; k < 4U; k++) cs->af_win[i][k] = rd_u16(rec, 0x08U + i * 8U + k * 2U);
     }
     cs->af_win_cnt = count;
+    if (cs->backing_stream < QCOM_CAM_ACTIVE_STREAMS) {
+        FuxiH16AfWindows *dbg = &g_fuxi_h16_af_windows[cs->backing_stream];
+        dbg->channel = (uint16_t)(cs - ctrl->ch);
+        dbg->count   = count;
+        dbg->face    = rd_u16(rec, 0x04U);
+        dbg->mask    = rd_u16(rec, 0x9AU);
+        memcpy(dbg->rect, cs->af_win, sizeof(cs->af_win));
+        memcpy(dbg->weight, rec + 0x8AU, sizeof(dbg->weight));
+    }
 
     /* The focus statistics have one region: the box around the weighted windows. */
     uint32_t any = 0U;
@@ -2456,7 +2461,7 @@ static int16_t ev_q8_of_ratio(uint32_t ratio_q8)
     return (int16_t)lo;
 }
 
-static void ctrl_begin_stills(FuxiH16Controller *ctrl, uint32_t ch, const uint8_t *recs, uint32_t count)
+static void ctrl_begin_stills(FuxiH16Controller *ctrl, uint32_t ch, const uint8_t *recs, uint32_t count, int flash)
 {
     FuxiH16ChState *cs = &ctrl->ch[ch];
     QcomCamStillFrame frames[QCOM_CAM_STILL_FRAMES];
@@ -2478,7 +2483,7 @@ static void ctrl_begin_stills(FuxiH16Controller *ctrl, uint32_t ch, const uint8_
         frames[i].tone = (rec < cs->still_rec_cnt) ? cs->still_rec_tone[rec] : 0U;
     }
     cs->still_pending_frames = (uint16_t)count;
-    cs->still_use_flash      = (cs->strobe_armed || cs->flash_armed) ? 1U : 0U;
+    cs->still_use_flash      = (flash != 0) ? 1U : 0U;
     cs->bracketing_total     = (uint8_t)count;
     cs->bracketing_idx       = 0U;
     if (ctrl->ops.capture_stills != NULL) {
@@ -2504,7 +2509,7 @@ int fuxi_h16_ctrl_ch_wants_still(const FuxiH16Controller *ctrl, uint32_t ch,
                           pool_type == FUXI_H16_POOL_TYPE_STILL_YCC) ? 1 : 0;
     if (is_still) {
         if (out_use_flash != NULL) {
-            *out_use_flash = (cs->still_use_flash || cs->strobe_armed || cs->flash_armed) ? 1 : 0;
+            *out_use_flash = cs->still_use_flash ? 1 : 0;
         }
         if (out_warm_permille != NULL) {
             *out_warm_permille = cs->torch_warm_permille;
@@ -2938,7 +2943,7 @@ static int ctrl_own_channel_word(uint16_t opcode)
     case FUXI_CISP_CMD_CH_STILL_AUX_014F:
     case FUXI_CISP_CMD_GDC_CALIBRATION_GET:
     case FUXI_CISP_CMD_GROUP_STILL_UNIFIED:
-    case FUXI_CISP_CMD_GROUP_STILL_BRACKET:
+    case FUXI_CISP_CMD_GROUP_STILL_FLASH:
     case FUXI_CISP_CMD_AF_GROUP_WINDOW_PARAMS:
         return 1;
     default:
@@ -3319,13 +3324,6 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
                 }
                 if (ctrl->ops.notify_strobe_prop != NULL) {
                     ctrl->ops.notify_strobe_prop(ctrl->ops.ctx, (cs->torch_level_milli > 0U) ? 1 : 0);
-                }
-                break;
-            case 0x0629U: /* Flash/strobe mode property (0=OFF, 1=AUTO, 2=ON, 3=TORCH) */
-                cs->strobe_armed = (val != 0U) ? 1U : 0U;
-                cs->flash_armed  = (val == FUXI_H16_FLASH_ON || val == FUXI_H16_FLASH_AUTO) ? 1U : 0U;
-                if (ctrl->ops.set_flash_mode != NULL) {
-                    (void)ctrl->ops.set_flash_mode(ctrl->ops.ctx, st, val <= 3U ? val : FUXI_H16_FLASH_AUTO);
                 }
                 break;
             default:
@@ -3904,40 +3902,22 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             wr_u16(buf, 0x0EU, (cs != NULL) ? cs->torch_warm_current : 0U);
         }
         break;
-    case FUXI_CISP_CMD_STROBE_STATE_GET: /* 0x062a (24 B) */
+    /* Which light a flash capture is to use, sent by H16ISP before every bracketed or flash capture (0x24ec97910): the
+     * second byte is set for an accessory of the known identifications (0x24ecb9ed8), the first otherwise. */
+    case FUXI_CISP_CMD_STROBE_SOURCE_GET: /* 0x062a (24 B) */
         if (cs != NULL && size >= 14U) {
-            buf[0x0CU] = cs->strobe_flags[0];
-            buf[0x0DU] = cs->strobe_flags[1];
+            buf[0x0CU] = cs->strobe_source[0];
+            buf[0x0DU] = cs->strobe_source[1];
         }
         break;
-    case FUXI_CISP_CMD_STROBE_STATE_SET: /* 0x0629 (24 B) */
+    case FUXI_CISP_CMD_STROBE_SOURCE_SET: /* 0x0629 (24 B) */
         if (cs != NULL && size >= 14U) {
-            cs->strobe_flags[0] = buf[0x0CU];
-            cs->strobe_flags[1] = buf[0x0DU];
-            cs->strobe_armed    = (buf[0x0CU] != 0U || buf[0x0DU] != 0U) ? 1U : 0U;
-            if (ctrl->ops.set_flash_mode != NULL) {
-                (void)ctrl->ops.set_flash_mode(ctrl->ops.ctx, st,
-                                               cs->strobe_armed ? FUXI_H16_FLASH_ON : FUXI_H16_FLASH_OFF);
-            }
+            cs->strobe_source[0] = buf[0x0CU];
+            cs->strobe_source[1] = buf[0x0DU];
         }
         break;
-    case FUXI_CISP_CMD_FLASH_PREFLASH_CONFIG: /* 0x0234 (24 B) */
-        if (cs != NULL && size >= 16U) {
-            const uint16_t fflags = rd_u16(buf, 0x0CU);
-            cs->flash_armed = (fflags != 0U) ? 1U : 0U;
-            if (fflags != 0U) {
-                cs->preflash_on_ts = ctrl_now_cont(ctrl);
-                if (ctrl->ops.set_flash_mode != NULL) {
-                    (void)ctrl->ops.set_flash_mode(ctrl->ops.ctx, st, FUXI_H16_FLASH_ON);
-                }
-                cs->preflash_off_ts = ctrl_now_cont(ctrl);
-            }
-        }
-        break;
-    case FUXI_CISP_CMD_FLASH_AE_METERING: /* 0x024a (100 B) */
-        if (cs != NULL) {
-            cs->flash_armed = 1U;
-        }
+    case FUXI_CISP_CMD_EXPOSURE_BRACKET_MODE: /* 0x0234 (24 B): the frames come with the still command */
+    case FUXI_CISP_CMD_FOCUS_DELTA_PARAMS:    /* 0x024a (100 B) */
         break;
 
     /* ---- Frame Rate, Crop, Zoom, OutputConfig & Still Capture ---- */
@@ -3946,6 +3926,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             const uint32_t fps_q8 = rd_u32(buf, 0x0CU);
             cs->max_fps_q8 = fps_q8 ? fps_q8 : (30U << 8);
             const uint32_t fps = (cs->max_fps_q8 + 128U) >> 8;
+            if (ctrl->ops.set_fps_limit != NULL) (void)ctrl->ops.set_fps_limit(ctrl->ops.ctx, st, cs->max_fps_q8);
             if (fps >= 60U) {
                 cs->capture_path = (uint8_t)FUXI_H16_PATH_VIDEO;
             }
@@ -4179,15 +4160,14 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
                               rd_u32(buf, 0x790U) != 1U) ? 1U : 0U;
         }
         break;
-    case FUXI_CISP_CMD_STILL_FLASH_TRIGGER: /* 0x3003 (100 B) */
+    case FUXI_CISP_CMD_STILL_DOUBLET_TRIGGER: /* 0x3003 (100 B) */
         if (cs != NULL && size >= 18U) {
             const uint16_t nframes = rd_u16(buf, 0x0CU);
-            const uint16_t flags   = rd_u16(buf, 0x0EU);
             const uint16_t tag     = rd_u16(buf, 0x10U);
             cs->capture_path         = (uint8_t)FUXI_H16_PATH_STILL;
             cs->still_pending_frames = nframes ? nframes : 1U;
             cs->still_capture_tag    = tag;
-            cs->still_use_flash      = (cs->strobe_armed || cs->flash_armed || ((flags & 1U) != 0U)) ? 1U : 0U;
+            cs->still_use_flash      = 0U;
             cs->bracketing_total     = 0U;
             cs->bracketing_idx       = 0U;
             ctrl_apply_capture_path_tuning(ctrl, ch);
@@ -4200,7 +4180,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             const uint16_t cnt     = nframes ? nframes : 1U;
             cs->capture_path         = (uint8_t)FUXI_H16_PATH_STILL;
             cs->still_pending_frames = cnt;
-            cs->still_use_flash      = (cs->strobe_armed || cs->flash_armed) ? 1U : 0U;
+            cs->still_use_flash      = 0U;
             cs->bracketing_total     = (cnt > 255U) ? 255U : (uint8_t)cnt;
             cs->bracketing_idx       = 0U;
             ctrl_apply_capture_path_tuning(ctrl, ch);
@@ -4214,18 +4194,20 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
                 const size_t off = FUXI_H16_STILL_CH_REC_OFF + (size_t)i * FUXI_H16_STILL_CH_REC_BYTES;
                 if (off + FUXI_H16_STILL_CH_REC_BYTES > size || frames > QCOM_CAM_STILL_FRAMES) break;
                 const uint32_t rec_ch = rd_u32(buf, (uint32_t)off) & 0xFFFFU;
-                if (rec_ch < FUXI_H16_MAX_CHANNELS) ctrl_begin_stills(ctrl, rec_ch, buf + off + 4U, frames);
+                if (rec_ch < FUXI_H16_MAX_CHANNELS) ctrl_begin_stills(ctrl, rec_ch, buf + off + 4U, frames, 0);
             }
         }
         break;
-    case FUXI_CISP_CMD_GROUP_STILL_BRACKET: /* 0x021c */
+    /* Whether a picture needs the flash is decided in CMCapture (0x1b0898f8c): on, or automatic and NormalizedSNR below
+     * autoFlashNormalizedSNRThreshold. H16ISP then sends 0x021c in place of 0x012a (0x24ec21ab0). */
+    case FUXI_CISP_CMD_GROUP_STILL_FLASH:   /* 0x021c */
     case FUXI_CISP_CMD_GROUP_STILL:         /* 0x012a */
         if (size >= 0x10U) {
             const uint32_t frames = rd_u16(buf, opcode == FUXI_CISP_CMD_GROUP_STILL ? 0x0EU : 0x0CU);
             const uint32_t pri    = raw_w0 & 0xFFFFU;
             const uint32_t mask   = ((raw_w0 >> 16) & 0x7FFFU) | (pri < FUXI_H16_MAX_CHANNELS ? (1U << pri) : 0U);
             for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; c++) {
-                if ((mask & (1U << c)) != 0U) ctrl_begin_stills(ctrl, c, NULL, frames);
+                if ((mask & (1U << c)) != 0U) ctrl_begin_stills(ctrl, c, NULL, frames, opcode == FUXI_CISP_CMD_GROUP_STILL_FLASH);
             }
         }
         break;
@@ -4575,7 +4557,7 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
     snap.color_bias[2]     = cs->color_bias[2];
     snap.color_bias[3]     = cs->color_bias[3];
     snap.frame_seq         = frame_seq;
-    snap.fps_q8            = md ? (md->max_fps << 8) : cs->max_fps_q8;
+    snap.fps_q8            = (md && (md->max_fps << 8) < cs->max_fps_q8) ? (md->max_fps << 8) : cs->max_fps_q8;
     snap.black_level10     = (uint32_t)qcom_cam_isp_black_level10(phys);
     snap.sphere_mode       = cs->sphere_mode;
     snap.sphere_status     = (snap.has_ois && cs->ois_mode != QCOM_CAM_OIS_MODE_OFF) ? 1U : 0U;
@@ -4594,8 +4576,6 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
     }
     snap.torch_on_ts       = cs->torch_on_ts;
     snap.torch_off_ts      = cs->torch_off_ts;
-    snap.preflash_on_ts    = cs->preflash_on_ts;
-    snap.preflash_off_ts   = cs->preflash_off_ts;
     snap.phys_sensor       = phys;
 
     /* Multi-cam frame synchronization metadata (H16ISP 0x24ebda110 / 0x24ecc1cac & CMCapture 0x1b04da780):
