@@ -1277,7 +1277,9 @@ static size_t write_linear_slots(uint8_t *buf, size_t cursor, const FuxiH16MetaS
     }
     wr_u8(s7, 0x0082U, 1U);            /* ToneCurve and BlackLevel are valid (0x24ebdf010, 0x24ebdf910) */
     wr_u8(s7, 0x0083U, (uint8_t)tone); /* ToneCurve */
-    wr_u16(s7, 0x00A8U, 0U);           /* BlackLevel of 65535: the IFE subtracts the pedestal of the sensor */
+    /* BlackLevel of 65535 in the encoded picture. The IFE subtracts the pedestal of the sensor; the sRGB encoding has
+     * one of its own. */
+    wr_u16(s7, 0x00A8U, (tone == QCOM_CAM_STILL_TONE_SRGB) ? (uint16_t)(QCOM_CAM_STILL_SRGB_PEDESTAL10 * 64U) : 0U);
     cursor += align16_sz(FUXI_H16_META_SZ_ISP);
 
     uint8_t *s8 = buf + cursor;

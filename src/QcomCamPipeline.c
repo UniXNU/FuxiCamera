@@ -1949,11 +1949,12 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     iqp.ltm_enable      = min_iq ? 0U : 1U;
     iqp.asf_enable      = min_iq ? 0U : 1U;
 
-    /* Still frame in the encoding iOS asks for (0x0a3f): the input with white balance and shading, as the square root of
-     * the light, with BT.601 full range YCbCr. The client applies the matrix and the tone curve of the metadata after
-     * its fusion (NRFV4 0x79590), so matrix, LTM, 2D LUT, CS, SCE and sharpening stay out of the picture. */
+    /* Still frame in the encoding iOS asks for (0x0a3f): the input with white balance and shading in one of the fixed
+     * curves of NRFV4 0x79590. The client applies the matrix and the tone curve of the metadata after its fusion, so
+     * matrix, LTM, 2D LUT, CS, SCE and sharpening stay out of the picture. */
+    const uint32_t curve = target->tone & QCOM_CAM_STILL_TONE_CURVE_MASK;
     const int linear = (target->is_still != 0U && !use_bps_tp10 && !min_iq &&
-                        (target->tone & QCOM_CAM_STILL_TONE_CURVE_MASK) == QCOM_CAM_STILL_TONE_SQRT &&
+                        curve != 0U &&
                         target->pixel_format == 0x34323066U /* '420f' */ && target->video_y_iova == 0ULL &&
                         (__atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE) & QCOM_CAM_IQ_STILL_TONE_MAPPED) == 0U &&
                         qcom_cam_ipe_linear_supported(hw->tp10_layout.width, hw->tp10_layout.height, target->width,
@@ -2039,7 +2040,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         uint16_t knots[257];
         const QcomCamTransfer transfer = (QcomCamTransfer)s->isp_cfg.color.transfer;
         if (linear) {
-            qcom_cam_ipe_gamma_sqrt_knots(s->sensor_id, knots);
+            qcom_cam_ipe_tone_knots(s->sensor_id, curve, knots);
         } else if (transfer != QCOM_CAM_TRANSFER_SDR ||
             (__atomic_load_n(&p->dbg_iq, __ATOMIC_ACQUIRE) & QCOM_CAM_IQ_GAMMA10) != 0U) {
             qcom_cam_isp_gamma_knots(s->sensor_id, transfer, s->ae.lux_idx, knots);
@@ -2079,7 +2080,9 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
             qcom_cam_isp_ccm_q13(s->sensor_id, (QcomCamGamut)s->isp_cfg.color.gamut, s->ae.lux_idx, cct, m13);
             qcom_cam_isp_cv12_regs(s->sensor_id, (QcomCamYcc)s->isp_cfg.color.ycc, s->ae.lux_idx, cct,
                                    &pst0[QCOM_CAM_IPE_PST0_CV12_WORD + 2U]);
-        } /* else the captured CV12 block as it is, which is BT.601 full range */
+        } else {
+            qcom_cam_ipe_tone_cv12(curve, &pst0[QCOM_CAM_IPE_PST0_CV12_WORD + 2U]);
+        }
         qcom_cam_ipe_pack_cc141_q7(m13, &pst0[QCOM_CAM_IPE_PST0_CC141_WORD + 2U]);
     }
     memcpy(bl_va + 0x0A00U, kFuxiIpePst2,  sizeof(kFuxiIpePst2));
@@ -2595,13 +2598,13 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
 
     hw->inflight_ipe[if_slot]             = *target;
     hw->inflight_ipe[if_slot].sof_qtimer  = sof_ticks;
-    hw->inflight_ipe[if_slot].tone        = linear ? QCOM_CAM_STILL_TONE_SQRT : 0U;
+    hw->inflight_ipe[if_slot].tone        = linear ? (uint8_t)curve : 0U;
     hw->inflight_ipe[if_slot].gamut       = (uint8_t)s->isp_cfg.color.gamut;
     hw->inflight_ipe[if_slot].lux_idx     = (uint16_t)s->ae.lux_idx;
     hw->inflight_ipe[if_slot].cct_k       = (uint16_t)(s->awb.cct_k ? s->awb.cct_k : 5000U);
     if (target->is_still != 0U) {
         hw->still_tone_req = target->tone;
-        hw->still_tone_out = linear ? (anr_off ? (QCOM_CAM_STILL_TONE_SQRT | QCOM_CAM_STILL_TONE_NR_OFF) : QCOM_CAM_STILL_TONE_SQRT) : 0U;
+        hw->still_tone_out = linear ? (uint8_t)(curve | (anr_off ? QCOM_CAM_STILL_TONE_NR_OFF : 0U)) : 0U;
         hw->still_linear  += linear ? 1U : 0U;
     }
     hw->inflight_ipe_scratch[if_slot]     = is_scratch ? 1U : 0U;

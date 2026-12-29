@@ -2501,7 +2501,52 @@ int qcom_cam_ipe_linear_supported(uint32_t in_w, uint32_t in_h, uint32_t out_w, 
     return (ipe_find_linear_stripes(in_w, in_h, out_w, out_h, format, 0U) != NULL) ? 1 : 0;
 }
 
-void qcom_cam_ipe_gamma_sqrt_knots(QcomCamSensorId sensor_id, uint16_t out_knots[257])
+/* Fixed point with 30 fraction bits, 0..1 */
+static uint32_t ipe_mul_q30(uint32_t a, uint32_t b)
+{
+    return (uint32_t)(((uint64_t)a * b + (1ULL << 29)) >> 30);
+}
+
+static uint32_t ipe_pow_q30(uint32_t v, uint32_t n)
+{
+    uint32_t r = 1U << 30;
+    while (n-- != 0U) r = ipe_mul_q30(r, v);
+    return r;
+}
+
+/* v to the power num / (4 x den) */
+static uint32_t ipe_pow_frac_q30(uint32_t v, uint32_t num, uint32_t den)
+{
+    const uint32_t root4 = (uint32_t)ipe_isqrt64(ipe_isqrt64((uint64_t)v << 30) << 30);
+    const uint32_t want  = ipe_pow_q30(root4, num);
+    uint32_t lo = 0U, hi = 1U << 30;
+    while (hi - lo > 1U) {
+        const uint32_t mid = (lo + hi) / 2U;
+        if (ipe_pow_q30(mid, den) <= want) lo = mid; else hi = mid;
+    }
+    return hi;
+}
+
+/* The three encodings of NRFV4 0x79590, 0..1 to 0..1 */
+static uint32_t ipe_tone_encode_q30(uint32_t curve, uint32_t light)
+{
+    const uint32_t one = 1U << 30;
+    uint64_t v = light;
+    if (curve == QCOM_CAM_STILL_TONE_SQRT) return (uint32_t)ipe_isqrt64(v << 30); /* 0x2be8c16c0 */
+    if (curve == QCOM_CAM_STILL_TONE_BT709) {
+        /* 0x2be9c1850: 4.5 x up to 0.018, then 1.099 x^0.45 - 0.099 */
+        if (light < 19327353U) return (uint32_t)((v * 9U) / 2U);
+        return (uint32_t)((((uint64_t)ipe_pow_frac_q30(light, 9U, 5U) * 1099U) / 1000U) - 106300441U);
+    }
+    /* 0x2be9c1800: 12.92 x up to 0.0031308, then 1.055 x^(1/2.4) - 0.055. NRFV4 multiplies the decoded light by
+     * 0.991124 (0x79cac). */
+    v = (v * 1000000U) / 991124U;
+    if (v >= one) return one;
+    if (v < 3361671U) return (uint32_t)((v * 1292U) / 100U);
+    return (uint32_t)((((uint64_t)ipe_pow_frac_q30((uint32_t)v, 5U, 3U) * 1055U) / 1000U) - 59055800U);
+}
+
+void qcom_cam_ipe_tone_knots(QcomCamSensorId sensor_id, uint32_t curve, uint16_t out_knots[257])
 {
     uint32_t lut[IFE780_GAMMA151_ENTRIES];
     if (!out_knots) return;
@@ -2523,13 +2568,22 @@ void qcom_cam_ipe_gamma_sqrt_knots(QcomCamSensorId sensor_id, uint16_t out_knots
             if (y0 > code) hi = i << 16;
             else if (y1 > code) hi = (i << 16) + (uint32_t)(((uint64_t)(code - y0) << 16) / (y1 - y0));
         }
-        const uint64_t light_q24 = (k == 0U) ? 0ULL : (((uint64_t)lo + hi) / 2U); /* 1.0 = 256 << 16 */
-        /* 1023 x sqrt(light), rounded */
-        const uint32_t v = ((uint32_t)ipe_isqrt64((light_q24 * 1023ULL * 1023ULL) >> 22) + 1U) / 2U;
+        const uint32_t light = (k == 0U) ? 0U : ((lo + hi) / 2U) << 6;
+        const uint32_t v = (uint32_t)(((uint64_t)ipe_tone_encode_q30(curve, light) * 1023U + (1ULL << 29)) >> 30);
         out_knots[k] = (uint16_t)((v > 1023U) ? 1023U : v);
     }
     #undef IFE_LO
     #undef IFE_HI
+}
+
+void qcom_cam_ipe_tone_cv12(uint32_t curve, uint32_t regs[9])
+{
+    if (!regs || curve != QCOM_CAM_STILL_TONE_SRGB) return;
+    /* Inverse of the matrix at NRFV4 0x2be9c1820: Y = 132 / 1024 + 0.869754 (0.299 R + 0.587 G + 0.114 B) in Q8, Cb and
+     * Cr as in the full range block */
+    regs[0] = QCOM_CAM_STILL_SRGB_PEDESTAL10 << 21;
+    regs[1] = 67U | (131U << 16);
+    regs[2] = 25U;
 }
 
 static int ipe_unpack_still_stripes(const QcomCamStripingCfg *cfg, const QcomCamIpeStillStripes *t,

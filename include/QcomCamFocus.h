@@ -329,6 +329,9 @@ typedef struct QcomCamAePending {
  * the multi-band noise reduction they ask for (+0x18 = 2, 0x24ec245ac) */
 #define QCOM_CAM_STILL_TONE_CURVE_MASK 0x03U /* 0: tone mapped, 1: square root of the linear light, 2: BT.709, 3: sRGB */
 #define QCOM_CAM_STILL_TONE_SQRT       1U
+#define QCOM_CAM_STILL_TONE_BT709      2U
+#define QCOM_CAM_STILL_TONE_SRGB       3U
+#define QCOM_CAM_STILL_SRGB_PEDESTAL10 132U  /* Black of the sRGB encoding in Y, of 1024: 0.128908 = 8448 / 65535 (NRFV4) */
 #define QCOM_CAM_STILL_TONE_NR_OFF     0x80U
 
 typedef struct QcomCamStillFrame {
