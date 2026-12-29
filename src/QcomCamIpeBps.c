@@ -812,6 +812,24 @@ uint16_t qcom_cam_ipe_asf_comp_pct(QcomCamSensorId sensor_id)
     return kFuxiAsfCompPct[idx];
 }
 
+/* IPE CC141 register block 0x15768..0x1578C as the official packets fill it: Q7 coefficients (Q_FACTOR 0) in
+ * column order [GG BG] [RG] [GB BB] [RB] [GR BR] [RR], then zero offsets and Q_FACTOR. */
+void qcom_cam_ipe_pack_cc141_q7(const int16_t ccm_q13[9], uint32_t out_regs[10])
+{
+    uint32_t q7[9];
+    for (uint32_t k = 0U; k < 9U; k++) {
+        const int32_t v = ccm_q13[k];
+        q7[k] = (uint32_t)((v >= 0) ? ((v + 32) / 64) : -((32 - v) / 64)) & 0xFFFU;
+    }
+    for (uint32_t k = 0U; k < 10U; k++) out_regs[k] = 0U;
+    out_regs[0] = q7[4] | (q7[7] << 16);
+    out_regs[1] = q7[1];
+    out_regs[2] = q7[5] | (q7[8] << 16);
+    out_regs[3] = q7[2];
+    out_regs[4] = q7[3] | (q7[6] << 16);
+    out_regs[5] = q7[0];
+}
+
 void qcom_cam_ipe_compile_cc14(const int16_t ccm_rgb_q10[9], uint32_t *out_q_factor, uint32_t out_regs[5])
 {
     /* Hardware CC 1.4.1 consumes row-major GBR (NOT RGB!) with dynamic Q_FACTOR in {0..3}

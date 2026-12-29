@@ -21,6 +21,7 @@
 #include "QcomCamIsp.h"
 #include "QcomCamFocus.h"
 #include "QcomCamChromatixTables.h"
+#include "QcomCamColorTables.h"
 
 /* ---- Pure-integer utility helpers (zero float/double/NEON) ---- */
 
@@ -60,8 +61,9 @@ static inline uint32_t clamp_u32(uint32_t v, uint32_t lo, uint32_t hi)
 static inline uint32_t isqrt_u64(uint64_t n)
 {
     if (n == 0ULL) return 0U;
-    uint64_t x = n;
-    uint64_t y = (x + 1ULL) >> 1;
+    /* First guess: the power of two just above sqrt(n) */
+    uint64_t x = 1ULL << ((65U - (uint32_t)__builtin_clzll(n)) >> 1);
+    uint64_t y = (x + n / x) >> 1;
     while (y < x) {
         x = y;
         y = (x + n / x) >> 1;
@@ -197,42 +199,46 @@ const uint8_t *qcom_cam_isp_sensor_gamma_lut(QcomCamSensorId id)
     return kChromatixGamma[sensor_idx(id)];
 }
 
+uint32_t qcom_cam_isp_bls12_threshold14(QcomCamSensorId id)
+{
+    return kChromatixBls[sensor_idx(id)].bls12_ceiling_14b;
+}
+
+/* Demux141Setting::CalculateHWSetting (camera.qcom.so 0x1020650..0x10206cc): offset = tuned value + bls12
+ * threshold / 16, in 14-bit units. demuxblklevel14 is the part above that threshold (64..71 on the three rear
+ * sensors with 15360, 2 on OV32C with 16352), so every sensor ends near 1024 = 64 in 10-bit units. */
+void qcom_cam_isp_black_level14(QcomCamSensorId id, uint32_t analog_gain_q8, uint16_t out_ch14[4])
+{
+    if (!out_ch14) return;
+    const QcomCamChromatixBlsTable *tbl = &kChromatixBls[sensor_idx(id)];
+    uint32_t i0 = 0U, i1 = 0U, num = 0U, den = 1U;
+    for (uint32_t i = 0U; i < tbl->tier_count; i++) {
+        i0 = i1 = i;
+        if (analog_gain_q8 <= tbl->tiers[i].gain_q8) {
+            if (i > 0U) {
+                i0  = i - 1U;
+                num = analog_gain_q8 - tbl->tiers[i0].gain_q8;
+                den = tbl->tiers[i].gain_q8 - tbl->tiers[i0].gain_q8;
+            }
+            break;
+        }
+    }
+    for (uint32_t c = 0U; c < 4U; c++) {
+        const uint32_t v0 = tbl->tiers[i0].ch14[c];
+        const uint32_t v1 = tbl->tiers[i1].ch14[c];
+        const uint32_t v  = (v0 * (den - num) + v1 * num + (den >> 1)) / den;
+        out_ch14[c] = (uint16_t)(v + (uint32_t)tbl->bls12_ceiling_14b / 16U);
+    }
+}
+
+/* Sensor black level in 10-bit units, R, Gr, Gb, B. */
 void qcom_cam_isp_black_level_for_gain(QcomCamSensorId id, uint32_t analog_gain_q8,
                                        uint16_t out_ch10[4])
 {
     if (!out_ch10) return;
-    const QcomCamChromatixBlsTable *tbl = &kChromatixBls[sensor_idx(id)];
-    const uint32_t n = tbl->tier_count;
-    if (n == 0U) {
-        out_ch10[0] = out_ch10[1] = out_ch10[2] = out_ch10[3] = 64U;
-        return;
-    }
-    if (analog_gain_q8 <= tbl->tiers[0].gain_q8 || n == 1U) {
-        for (uint32_t c = 0U; c < 4U; c++) out_ch10[c] = tbl->tiers[0].ch10[c];
-        return;
-    }
-    if (analog_gain_q8 >= tbl->tiers[n - 1U].gain_q8) {
-        for (uint32_t c = 0U; c < 4U; c++) out_ch10[c] = tbl->tiers[n - 1U].ch10[c];
-        return;
-    }
-    for (uint32_t i = 0U; i + 1U < n; i++) {
-        const uint32_t g0 = tbl->tiers[i].gain_q8;
-        const uint32_t g1 = tbl->tiers[i + 1U].gain_q8;
-        if (analog_gain_q8 >= g0 && analog_gain_q8 <= g1 && g1 > g0) {
-            const uint32_t num = analog_gain_q8 - g0;
-            const uint32_t den = g1 - g0;
-            for (uint32_t c = 0U; c < 4U; c++) {
-                const int32_t v0 = (int32_t)tbl->tiers[i].ch10[c];
-                const int32_t v1 = (int32_t)tbl->tiers[i + 1U].ch10[c];
-                const int32_t delta = (v1 - v0) * (int32_t)num;
-                const int32_t rnd = (delta >= 0) ? ((delta + (int32_t)(den >> 1)) / (int32_t)den)
-                                                 : ((delta - (int32_t)(den >> 1)) / (int32_t)den);
-                out_ch10[c] = (uint16_t)clamp_i32(v0 + rnd, 0, 255);
-            }
-            return;
-        }
-    }
-    for (uint32_t c = 0U; c < 4U; c++) out_ch10[c] = tbl->tiers[0].ch10[c];
+    uint16_t ch14[4];
+    qcom_cam_isp_black_level14(id, analog_gain_q8, ch14);
+    for (uint32_t c = 0U; c < 4U; c++) out_ch10[c] = (uint16_t)(((uint32_t)ch14[c] + 8U) >> 4);
 }
 
 uint16_t qcom_cam_isp_black_level10(QcomCamSensorId id)
@@ -627,50 +633,133 @@ size_t qcom_cam_bgra_bytes(uint32_t width, uint32_t height)
     return (size_t)width * (size_t)height * 4U;
 }
 
+/* ---- Chromatix trigger interpolation (camera.qcom.so IQSettingUtils 0xfc7010) ---- */
+
+typedef struct TrigSel {
+    uint8_t  i0;
+    uint8_t  i1;
+    uint32_t w1_q16; /* weight of i1; i0 has 65536 - w1_q16 */
+} TrigSel;
+
+/* Each element starts with its int16/uint16 [lo, hi] range. Inside a range the node applies alone, between two
+ * ranges the weight grows linearly from the end of the first to the start of the second. */
+static TrigSel trig_select(const void *nodes, size_t stride, uint32_t count, int32_t v, int is_signed)
+{
+    TrigSel sel = { 0U, 0U, 0U };
+    int32_t prev_hi = 0;
+    for (uint32_t i = 0U; i < count; i++) {
+        const uint16_t *r = (const uint16_t *)(const void *)((const uint8_t *)nodes + (size_t)i * stride);
+        const int32_t lo = is_signed ? (int32_t)(int16_t)r[0] : (int32_t)r[0];
+        const int32_t hi = is_signed ? (int32_t)(int16_t)r[1] : (int32_t)r[1];
+        sel.i0 = sel.i1 = (uint8_t)i;
+        if (v < lo && i > 0U) {
+            sel.i0     = (uint8_t)(i - 1U);
+            sel.w1_q16 = ((uint32_t)(v - prev_hi) << 16) / (uint32_t)(lo - prev_hi);
+            return sel;
+        }
+        if (v <= hi) return sel;
+        prev_hi = hi;
+    }
+    return sel;
+}
+
+static inline uint32_t trig_lerp_u32(uint32_t a, uint32_t b, uint32_t w1_q16)
+{
+    return (uint32_t)(((uint64_t)a * (65536U - w1_q16) + (uint64_t)b * w1_q16 + 32768ULL) >> 16);
+}
+
+/* ---- LSC 4.2.1: tuned mesh x golden module / this module ---- */
+
+/* LSC421Interpolation::RunInterpolation (camera.qcom.so 0x149bb40):
+ *   gain[ch][node] = lsc42(lux, cct)[ch][node] * lscgolden42[ch][node] / eeprom[ch][node]
+ * Output is Q16 over the full field of the sensor mode group, readout order, R, Gr, Gb, B. */
+int qcom_cam_isp_lsc42_mesh(QcomCamSensorId id, uint32_t official_mode, const struct QcomCamLscCal *cal,
+                            uint32_t lux_idx, uint32_t cct_k, uint32_t out_q16[4][FUXI_EEPROM_LSC_NODES])
+{
+    if (!out_q16) return -1;
+    uint32_t set_idx = 0U;
+    uint32_t eep_idx = 0U;
+    switch (id) {
+    case QCOM_CAM_REAR_MAIN:
+        if (official_mode == 2U) set_idx = 1U;
+        else if (official_mode >= 3U && official_mode <= 5U) set_idx = 2U;
+        else if (official_mode == 9U || official_mode == 12U) set_idx = 3U;
+        /* EEPROMDriverData EnableMode of fuxi_semco_imx800_wide.bin: sensor modes 2, 3, 5, 9, 12 */
+        eep_idx = (official_mode == 2U || official_mode == 3U || official_mode == 5U ||
+                   official_mode == 9U || official_mode == 12U) ? 1U : 0U;
+        break;
+    case QCOM_CAM_FRONT:      set_idx = 4U; break;
+    case QCOM_CAM_REAR_ULTRA: set_idx = 5U; break;
+    case QCOM_CAM_REAR_TELE:  set_idx = 6U; break;
+    default: return -1;
+    }
+
+    const QcomCamLscSet *set = &kLsc42Sets[set_idx];
+    const TrigSel lt = trig_select(set->lux, sizeof(set->lux[0]), set->count, (int32_t)lux_idx, 0);
+    const QcomCamLscLuxTier *l0 = &set->lux[lt.i0];
+    const QcomCamLscLuxTier *l1 = &set->lux[lt.i1];
+    const TrigSel c0 = trig_select(l0->cct, sizeof(l0->cct[0]), l0->count, (int32_t)cct_k, 0);
+    const TrigSel c1 = trig_select(l1->cct, sizeof(l1->cct[0]), l1->count, (int32_t)cct_k, 0);
+    const uint16_t (*golden)[FUXI_EEPROM_LSC_NODES] = kLscGolden42[set->golden];
+    const int has_cal = (cal != NULL && cal->valid[eep_idx] != 0U) ? 1 : 0;
+
+    for (uint32_t ch = 0U; ch < 4U; ch++) {
+        const uint16_t *m00 = kLsc42Mesh[l0->cct[c0.i0].idx][ch];
+        const uint16_t *m01 = kLsc42Mesh[l0->cct[c0.i1].idx][ch];
+        const uint16_t *m10 = kLsc42Mesh[l1->cct[c1.i0].idx][ch];
+        const uint16_t *m11 = kLsc42Mesh[l1->cct[c1.i1].idx][ch];
+        for (uint32_t i = 0U; i < FUXI_EEPROM_LSC_NODES; i++) {
+            const uint32_t a = trig_lerp_u32((uint32_t)m00[i] << 4, (uint32_t)m01[i] << 4, c0.w1_q16);
+            const uint32_t b = trig_lerp_u32((uint32_t)m10[i] << 4, (uint32_t)m11[i] << 4, c1.w1_q16);
+            uint64_t g = (uint64_t)trig_lerp_u32(a, b, lt.w1_q16);
+            if (has_cal) {
+                const uint32_t mod = cal->mesh[eep_idx][ch][i];
+                g = (g * (uint64_t)golden[ch][i] + (uint64_t)(mod >> 1)) / (uint64_t)mod;
+            }
+            out_q16[ch][i] = (g > 0xFFFFFFULL) ? 0xFFFFFFU : (uint32_t)g;
+        }
+    }
+    return 0;
+}
+
 /* ---- Planckian Locus Projection, CCT, & 5-CCT CCM Interpolation ---- */
 
+/* CCT and signed distance (Q12, positive on the green side) of an R/G, B/G point to the reference locus. */
 static void project_onto_refpts(QcomCamSensorId id, uint32_t rg_q10, uint32_t bg_q10,
-                                uint32_t *out_cct_k, int32_t *out_d_perp_q10)
+                                uint32_t *out_cct_k, int32_t *out_d_perp_q12)
 {
     const QcomCamRefPt *pts = kChromatixRefPts[sensor_idx(id)];
     uint64_t best_d2 = ~0ULL;
-    uint32_t best_cct = 5000U;
-    int32_t  best_dperp = 0;
+    uint32_t best_i = 0U, best_t = 0U;
+    int      best_neg = 0;
 
-    for (uint32_t i = 0U; i < 9U; i++) {
-        const int32_t x0 = (int32_t)pts[i].rg_q10;
-        const int32_t y0 = (int32_t)pts[i].bg_q10;
-        const int32_t x1 = (int32_t)pts[i + 1U].rg_q10;
-        const int32_t y1 = (int32_t)pts[i + 1U].bg_q10;
-        const int32_t dx = x1 - x0;
-        const int32_t dy = y1 - y0;
-        const int64_t len2 = (int64_t)dx * dx + (int64_t)dy * dy;
-        if (len2 <= 0) continue;
-
-        const int64_t vx = (int64_t)rg_q10 - x0;
-        const int64_t vy = (int64_t)bg_q10 - y0;
-        int64_t t_q8 = ((vx * dx + vy * dy) * 256LL) / len2;
-        if (t_q8 < 0)   t_q8 = 0;
-        if (t_q8 > 256) t_q8 = 256;
-
-        const int32_t px = x0 + (int32_t)((dx * t_q8 + 128LL) >> 8);
-        const int32_t py = y0 + (int32_t)((dy * t_q8 + 128LL) >> 8);
-        const int64_t ex = (int64_t)rg_q10 - px;
-        const int64_t ey = (int64_t)bg_q10 - py;
-        const uint64_t d2 = (uint64_t)(ex * ex + ey * ey);
-
+    for (uint32_t i = 0U; i + 1U < CHROMATIX_LOCUS_PTS; i++) {
+        const int32_t dx = (int32_t)pts[i + 1U].rg_q10 - (int32_t)pts[i].rg_q10;
+        const int32_t dy = (int32_t)pts[i + 1U].bg_q10 - (int32_t)pts[i].bg_q10;
+        const int32_t vx = (int32_t)rg_q10 - (int32_t)pts[i].rg_q10;
+        const int32_t vy = (int32_t)bg_q10 - (int32_t)pts[i].bg_q10;
+        const int32_t len2 = dx * dx + dy * dy;
+        const int32_t dot  = clamp_i32(vx * dx + vy * dy, 0, len2);
+        const int32_t t    = (int32_t)(((int64_t)dot << 12) / len2);
+        const int64_t ex   = (int64_t)vx * 4096 - (int64_t)dx * t;
+        const int64_t ey   = (int64_t)vy * 4096 - (int64_t)dy * t;
+        const uint64_t d2  = (uint64_t)(ex * ex + ey * ey);
         if (d2 < best_d2) {
-            best_d2 = d2;
-            const int32_t c0 = (int32_t)pts[i].cct_k;
-            const int32_t c1 = (int32_t)pts[i + 1U].cct_k;
-            best_cct = (uint32_t)(c0 + (int32_t)(((c1 - c0) * t_q8) >> 8));
-            const int64_t cross = vx * dy - vy * dx;
-            const uint32_t dist = isqrt_u64(d2);
-            best_dperp = (cross >= 0) ? (int32_t)dist : -(int32_t)dist;
+            best_d2  = d2;
+            best_i   = i;
+            best_t   = (uint32_t)t;
+            best_neg = (vx * dy - vy * dx) < 0;
         }
     }
-    if (out_cct_k)      *out_cct_k      = best_cct;
-    if (out_d_perp_q10) *out_d_perp_q10 = best_dperp;
+    if (out_cct_k) {
+        const uint32_t m0 = 16000000U / pts[best_i].cct_k;
+        const uint32_t m1 = 16000000U / pts[best_i + 1U].cct_k;
+        *out_cct_k = 16000000U / (m0 + (((m1 - m0) * best_t) >> 12));
+    }
+    if (out_d_perp_q12) {
+        const int32_t d = (int32_t)(isqrt_u64(best_d2) >> 10);
+        *out_d_perp_q12 = best_neg ? -d : d;
+    }
 }
 
 uint32_t qcom_cam_isp_estimate_cct(QcomCamSensorId id, uint32_t rg_q10, uint32_t bg_q10)
@@ -684,31 +773,17 @@ void qcom_cam_isp_wb_gains_for_cct(QcomCamSensorId id, uint32_t cct_k,
                                    uint32_t *out_rg_gain_q8, uint32_t *out_bg_gain_q8)
 {
     const QcomCamRefPt *pts = kChromatixRefPts[sensor_idx(id)];
-    uint32_t rg_q10, bg_q10;
-
-    if (cct_k >= pts[0].cct_k) {
-        rg_q10 = pts[0].rg_q10;
-        bg_q10 = pts[0].bg_q10;
-    } else if (cct_k <= pts[9].cct_k) {
-        rg_q10 = pts[9].rg_q10;
-        bg_q10 = pts[9].bg_q10;
-    } else {
-        rg_q10 = pts[3].rg_q10;
-        bg_q10 = pts[3].bg_q10;
-        for (uint32_t i = 0U; i < 9U; i++) {
-            const uint32_t c_hi = pts[i].cct_k;
-            const uint32_t c_lo = pts[i + 1U].cct_k;
-            if (cct_k <= c_hi && cct_k >= c_lo && c_hi > c_lo) {
-                const uint32_t num = c_hi - cct_k;
-                const uint32_t den = c_hi - c_lo;
-                rg_q10 = (uint32_t)((int32_t)pts[i].rg_q10 +
-                    (((int32_t)pts[i + 1U].rg_q10 - (int32_t)pts[i].rg_q10) * (int32_t)num) / (int32_t)den);
-                bg_q10 = (uint32_t)((int32_t)pts[i].bg_q10 +
-                    (((int32_t)pts[i + 1U].bg_q10 - (int32_t)pts[i].bg_q10) * (int32_t)num) / (int32_t)den);
-                break;
-            }
-        }
-    }
+    const uint32_t cct = clamp_u32(cct_k, pts[CHROMATIX_LOCUS_PTS - 1U].cct_k, pts[0].cct_k);
+    uint32_t i = 0U;
+    while (i + 2U < CHROMATIX_LOCUS_PTS && cct < pts[i + 1U].cct_k) i++;
+    const int32_t m   = (int32_t)(16000000U / cct);
+    const int32_t m0  = (int32_t)(16000000U / pts[i].cct_k);
+    const int32_t m1  = (int32_t)(16000000U / pts[i + 1U].cct_k);
+    const int32_t num = clamp_i32(m - m0, 0, m1 - m0);
+    uint32_t rg_q10 = (uint32_t)((int32_t)pts[i].rg_q10 +
+        (((int32_t)pts[i + 1U].rg_q10 - (int32_t)pts[i].rg_q10) * num) / (m1 - m0));
+    uint32_t bg_q10 = (uint32_t)((int32_t)pts[i].bg_q10 +
+        (((int32_t)pts[i + 1U].bg_q10 - (int32_t)pts[i].bg_q10) * num) / (m1 - m0));
 
     if (rg_q10 < 128U) rg_q10 = 128U;
     if (bg_q10 < 128U) bg_q10 = 128U;
@@ -764,87 +839,95 @@ void qcom_cam_isp_interp_ccm_q12(QcomCamSensorId id, uint32_t cct_k, int16_t out
     }
 }
 
-/* ---- Multi-Zone 64x48 Chromatix AWB Weight Evaluators ---- */
-
-static uint32_t awb_eval_illu_weight_q8(QcomCamSensorId id, uint32_t lux_idx, uint32_t cct_k)
+/* cc14_ipe_v2 matrix for the lux index and CCT, Q13, row-major RGB. The captured IPE packets (0x15768) hold the
+ * IMX800 245..335 / 4700..5300 K node and the OV13B10 239..349 / 3600..4300 K node of these tables. */
+void qcom_cam_isp_ccm_q13(QcomCamSensorId id, uint32_t lux_idx, uint32_t cct_k, int16_t out_ccm_q13[9])
 {
-    const QcomCamAwbIlluTier *tiers = kChromatixAwbIllu[sensor_idx(id)];
-    /* Pick closest of the 3 lux tiers (0=Outdoor, 1=Indoor, 2=LowLight) */
-    uint32_t ti = 1U;
-    if (lux_idx <= tiers[0].lux_hi + 40U) ti = 0U;
-    else if (lux_idx >= tiers[2].lux_lo - 40U) ti = 2U;
-
-    const QcomCamAwbIlluTier *t = &tiers[ti];
-    if (t->pt_count == 0U) return 128U;
-    for (uint32_t i = 0U; i < t->pt_count; i++) {
-        if (cct_k >= t->pts[i].cct_lo && cct_k <= t->pts[i].cct_hi) {
-            return t->pts[i].weight_q8;
-        }
-        if (i + 1U < t->pt_count && cct_k > t->pts[i].cct_hi && cct_k < t->pts[i + 1U].cct_lo) {
-            const uint32_t num = cct_k - t->pts[i].cct_hi;
-            const uint32_t den = t->pts[i + 1U].cct_lo - t->pts[i].cct_hi;
-            const int32_t w0 = (int32_t)t->pts[i].weight_q8;
-            const int32_t w1 = (int32_t)t->pts[i + 1U].weight_q8;
-            return (uint32_t)clamp_i32(w0 + ((w1 - w0) * (int32_t)num) / (int32_t)den, 0, 256);
-        }
+    if (!out_ccm_q13) return;
+    const QcomCamCcmSet *set = &kCc14Sets[sensor_idx(id)];
+    const TrigSel lt = trig_select(set->lux, sizeof(set->lux[0]), set->count, (int32_t)lux_idx, 0);
+    const QcomCamCcmLuxTier *l0 = &set->lux[lt.i0];
+    const QcomCamCcmLuxTier *l1 = &set->lux[lt.i1];
+    const TrigSel c0 = trig_select(l0->cct, sizeof(l0->cct[0]), l0->count, (int32_t)cct_k, 0);
+    const TrigSel c1 = trig_select(l1->cct, sizeof(l1->cct[0]), l1->count, (int32_t)cct_k, 0);
+    const int64_t wl = (int64_t)lt.w1_q16;
+    const int64_t w0 = (int64_t)c0.w1_q16;
+    const int64_t w1 = (int64_t)c1.w1_q16;
+    for (uint32_t k = 0U; k < 9U; k++) {
+        const int64_t a = l0->cct[c0.i0].m[k] * (65536 - w0) + l0->cct[c0.i1].m[k] * w0;
+        const int64_t b = l1->cct[c1.i0].m[k] * (65536 - w1) + l1->cct[c1.i1].m[k] * w1;
+        out_ccm_q13[k] = (int16_t)(((a / 256) * (65536 - wl) + (b / 256) * wl + (1LL << 23)) >> 24);
     }
-    if (cct_k < t->pts[0].cct_lo) return t->pts[0].weight_q8;
-    return t->pts[t->pt_count - 1U].weight_q8;
 }
 
-static uint32_t awb_eval_dist_weight_q8(QcomCamSensorId id, uint32_t lux_idx,
-                                        uint32_t cct_k, int32_t d_perp_q10)
+/* Same matrix in Q10 with every row adding up to 1024, and in Q12 for the iOS metadata. */
+static void awb_update_ccm(QcomCamAwbState *awb, QcomCamSensorId sid)
 {
-    const QcomCamAwbDistTable *tbl = &kChromatixAwbDist[sensor_idx(id)];
-    if (tbl->tier_count == 0U) return (isp_iabs32(d_perp_q10) <= 80) ? 256U : 0U;
+    int16_t m13[9];
+    qcom_cam_isp_ccm_q13(sid, awb->lux_idx, awb->cct_k, m13);
+    for (uint32_t r = 0U; r < 3U; r++) {
+        int32_t sum = 0;
+        for (uint32_t c = 0U; c < 3U; c++) {
+            awb->ccm_q10[r * 3U + c] = (int16_t)(((int32_t)m13[r * 3U + c] + 4) >> 3);
+            sum += (int32_t)awb->ccm_q10[r * 3U + c];
+        }
+        awb->ccm_q10[r * 4U] = (int16_t)((int32_t)awb->ccm_q10[r * 4U] + (1024 - sum));
+    }
+    for (uint32_t k = 0U; k < 9U; k++) awb->ccm_q12[k] = (int16_t)((int32_t)awb->ccm_q10[k] * 4);
+}
 
-    uint32_t ti = 0U;
-    uint32_t best_d = 0xFFFFFFFFU;
-    for (uint32_t i = 0U; i < tbl->tier_count; i++) {
-        uint32_t d = 0U;
-        if (lux_idx < tbl->tiers[i].lux_lo) d = tbl->tiers[i].lux_lo - lux_idx;
-        else if (lux_idx > tbl->tiers[i].lux_hi) d = lux_idx - tbl->tiers[i].lux_hi;
-        if (d < best_d) {
-            best_d = d;
-            ti = i;
-        }
-    }
-    const QcomCamAwbDistTier *tier = &tbl->tiers[ti];
-    if (tier->band_count == 0U) return 0U;
+/* ---- Chromatix AWB weights of one statistics cell ---- */
 
-    /* Select highest matching CCT band (band 0 is <1500K reject; higher bands are daylight corridor) */
-    uint32_t bi = tier->band_count - 1U;
-    for (uint32_t b = 0U; b < tier->band_count; b++) {
-        if (cct_k <= tier->bands[b].cct_hi) {
-            bi = b;
-            break;
-        }
-    }
-    const QcomCamAwbDistBand *band = &tier->bands[bi];
-    /* For daylight CCT > 3800K, widen symmetric corridor per spec §2.8.4 ([-0.060,+0.070]->1.0, 0.100->0) */
-    if (cct_k >= 3800U && band->cct_hi < 3800U) {
-        const int32_t ad = isp_iabs32(d_perp_q10);
-        if (d_perp_q10 >= -61 && d_perp_q10 <= 72) return 256U;
-        if (ad <= 94) return 128U;
-        if (ad <= 104) return (uint32_t)((104 - ad) * 12);
-        return 0U;
-    }
+void qcom_cam_isp_awb_weight_begin(QcomCamAwbWeightCtx *ctx, QcomCamSensorId id, uint32_t lux_idx)
+{
+    if (!ctx) return;
+    const QcomCamAwbDistSet *ds = &kSfDistSets[sensor_idx(id)];
+    const QcomCamAwbIlluSet *is = &kSfIlluSets[sensor_idx(id)];
+    const TrigSel d = trig_select(ds->lux, sizeof(ds->lux[0]), ds->count, (int32_t)lux_idx, 0);
+    const TrigSel l = trig_select(is->lux, sizeof(is->lux[0]), is->count, (int32_t)lux_idx, 0);
+    ctx->id          = id;
+    ctx->dist_i[0]   = d.i0;
+    ctx->dist_i[1]   = d.i1;
+    ctx->illu_i[0]   = l.i0;
+    ctx->illu_i[1]   = l.i1;
+    ctx->dist_w1_q16 = d.w1_q16;
+    ctx->illu_w1_q16 = l.w1_q16;
+}
 
-    for (uint32_t p = 0U; p < 5U; p++) {
-        const int32_t lo = band->pts[p].d_lo_q10;
-        const int32_t hi = band->pts[p].d_hi_q10;
-        if (d_perp_q10 >= lo && d_perp_q10 <= hi) {
-            return band->pts[p].weight_q8;
-        }
-        if (p + 1U < 5U && d_perp_q10 > hi && d_perp_q10 < band->pts[p + 1U].d_lo_q10) {
-            const int32_t num = d_perp_q10 - hi;
-            const int32_t den = band->pts[p + 1U].d_lo_q10 - hi;
-            const int32_t w0 = (int32_t)band->pts[p].weight_q8;
-            const int32_t w1 = (int32_t)band->pts[p + 1U].weight_q8;
-            return (uint32_t)clamp_i32(w0 + ((w1 - w0) * num) / den, 0, 256);
-        }
+/* SFDistWVV1(lux, CCT, distance) * SFIlluWVV1(lux, CCT), Q12, for an R/G, B/G point in golden module space. */
+uint32_t qcom_cam_isp_awb_cell_weight_q12(const QcomCamAwbWeightCtx *ctx, uint32_t rg_q10, uint32_t bg_q10)
+{
+    if (!ctx) return 0U;
+    uint32_t cct = 5000U;
+    int32_t  d_q12 = 0;
+    project_onto_refpts(ctx->id, rg_q10, bg_q10, &cct, &d_q12);
+    d_q12 = clamp_i32(d_q12, -32767, 32767);
+
+    const QcomCamAwbDistSet *ds = &kSfDistSets[sensor_idx(ctx->id)];
+    uint32_t dw[2] = { 0U, 0U };
+    for (uint32_t k = 0U; k < 2U; k++) {
+        if (k == 1U && ctx->dist_w1_q16 == 0U) break;
+        const QcomCamAwbDistLux *lt = &ds->lux[ctx->dist_i[k]];
+        const TrigSel cs = trig_select(lt->cct, sizeof(lt->cct[0]), lt->count, (int32_t)cct, 0);
+        const QcomCamAwbWPt *b0 = kSfDistBands[lt->cct[cs.i0].idx];
+        const QcomCamAwbWPt *b1 = kSfDistBands[lt->cct[cs.i1].idx];
+        const TrigSel p0 = trig_select(b0, sizeof(b0[0]), 5U, d_q12, 1);
+        const TrigSel p1 = trig_select(b1, sizeof(b1[0]), 5U, d_q12, 1);
+        dw[k] = trig_lerp_u32(trig_lerp_u32(b0[p0.i0].w, b0[p0.i1].w, p0.w1_q16),
+                              trig_lerp_u32(b1[p1.i0].w, b1[p1.i1].w, p1.w1_q16), cs.w1_q16);
     }
-    return 0U;
+    const uint32_t dist = trig_lerp_u32(dw[0], dw[1], ctx->dist_w1_q16);
+    if (dist == 0U) return 0U;
+
+    const QcomCamAwbIlluSet *is = &kSfIlluSets[sensor_idx(ctx->id)];
+    uint32_t iw[2] = { 0U, 0U };
+    for (uint32_t k = 0U; k < 2U; k++) {
+        if (k == 1U && ctx->illu_w1_q16 == 0U) break;
+        const QcomCamAwbIlluLux *lt = &is->lux[ctx->illu_i[k]];
+        const TrigSel cs = trig_select(lt->cct, sizeof(lt->cct[0]), lt->count, (int32_t)cct, 1);
+        iw[k] = trig_lerp_u32(lt->cct[cs.i0].w, lt->cct[cs.i1].w, cs.w1_q16);
+    }
+    return (dist * trig_lerp_u32(iw[0], iw[1], ctx->illu_w1_q16) + 2048U) >> 12;
 }
 
 static inline int point_in_box(uint32_t rg_q10, uint32_t bg_q10, const QcomCamAwbZoneBox *box)
@@ -873,8 +956,7 @@ void qcom_cam_awb_init(QcomCamAwbState *awb, QcomCamSensorId id)
     awb->manual_r_q12   = awb->gain_r_q12;
     awb->manual_g_q12   = 4096U;
     awb->manual_b_q12   = awb->gain_b_q12;
-    qcom_cam_isp_interp_ccm(id, 5000U, awb->ccm_q10);
-    qcom_cam_isp_interp_ccm_q12(id, 5000U, awb->ccm_q12);
+    awb_update_ccm(awb, id);
 }
 
 void qcom_cam_awb_set_lock(QcomCamAwbState *awb, int lock)
@@ -920,6 +1002,8 @@ int qcom_cam_isp_collect_stats_raw10(const uint8_t *raw, uint32_t raw_w, uint32_
     qcom_cam_isp_black_level_for_gain(sid, again_q8, bls);
     const uint32_t sat_thr = kChromatixAwbTempConv[sidx].sat_thresh_10b; /* 964 */
     const QcomCamAwbMlczTable *mlcz = &kChromatixAwbMlcz[sidx];
+    QcomCamAwbWeightCtx wctx;
+    qcom_cam_isp_awb_weight_begin(&wctx, sid, cfg->lux_idx);
 
     /* Optional module-to-golden EEPROM ratio (Q10) using sensorCalV1 golden D50 */
     uint16_t g_rg = cfg->golden_rg_q10;
@@ -1039,16 +1123,7 @@ int qcom_cam_isp_collect_stats_raw10(const uint8_t *raw, uint32_t raw_w, uint32_
                 out_stats->bg_fl_zones++;
             }
 
-            /* Project onto sensor refPtV1 Planckian locus & evaluate SFDistWVV1 * SFIlluWVV1 */
-            uint32_t cell_cct = 5000U;
-            int32_t  d_perp = 0;
-            project_onto_refpts(sid, rg_g, bg_g, &cell_cct, &d_perp);
-
-            const uint32_t w_dist = awb_eval_dist_weight_q8(sid, cfg->lux_idx, cell_cct, d_perp);
-            if (w_dist == 0U) continue;
-            uint32_t w_illu = awb_eval_illu_weight_q8(sid, cfg->lux_idx, cell_cct);
-            if (w_illu < 8U) w_illu = 8U; /* Preserve non-zero tail sensitivity when corridor matches */
-            const uint32_t w = (w_dist * w_illu + 128U) >> 8;
+            const uint32_t w = qcom_cam_isp_awb_cell_weight_q12(&wctx, rg_g, bg_g);
             if (w == 0U) continue;
 
             int in_yellow_mlcz = 0;
@@ -1150,8 +1225,7 @@ void qcom_cam_isp_awb_step(QcomCamAwbState *awb, const QcomCamIspConfig *cfg,
         const uint32_t bg_est = (awb->gain_g_q12 * 1024U) / (awb->gain_b_q12 ? awb->gain_b_q12 : 4096U);
         awb->cct_k = qcom_cam_isp_estimate_cct(sid, (rg_est * cal_r_q10 + 512U) >> 10,
                                                (bg_est * cal_b_q10 + 512U) >> 10);
-        qcom_cam_isp_interp_ccm(sid, awb->cct_k, awb->ccm_q10);
-        qcom_cam_isp_interp_ccm_q12(sid, awb->cct_k, awb->ccm_q12);
+        awb_update_ccm(awb, sid);
         awb->initialized = 1U;
         return;
     }
@@ -1171,8 +1245,7 @@ void qcom_cam_isp_awb_step(QcomCamAwbState *awb, const QcomCamIspConfig *cfg,
         awb->gain_r_q12 = (uint32_t)(((uint64_t)rg8 * 16ULL * (uint64_t)cal_r_q10 + 512ULL) >> 10);
         awb->gain_g_q12 = 4096U;
         awb->gain_b_q12 = (uint32_t)(((uint64_t)bg8 * 16ULL * (uint64_t)cal_b_q10 + 512ULL) >> 10);
-        qcom_cam_isp_interp_ccm(sid, cct, awb->ccm_q10);
-        qcom_cam_isp_interp_ccm_q12(sid, cct, awb->ccm_q12);
+        awb_update_ccm(awb, sid);
         awb->initialized = 1U;
         return;
     }
@@ -1188,24 +1261,10 @@ void qcom_cam_isp_awb_step(QcomCamAwbState *awb, const QcomCamIspConfig *cfg,
     const uint64_t tot_rg = stats->awb_sum_rg + ((stats->awb_mlcz_rg * mlcz_scale) >> 8);
     const uint64_t tot_bg = stats->awb_sum_bg + ((stats->awb_mlcz_bg * mlcz_scale) >> 8);
 
-    uint32_t raw_rg_q10, raw_bg_q10;
-    int used_multizone = 0;
-
-    if (tot_w >= 64ULL) {
-        /* Multi-zone Chromatix corridor succeeded */
-        raw_rg_q10 = clamp_u32((uint32_t)(tot_rg / tot_w), 160U, 1800U);
-        raw_bg_q10 = clamp_u32((uint32_t)(tot_bg / tot_w), 160U, 1800U);
-        used_multizone = 1;
-    } else {
-        /* Monochromatic or off-locus fallback: clamped gray-world preserving EEPROM cal */
-        const uint64_t sg = stats->raw_sum_g + 1ULL;
-        const uint64_t sr = stats->raw_sum_r + 1ULL;
-        const uint64_t sb = stats->raw_sum_b + 1ULL;
-        const uint32_t rg_mod = clamp_u32((uint32_t)((sr * 1024ULL) / sg), 341U, 2048U);
-        const uint32_t bg_mod = clamp_u32((uint32_t)((sb * 1024ULL) / sg), 341U, 2048U);
-        raw_rg_q10 = (rg_mod * cal_r_q10 + 512U) >> 10;
-        raw_bg_q10 = (bg_mod * cal_b_q10 + 512U) >> 10;
-    }
+    /* No cell inside the weighted corridor: keep the current white balance. */
+    if (tot_w < 1024ULL) return;
+    const uint32_t raw_rg_q10 = clamp_u32((uint32_t)(tot_rg / tot_w), 160U, 1800U);
+    const uint32_t raw_bg_q10 = clamp_u32((uint32_t)(tot_bg / tot_w), 160U, 1800U);
 
     awb->raw_rg_q10 = raw_rg_q10;
     awb->raw_bg_q10 = raw_bg_q10;
@@ -1243,28 +1302,15 @@ void qcom_cam_isp_awb_step(QcomCamAwbState *awb, const QcomCamIspConfig *cfg,
      * rg_mod = rg_golden / cal_r -> gain_r = (1/rg_mod) = cal_r / rg_golden! */
     const uint32_t denom_r = awb->filt_rg_q10 ? awb->filt_rg_q10 : 512U;
     const uint32_t denom_b = awb->filt_bg_q10 ? awb->filt_bg_q10 : 512U;
-    uint32_t gr_q12, gb_q12;
-    if (used_multizone) {
-        gr_q12 = (uint32_t)(((uint64_t)cal_r_q10 * 4096ULL + (denom_r >> 1)) / denom_r);
-        gb_q12 = (uint32_t)(((uint64_t)cal_b_q10 * 4096ULL + (denom_b >> 1)) / denom_b);
-        gr_q12 = clamp_u32(gr_q12, 2048U, 24576U);
-        gb_q12 = clamp_u32(gb_q12, 2048U, 24576U);
-    } else {
-        /* Clamped gray-world fallback: gain_r = (sum_g / sum_r) * cal_r, clamped [0.5x..3.0x] */
-        const uint64_t sg = stats->raw_sum_g + 1ULL;
-        const uint64_t sr = stats->raw_sum_r + 1ULL;
-        const uint64_t sb = stats->raw_sum_b + 1ULL;
-        gr_q12 = (uint32_t)((((sg * 4096ULL) / sr) * (uint64_t)cal_r_q10 + 512ULL) >> 10);
-        gb_q12 = (uint32_t)((((sg * 4096ULL) / sb) * (uint64_t)cal_b_q10 + 512ULL) >> 10);
-        gr_q12 = clamp_u32(gr_q12, 2048U, 12288U);
-        gb_q12 = clamp_u32(gb_q12, 2048U, 12288U);
-    }
+    uint32_t gr_q12 = (uint32_t)(((uint64_t)cal_r_q10 * 4096ULL + (denom_r >> 1)) / denom_r);
+    uint32_t gb_q12 = (uint32_t)(((uint64_t)cal_b_q10 * 4096ULL + (denom_b >> 1)) / denom_b);
+    gr_q12 = clamp_u32(gr_q12, 2048U, 24576U);
+    gb_q12 = clamp_u32(gb_q12, 2048U, 24576U);
     awb->gain_r_q12 = gr_q12;
     awb->gain_g_q12 = 4096U;
     awb->gain_b_q12 = gb_q12;
 
-    qcom_cam_isp_interp_ccm(sid, awb->cct_k, awb->ccm_q10);
-    qcom_cam_isp_interp_ccm_q12(sid, awb->cct_k, awb->ccm_q12);
+    awb_update_ccm(awb, sid);
 }
 
 /* ---- Stage 0b: Directional Quad-Bayer 2x2 Remosaic (xcfaremosaic20_sfe_v2) ---- */

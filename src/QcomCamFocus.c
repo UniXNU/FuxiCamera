@@ -1305,89 +1305,95 @@ uint32_t qcom_cam_eeprom_read_ois_cal(const QcomCamOps *ops, QcomCamSensorId id,
 }
 
 /*
- * Block 3 (LSC 17x13 mesh) verified from com.qti.eeprom.fuxi_*.so & sensormodules:
- *   - [0x00] (EEPROM 0x60) == 0x01 valid flag
- *   - [0x01..0x6EC] (EEPROM 0x61..0x74C, 0x6EC = 1772 B): 4B header + 221 * 8B mesh
- *   - [0x6ED] (EEPROM 0x74D): checksum == (sum[0x01..0x6EC] % 255) + 1
- *   - Node i starts at lsc_blk + 5 + 8*i: (R, Gr, Gb, B) BE16 (OV13B10 masked 0x03FF)
+ * Block 3 (LSC 17x13 mesh), com.qti.eeprom.fuxi_*.so and com.qti.sensormodule.fuxi_*.bin:
+ *   - [0x00] == 0x01 valid flag, [0x01..0x6EC] 4B header + 221 * 8B mesh
+ *   - [0x6ED] checksum == (sum[0x01..0x6EC] % 255) + 1
+ *   - node i at 5 + 8*i: (R, Gr, Gb, B) BE16 (OV13B10 high byte mask 0x03)
+ * IMX800 holds a second block at 0x0750 (checksum 0x0E3D, semco_imx800 eeprom .so 0x4638..0x4690) for the
+ * 16:9 and 8K sensor modes.
+ *
+ * Node order: EEPROMDriverData LSCInfo (sensormodule .bin) has mirror = 1 and flip = 1 for IMX800 and
+ * 0/0 for the other three. EEPROMData::FormatLSCData (camera.qcom.so 0x15b4358..0x15b45fc) then stores
+ * node i at row 12 - i / 17, column 16 - i % 17, which puts the mesh in the 0x0101 = 0x03 readout order.
  */
-int qcom_cam_eeprom_parse_lsc(QcomCamSensorId id, const uint8_t *lsc_blk, uint32_t len,
-                              QcomCamLscTable *out_lsc)
+int qcom_cam_eeprom_parse_lsc_mesh(QcomCamSensorId id, const uint8_t *lsc_blk, uint32_t len,
+                                   uint16_t out_mesh[4][FUXI_EEPROM_LSC_NODES])
 {
-    if (!out_lsc) return -1;
-    out_lsc->valid = 0U;
-    if (!lsc_blk || len < FUXI_EEPROM_LSC_BLK_BYTES) return -1;
+    if (!lsc_blk || !out_mesh || len < FUXI_EEPROM_LSC_BLK_BYTES) return -1;
     if (lsc_blk[0] != 0x01U) return -2;
     if (qcom_cam_eeprom_checksum(lsc_blk, 1U, 0x6ECU) != lsc_blk[0x6EDU]) return -3;
 
-    const uint16_t mask = (id == QCOM_CAM_REAR_ULTRA) ? 0x03FFU : 0xFFFFU;
-    uint16_t raw_mesh[4][FUXI_EEPROM_LSC_NODES];
+    const uint16_t mask    = (id == QCOM_CAM_REAR_ULTRA) ? 0x03FFU : 0xFFFFU;
+    const uint32_t rot_180 = (id == QCOM_CAM_REAR_MAIN) ? 1U : 0U;
     for (uint32_t i = 0U; i < FUXI_EEPROM_LSC_NODES; i++) {
         const uint8_t *p = lsc_blk + 5U + i * 8U;
+        const uint32_t dst = rot_180 ? (FUXI_EEPROM_LSC_NODES - 1U - i) : i;
         for (uint32_t ch = 0U; ch < 4U; ch++) {
             const uint16_t v = (uint16_t)(rd_be16(p + ch * 2U) & mask);
             if (v == 0U) return -4;
-            raw_mesh[ch][i] = v;
+            out_mesh[ch][dst] = v;
         }
     }
+    return 0;
+}
 
-    /* Normalize each channel to center-unity Q10 corrective gain (1024..4096).
-     * Automatically handles raw luminance meshes (center > corner -> gain = center/node)
-     * and pre-inverted gain meshes (corner > center -> gain = node/center). */
+/* Centre-normalized corrective gains (Q10) for the iOS calibration records and the software ISP. */
+static void lsc_mesh_to_gain(const uint16_t mesh[4][FUXI_EEPROM_LSC_NODES], QcomCamLscTable *out_lsc)
+{
     const uint32_t cidx = (FUXI_EEPROM_LSC_H / 2U) * FUXI_EEPROM_LSC_W + (FUXI_EEPROM_LSC_W / 2U);
-    const uint32_t corners[4] = {
-        0U,
-        FUXI_EEPROM_LSC_W - 1U,
-        (FUXI_EEPROM_LSC_H - 1U) * FUXI_EEPROM_LSC_W,
-        FUXI_EEPROM_LSC_NODES - 1U,
-    };
-
     for (uint32_t ch = 0U; ch < 4U; ch++) {
-        const uint32_t center = raw_mesh[ch][cidx];
-        const uint32_t corner_avg = ((uint32_t)raw_mesh[ch][corners[0]] +
-                                     (uint32_t)raw_mesh[ch][corners[1]] +
-                                     (uint32_t)raw_mesh[ch][corners[2]] +
-                                     (uint32_t)raw_mesh[ch][corners[3]]) >> 2;
-        const int is_raw_luma = (corner_avg <= center) ? 1 : 0;
+        const uint32_t center = mesh[ch][cidx];
         for (uint32_t i = 0U; i < FUXI_EEPROM_LSC_NODES; i++) {
-            const uint32_t v = raw_mesh[ch][i];
-            uint32_t g = is_raw_luma ? ((center * 1024U + (v >> 1)) / v)
-                                     : ((v * 1024U + (center >> 1)) / center);
+            const uint32_t v = mesh[ch][i];
+            uint32_t g = (center * 1024U + (v >> 1)) / v;
             if (g < 1024U) g = 1024U;
             if (g > 4096U) g = 4096U;
             out_lsc->gain_q10[ch][i] = (uint16_t)g;
         }
     }
+}
+
+int qcom_cam_eeprom_parse_lsc(QcomCamSensorId id, const uint8_t *lsc_blk, uint32_t len,
+                              QcomCamLscTable *out_lsc)
+{
+    if (!out_lsc) return -1;
+    out_lsc->valid = 0U;
+    uint16_t mesh[4][FUXI_EEPROM_LSC_NODES];
+    const int rc = qcom_cam_eeprom_parse_lsc_mesh(id, lsc_blk, len, mesh);
+    if (rc != 0) return rc;
+    lsc_mesh_to_gain(mesh, out_lsc);
     out_lsc->valid = 1U;
     return 0;
 }
 
-uint32_t qcom_cam_eeprom_read_lsc(const QcomCamOps *ops, QcomCamSensorId id, QcomCamLscTable *out_lsc)
+uint32_t qcom_cam_eeprom_read_lsc(const QcomCamOps *ops, QcomCamSensorId id, QcomCamLscTable *out_lsc,
+                                  QcomCamLscCal *out_cal)
 {
-    if (!out_lsc) return CCI2_ERR_BAD_ARG;
-    out_lsc->valid = 0U;
+    if (!out_lsc || !out_cal) return CCI2_ERR_BAD_ARG;
+    out_lsc->valid    = 0U;
+    out_cal->valid[0] = 0U;
+    out_cal->valid[1] = 0U;
     if (!ops) return CCI2_ERR_BAD_ARG;
     const QcomCamSensorDesc *d = qcom_cam_sensor_desc(id);
     const uint8_t addr7 = qcom_cam_eeprom_addr7(id);
     if (!d || addr7 == 0U) return CCI2_ERR_BAD_ARG;
 
     uint8_t blk[FUXI_EEPROM_LSC_BLK_BYTES];
-    /* Quick check of valid flag at 0x60 before reading 1774 bytes */
-    uint32_t err = qcom_cam_cci_read_reg(ops, d->cci_region, d->cci_master,
-                                         addr7, FUXI_EEPROM_LSC_OFF, 2U, &blk[0], 1U);
-    if (err != 0U) return err;
-    if (blk[0] != 0x01U) return 0U;
-
-    for (uint32_t off = 1U; off < FUXI_EEPROM_LSC_BLK_BYTES; ) {
-        const uint32_t rem = FUXI_EEPROM_LSC_BLK_BYTES - off;
-        const uint32_t chunk = (rem >= 3U) ? 3U : rem;
-        err = qcom_cam_cci_read_reg(ops, d->cci_region, d->cci_master,
-                                    addr7, (uint16_t)(FUXI_EEPROM_LSC_OFF + off), 2U,
-                                    blk + off, chunk);
+    const uint32_t blocks = (id == QCOM_CAM_REAR_MAIN) ? 2U : 1U;
+    for (uint32_t b = 0U; b < blocks; b++) {
+        const uint16_t base = (b == 0U) ? (uint16_t)FUXI_EEPROM_LSC_OFF : (uint16_t)FUXI_EEPROM_LSC_EXT_OFF;
+        int flag_ok = 0;
+        const uint32_t err = eeprom_read_block_checked(ops, d, addr7, base, blk, FUXI_EEPROM_LSC_BLK_BYTES, &flag_ok);
         if (err != 0U) return err;
-        off += chunk;
+        if (flag_ok != 0 &&
+            qcom_cam_eeprom_parse_lsc_mesh(id, blk, FUXI_EEPROM_LSC_BLK_BYTES, out_cal->mesh[b]) == 0) {
+            out_cal->valid[b] = 1U;
+        }
     }
-    (void)qcom_cam_eeprom_parse_lsc(id, blk, FUXI_EEPROM_LSC_BLK_BYTES, out_lsc);
+    if (out_cal->valid[0] != 0U) {
+        lsc_mesh_to_gain((const uint16_t (*)[FUXI_EEPROM_LSC_NODES])out_cal->mesh[0], out_lsc);
+        out_lsc->valid = 1U;
+    }
     return 0U;
 }
 
@@ -1775,10 +1781,10 @@ static uint32_t ae_log2_q8(uint64_t v)
     return (msb << 8) + frac_q8 + corr;
 }
 
-static uint32_t ae_lux_idx_to_lux(uint32_t lux_idx)
+static uint32_t ae_ev40_to_lux(uint32_t ev40)
 {
-    /* Calibrated so lux_idx=60 -> 10,000 lux (outdoor sun), +40 lux_idx = -1 EV */
-    const int32_t diff = (int32_t)lux_idx - 60;
+    /* ev40 = 60 -> 10,000 lux (outdoor sun), +40 = -1 EV */
+    const int32_t diff = (int32_t)ev40 - 60;
     const int32_t ev_q8 = -(diff * 256) / 40;
     const uint32_t mult_q10 = qcom_cam_chromatix_ev_bias_mult_q10(ev_q8);
     const uint32_t lux = (uint32_t)(((10000ULL * (uint64_t)mult_q10) + 512ULL) >> 10);
@@ -1843,7 +1849,7 @@ void qcom_cam_ae_init(QcomCamAeState *ae, QcomCamSensorId id, QcomCamModeId mode
     ae->cur_sensor_dgain_q8 = 256U;
     ae->cur_isp_dgain_q8    = 256U;
     ae->lux_idx             = 240U;
-    ae->est_lux             = ae_lux_idx_to_lux(240U);
+    ae->est_lux             = ae_ev40_to_lux(240U);
     ae->target_luma8        = qcom_cam_chromatix_ae_target_luma8(id, 240U, 0);
     if (!d || !m) {
         ae->line_time_ns = 10000U;
@@ -2083,16 +2089,29 @@ int qcom_cam_ae_step_unified(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256
     if (y_w > 255U) y_w = 255U;
     ae->measured_luma8 = y_w;
 
-    /* Step 2: Chromatix Lux Index (0..1000) calibrated to FrameSA/LTM20/SFIlluWVV1 scale */
-    const uint64_t exp_us_q8 = ((app_ns / 1000ULL) ? (app_ns / 1000ULL) : 1ULL) * (uint64_t)app_gain;
-    const uint32_t l_exp  = ae_log2_q8(exp_us_q8);
-    const uint32_t l_luma = ae_log2_q8((y_raw >= 1U) ? (uint64_t)y_raw : 1ULL);
-    const int32_t  ldiff  = (int32_t)l_exp - (int32_t)l_luma;
-    int32_t lux_idx = ((ldiff * 40) >> 8) - 430;
+    /* Step 2: Chromatix lux index (com.qti.stats.aecxcore.so, metering SA algorithm 001, 0x6c490..0x6c664):
+     *   77.8985 * (log10(exposure / reference) + log10(target / luma)), i.e. 1.03 per step, 23.45 steps per EV.
+     * exposure = time in ns * total gain. The reference is the shortest exposure of DefaultExpTable: IMX800 35627
+     * and S5K3K1 45000 are written out in aecxmetering, the other two take the first knee of the table. */
+    uint32_t ref_ns = 0U;
+    qcom_cam_chromatix_ae_exp_knee(ae->sensor_id, 0U, NULL, &ref_ns);
+    const uint32_t tgt_luma = ae->target_luma8 ? ae->target_luma8
+                                               : qcom_cam_chromatix_ae_target_luma8(ae->sensor_id, 240U, 0);
+    const uint64_t exp_q8  = (((app_ns ? app_ns : 1ULL) * (uint64_t)app_gain) >> 8) * (uint64_t)app_sdg;
+    const int32_t  l_luma  = (int32_t)ae_log2_q8((y_raw >= 1U) ? (uint64_t)y_raw : 1ULL);
+    const int32_t  l_ratio = (int32_t)ae_log2_q8(exp_q8 ? exp_q8 : 1ULL) - 8 * 256 -
+                             (int32_t)ae_log2_q8(ref_ns ? ref_ns : 1U) +
+                             (int32_t)ae_log2_q8(tgt_luma ? tgt_luma : 1U) - l_luma;
+    int32_t lux_idx = (l_ratio * 6003) / 65536;
     if (lux_idx < 0)    lux_idx = 0;
     if (lux_idx > 1000) lux_idx = 1000;
     ae->lux_idx = (uint32_t)lux_idx;
-    ae->est_lux = ae_lux_idx_to_lux(ae->lux_idx);
+
+    const uint64_t exp_us_q8 = ((app_ns / 1000ULL) ? (app_ns / 1000ULL) : 1ULL) * (uint64_t)app_gain;
+    int32_t ev40 = ((((int32_t)ae_log2_q8(exp_us_q8) - l_luma) * 40) >> 8) - 430;
+    if (ev40 < 0)    ev40 = 0;
+    if (ev40 > 1000) ev40 = 1000;
+    ae->est_lux = ae_ev40_to_lux((uint32_t)ev40);
 
     /* Step 3: Lock / Manual / Disabled AE holds hardware & queues current exposure unchanged */
     if (ae->locked || ae->manual_mode || !ae->auto_enabled) {

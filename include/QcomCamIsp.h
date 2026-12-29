@@ -26,6 +26,7 @@ extern "C" {
 #endif
 
 struct QcomCamLscTable;
+struct QcomCamLscCal;
 struct QcomCamAwbState;
 
 #define QCOM_CAM_BG_GRID_W     64U
@@ -253,6 +254,8 @@ void qcom_cam_raw10_pack4(uint8_t out[5], uint16_t p0, uint16_t p1, uint16_t p2,
 
 /* Pure Chromatix color-science & tuning helpers (grounded in com.qti.tuned.fuxi_*.bin) */
 uint16_t            qcom_cam_isp_black_level10(QcomCamSensorId id);
+uint32_t            qcom_cam_isp_bls12_threshold14(QcomCamSensorId id);
+void                qcom_cam_isp_black_level14(QcomCamSensorId id, uint32_t analog_gain_q8, uint16_t out_ch14[4]);
 void                qcom_cam_isp_black_level_for_gain(QcomCamSensorId id, uint32_t analog_gain_q8,
                                                       uint16_t out_ch10[4]);
 void                qcom_cam_isp_bpc_params_for_gain(QcomCamSensorId id, uint32_t analog_gain_q8,
@@ -275,6 +278,8 @@ uint32_t            qcom_cam_isp_estimate_cct(QcomCamSensorId id, uint32_t rg_q1
 void                qcom_cam_isp_wb_gains_for_cct(QcomCamSensorId id, uint32_t cct_k,
                                                   uint32_t *out_rg_gain_q8, uint32_t *out_bg_gain_q8);
 void                qcom_cam_isp_interp_ccm(QcomCamSensorId id, uint32_t cct_k, int16_t out_ccm_q10[9]);
+void                qcom_cam_isp_ccm_q13(QcomCamSensorId id, uint32_t lux_idx, uint32_t cct_k,
+                                         int16_t out_ccm_q13[9]);
 void                qcom_cam_isp_interp_ccm_q12(QcomCamSensorId id, uint32_t cct_k, int16_t out_ccm_q12[9]);
 const uint8_t      *qcom_cam_isp_sensor_gamma_lut(QcomCamSensorId id); /* 257-knot Chromatix curve */
 QcomCamIspTransform qcom_cam_isp_mode_transform(const QcomCamSensorModeDesc *m, int allow_front_mirror);
@@ -293,6 +298,18 @@ void     qcom_cam_chromatix_ae_conv_params(QcomCamSensorId id,
                                            uint16_t *out_step_min_q8, uint16_t *out_step_max_q8,
                                            uint16_t *out_settle_tol8);
 uint32_t qcom_cam_chromatix_ev_bias_mult_q10(int32_t ev_bias_q8);
+
+/* AWB weight of a statistics cell: lux tiers are resolved once per frame by _begin. */
+typedef struct QcomCamAwbWeightCtx {
+    QcomCamSensorId id;
+    uint8_t         dist_i[2];
+    uint8_t         illu_i[2];
+    uint32_t        dist_w1_q16;
+    uint32_t        illu_w1_q16;
+} QcomCamAwbWeightCtx;
+
+void     qcom_cam_isp_awb_weight_begin(QcomCamAwbWeightCtx *ctx, QcomCamSensorId id, uint32_t lux_idx);
+uint32_t qcom_cam_isp_awb_cell_weight_q12(const QcomCamAwbWeightCtx *ctx, uint32_t rg_q10, uint32_t bg_q10);
 
 /* Multi-zone 64x48 Chromatix AWB & single-pass 3A stats collection */
 void qcom_cam_awb_init(QcomCamAwbState *awb, QcomCamSensorId id);

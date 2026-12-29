@@ -491,11 +491,10 @@ typedef struct QcomCamIfe780WbCompiled {
     uint32_t regs[12];       /* Exact 12 regs for IFE 0x4568..0x4594 */
 } QcomCamIfe780WbCompiled;
 
-/* Compiled BLS 1.2 hardware register set (18-bit domain + Q11 reciprocal scale) */
+/* Compiled BLS 1.2.1 and DemuxBLS 1.4.1 black level */
 typedef struct QcomCamIfe780BlsCompiled {
-    uint16_t bl10[4];        /* [R, Gr, Gb, B] in 10-bit ADU (OV32C=2, others=64..71) */
-    uint32_t off18[4];       /* 18-bit MSB-aligned offsets */
-    uint32_t scale_q11;      /* Q11 reciprocal scale (OV32C=0x0804, IMX800=0x0888) */
+    uint16_t bl14[4];        /* [R, Gr, Gb, B] in 14-bit units */
+    uint32_t scale_q11;      /* 0x4B6C: 0x087F on the rear sensors, 0x0888 on OV32C */
     uint32_t regs[6];        /* Exact 6 regs for IFE 0x4B68..0x4B7C */
 } QcomCamIfe780BlsCompiled;
 
@@ -568,6 +567,8 @@ typedef struct QcomCamIfe780PipeCfg {
     uint8_t                 vid_is_10bit;       /* 1 = TP10 (Path A), 0 = 8-bit NV12 */
     uint8_t                 fd_fps_src;         /* 30 or 60 (for 15 Hz framedrop) */
     uint8_t                 skip_dmi_luts;      /* 1 on per-frame updates: keep init LUT bank, skip DMI upload */
+    uint8_t                 lsc_bank;           /* LSC DMI bank of a running stream (skip_dmi_luts == 1) */
+    uint8_t                 lsc_dmi_update;     /* 1 = lsc_grr/gbb_iova hold a new mesh for lsc_bank */
     uint8_t                 minimal_passthrough;/* TMP_CAMDBG: bypass DemuxBLS/BLS/LSC/WB/CC/Gamma for HW bisect */
     uint32_t                fd_out_w;           /* 0 -> 640 */
     uint32_t                fd_out_h;           /* 0 -> 480 */
@@ -791,6 +792,23 @@ void     qcom_cam_ife780_pack_lsc421_luts(const QcomCamLscTable *lsc,
                                           uint32_t out_grr[IFE780_LSC_NODES],
                                           uint32_t out_gbb[IFE780_LSC_NODES],
                                           uint32_t out_grid[IFE780_LSC_NODES]);
+
+/* Window of the sensor field that a mode streams: scale = binning factor, window centred in the field. */
+typedef struct QcomCamLscWindow {
+    uint32_t full_w;
+    uint32_t full_h;
+    uint32_t stream_w;
+    uint32_t stream_h;
+    uint32_t scale;
+} QcomCamLscWindow;
+
+#define QCOM_CAM_LSC_EXT_W (FUXI_EEPROM_LSC_W + 2U)
+#define QCOM_CAM_LSC_EXT_H (FUXI_EEPROM_LSC_H + 2U)
+
+int      qcom_cam_ife780_lsc421_scale(const uint32_t mesh_q16[4][FUXI_EEPROM_LSC_NODES],
+                                      const QcomCamLscWindow *win,
+                                      int32_t ext[QCOM_CAM_LSC_EXT_H][QCOM_CAM_LSC_EXT_W],
+                                      QcomCamLscTable *out);
 void     qcom_cam_ife780_pack_gamma151_lut(QcomCamSensorId sensor_id,
                                            uint32_t out_lut[IFE780_GAMMA151_ENTRIES]);
 void     qcom_cam_ife780_pack_gamma151_linear_lut(uint32_t out_lut[IFE780_GAMMA151_ENTRIES]);

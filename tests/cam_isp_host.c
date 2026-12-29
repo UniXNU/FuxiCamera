@@ -128,31 +128,14 @@ static void test_swar_unpack_and_gain_adaptive_bls(void)
     assert(((sub >> 32) & 0xFFFFU) == 1U);
     assert(((sub >> 48) & 0xFFFFU) == 959U);
 
-    /* 2. Gain-adaptive BLS across ALL 4 Xiaomi 13 sensors (exact Chromatix V3.5.1 values) */
+    /* 2. Black level in 14-bit units, R, Gr, Gb, B: tuned value + bls12 threshold / 16 */
     uint16_t bl[4];
-    /* OV32C Front: [2, 2, 2, 2] across gains (explicit ground-truth fix!) */
-    qcom_cam_isp_black_level_for_gain(QCOM_CAM_FRONT, 256U, bl);
-    assert(bl[0] == 2U && bl[1] == 2U && bl[2] == 2U && bl[3] == 2U);
-    qcom_cam_isp_black_level_for_gain(QCOM_CAM_FRONT, 4096U, bl);
-    assert(bl[0] == 2U && bl[1] == 2U && bl[2] == 2U && bl[3] == 2U);
-
-    /* S5K3K1 Tele: [64, 64, 64, 65] @ 1x -> [66, 70, 71, 71] @ 16x */
-    qcom_cam_isp_black_level_for_gain(QCOM_CAM_REAR_TELE, 256U, bl);
-    assert(bl[0] == 64U && bl[1] == 64U && bl[2] == 64U && bl[3] == 65U);
-    qcom_cam_isp_black_level_for_gain(QCOM_CAM_REAR_TELE, 16U * 256U, bl);
-    assert(bl[0] == 66U && bl[1] == 70U && bl[2] == 71U && bl[3] == 71U);
-
-    /* IMX800 Wide: [64, 64, 64, 64] @ 1x -> [64, 65, 65, 64] @ 16x..64x */
-    qcom_cam_isp_black_level_for_gain(QCOM_CAM_REAR_MAIN, 256U, bl);
-    assert(bl[0] == 64U && bl[1] == 64U && bl[2] == 64U && bl[3] == 64U);
-    qcom_cam_isp_black_level_for_gain(QCOM_CAM_REAR_MAIN, 16U * 256U, bl);
-    assert(bl[0] == 64U && bl[1] == 65U && bl[2] == 65U && bl[3] == 64U);
-
-    /* OV13B10 UltraWide: [65, 65, 65, 66] @ 1x -> [66, 67, 65, 66] @ 16x */
-    qcom_cam_isp_black_level_for_gain(QCOM_CAM_REAR_ULTRA, 256U, bl);
-    assert(bl[0] == 65U && bl[1] == 65U && bl[2] == 65U && bl[3] == 66U);
-    qcom_cam_isp_black_level_for_gain(QCOM_CAM_REAR_ULTRA, 16U * 256U, bl);
-    assert(bl[0] == 66U && bl[1] == 67U && bl[2] == 65U && bl[3] == 66U);
+    qcom_cam_isp_black_level14(QCOM_CAM_FRONT, 256U, bl);
+    assert(bl[0] == 1024U && bl[1] == 1024U && bl[2] == 1024U && bl[3] == 1024U);
+    qcom_cam_isp_black_level14(QCOM_CAM_REAR_ULTRA, 256U, bl);
+    assert(bl[0] == 1025U && bl[1] == 1025U && bl[2] == 1025U && bl[3] == 1026U);
+    qcom_cam_isp_black_level14(QCOM_CAM_REAR_TELE, 16U * 256U, bl);
+    assert(bl[0] == 1026U && bl[1] == 1030U && bl[2] == 1031U && bl[3] == 1031U);
 }
 
 static void test_bpc_demosaic_remosaic_anr_tnr_ltm_asf(void)
@@ -247,6 +230,10 @@ static void test_bpc_demosaic_remosaic_anr_tnr_ltm_asf(void)
     qcom_cam_isp_default_config(&cfg, QCOM_CAM_FRONT);
     cfg.remosaic_type = 1U;
     cfg.quality = QCOM_CAM_ISP_QUALITY_HQ_5X5;
+    QcomCamAwbState awb_unity;
+    qcom_cam_awb_init(&awb_unity, QCOM_CAM_FRONT);
+    qcom_cam_awb_set_manual_gains(&awb_unity, 4096U, 4096U, 4096U);
+    cfg.awb_state = &awb_unity;
     QcomCamIspMetrics met_rem;
     assert(qcom_cam_isp_process_raw10_to_nv12(raw, w, h, rs, &cfg, nv1, w, h, &met_rem) == 0);
     assert(met_rem.used_remosaic == 1U);
@@ -273,6 +260,7 @@ static void test_bpc_demosaic_remosaic_anr_tnr_ltm_asf(void)
     pack_bayer_u16(raw, w, h, rs, img);
 
     qcom_cam_isp_default_config(&cfg, QCOM_CAM_REAR_MAIN);
+    cfg.awb_state = &awb_unity;
     cfg.analog_gain_q8 = 16U * 256U; /* High gain triggers ANR14 + TF22 */
     cfg.quality = QCOM_CAM_ISP_QUALITY_HQ_5X5;
     cfg.use_asf = 0U;
@@ -760,7 +748,8 @@ int main(void)
     assert(qcom_cam_debayer_raw10_to_nv12(dummy_raw, 16, 16, 20, QCOM_CAM_BAYER_GRBG, dummy_dst, 7, 8) == -1);
     assert(qcom_cam_debayer_raw10_to_nv12(dummy_raw, 16, 16, 16, QCOM_CAM_BAYER_GRBG, dummy_dst, 8, 8) == -2);
 
-    /* 5. Neutral gray frame -> UV centered at ~128, Y within limited BT.601 range */
+    /* 5. Gray target under 5000 K as the golden IMX800 records it (R/G 500/1024, B/G 600/1024 above the
+     * black level 64) -> UV centered at ~128, Y within limited BT.601 range */
     const uint32_t rw = 64U, rh = 48U, rs = 80U, dw = 32U, dh = 24U;
     const size_t raw_sz = (size_t)rs * rh;
     const size_t nv12_sz = qcom_cam_nv12_bytes(dw, dh);
@@ -772,7 +761,7 @@ int main(void)
         QCOM_CAM_BAYER_GRBG, QCOM_CAM_BAYER_BGGR, QCOM_CAM_BAYER_RGGB, QCOM_CAM_BAYER_GBRG
     };
     for (int f = 0; f < 4; f++) {
-        fill_solid_bayer(raw, rw, rh, rs, fmts[f], 320U, 320U, 320U);
+        fill_solid_bayer(raw, rw, rh, rs, fmts[f], 189U, 320U, 214U);
         assert(qcom_cam_debayer_raw10_to_nv12(raw, rw, rh, rs, fmts[f], nv12, dw, dh) == 0);
         uint8_t y0 = nv12[0];
         uint8_t u0 = nv12[dw * dh];
@@ -813,7 +802,7 @@ int main(void)
 
     /* Neutral gray frame across all Bayer orders -> U/V near 128 */
     for (size_t f = 0; f < 4U; f++) {
-        fill_solid_bayer(raw, rw, rh, rs, fmts[f], 512U, 512U, 512U);
+        fill_solid_bayer(raw, rw, rh, rs, fmts[f], 283U, 512U, 326U);
         assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs, fmts[f], yuy2, dw, dh) == 0);
         assert(yuy2[0] > 80U && yuy2[0] < 180U);
         assert(yuy2[2] == yuy2[0]);
@@ -832,12 +821,7 @@ int main(void)
     /* 9. Official Chromatix color science checks across all 4 Xiaomi 13 sensors */
     for (uint32_t sid = 0U; sid < QCOM_CAM_SENSOR_COUNT; sid++) {
         const QcomCamSensorId s = (QcomCamSensorId)sid;
-        /* Per-sensor 10-bit black level (exact Xiaomi 13 Chromatix V3.5.1 BLS: OV32C == 2!) */
-        const uint16_t bl = qcom_cam_isp_black_level10(s);
-        if (s == QCOM_CAM_REAR_MAIN)       assert(bl == 64U);
-        else if (s == QCOM_CAM_FRONT)      assert(bl == 2U);
-        else if (s == QCOM_CAM_REAR_ULTRA) assert(bl == 65U);
-        else if (s == QCOM_CAM_REAR_TELE)  assert(bl == 64U);
+        assert(qcom_cam_isp_black_level10(s) == 64U);
 
         /* Per-sensor 257-knot Chromatix gamma15_ipe_v2 monotonicity & endpoints */
         const uint8_t *glut = qcom_cam_isp_sensor_gamma_lut(s);
@@ -879,10 +863,12 @@ int main(void)
     QcomCamIspConfig cfg;
     qcom_cam_isp_default_config(&cfg, QCOM_CAM_REAR_MAIN);
     QcomCamIspMetrics met;
-    fill_solid_bayer(raw, rw, rh, rs, cfg.bayer_fmt, 400U, 400U, 400U);
+    fill_solid_bayer(raw, rw, rh, rs, cfg.bayer_fmt, 228U, 400U, 261U);
 
-    /* EEPROM module-to-golden AWB calibration shifts channel gains proportionally */
+    /* EEPROM module-to-golden AWB calibration shifts the gains for a given colour temperature */
     QcomCamIspMetrics met_uncal, met_cal;
+    cfg.wb_auto   = 0U;
+    cfg.wb_temp_k = 5000U;
     assert(qcom_cam_isp_process_raw10_to_nv12(raw, rw, rh, rs, &cfg, nv12, dw, dh, &met_uncal) == 0);
     qcom_cam_isp_golden_d50(QCOM_CAM_REAR_MAIN, &cfg.golden_rg_q10, &cfg.golden_bg_q10);
     cfg.eeprom_rg_q10 = (uint16_t)(cfg.golden_rg_q10 - 50U); /* Module 10% low in R -> boost R gain */
@@ -891,6 +877,7 @@ int main(void)
     assert(met_cal.gain_r_q8 > met_uncal.gain_r_q8);
     assert(met_cal.gain_b_q8 < met_uncal.gain_b_q8);
     cfg.eeprom_rg_q10 = cfg.eeprom_bg_q10 = cfg.golden_rg_q10 = cfg.golden_bg_q10 = 0U;
+    cfg.wb_auto = 1U;
 
     /* Neutral gray stays neutral through Chromatix CCM + gamma in BT.709 full-range NV12 */
     cfg.use_bt709  = 1U;

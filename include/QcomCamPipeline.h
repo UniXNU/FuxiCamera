@@ -60,7 +60,9 @@ extern "C" {
 #define QCOM_CAM_LUT_OFF_CAF_GRID1    0x2E00U /* 384 B CAF10 grid tables for DMI bank 1 */
 #define QCOM_CAM_LUT_OFF_UVGAMMA      0x2C00U /* 512 B (128 words) UVGamma101 DMI LUT (0x6308) */
 #define QCOM_CAM_LUT_OFF_ZERO_4K      0x3000U /* 4 KiB zeroed DMI slab (LSC banks 4..7 & aux DMI) */
-#define QCOM_CAM_LUT_SLAB_BYTES       0x4000U /* 16 KiB */
+#define QCOM_CAM_LUT_OFF_LSC_GRR1     0x4000U /* LSC mesh for DMI bank 1 of a running stream */
+#define QCOM_CAM_LUT_OFF_LSC_GBB1     0x4400U
+#define QCOM_CAM_LUT_SLAB_BYTES       0x5000U /* 20 KiB */
 
 /* Hardware 3A / AFD / CAF10 / LTM / FD Stats slab (CB_IFE WB-IS) — non-overlapping 4 KiB-aligned regions */
 #define QCOM_CAM_STATS_OFF_AEC_BE     0x00000U /* 16x16 x 24B = 6,144 B (32 KiB slot) */
@@ -696,6 +698,22 @@ typedef struct QcomCamStreamHwState {
     QcomCamZeroCopyTarget    pending_still_target;
 } QcomCamStreamHwState;
 
+/* LSC mesh of a stream: tuned gains for the current lux index and CCT, corrected for this module and
+ * resampled onto the hardware grid. */
+typedef struct QcomCamLscState {
+    QcomCamLscTable     table;
+    uint32_t            lux_idx;
+    uint32_t            cct_k;
+    uint32_t            uploads;
+    uint32_t            last_seq;     /* cdm_seq of the last mesh upload */
+    uint8_t             bank;         /* bank the hardware reads */
+    uint8_t             dirty;        /* table differs from the uploaded mesh */
+    uint8_t             pad[2];
+    uint32_t            mesh_q16[4][FUXI_EEPROM_LSC_NODES];              /* work buffer */
+    int32_t             ext[QCOM_CAM_LSC_EXT_H][QCOM_CAM_LSC_EXT_W];     /* work buffer */
+    QcomCamLscTable     next;                                            /* work buffer */
+} QcomCamLscState;
+
 typedef struct QcomCamStreamState {
     QcomCamSensorId     sensor_id;
     QcomCamModeId       mode_id;
@@ -749,6 +767,7 @@ typedef struct QcomCamStreamState {
     QcomCamIspMetrics   last_metrics;
     QcomCamCompactStats last_stats;
     QcomCamStreamHwState hw;
+    QcomCamLscState     lsc;
 } QcomCamStreamState;
 
 /* Complete 3A telemetry snapshot (ready for V57AP 79-slot META) */
@@ -837,6 +856,7 @@ typedef struct QcomCamPipeline {
 
     QcomCamEepromCal       eeprom[QCOM_CAM_SENSOR_COUNT];
     QcomCamLscTable        lsc[QCOM_CAM_SENSOR_COUNT];
+    QcomCamLscCal          lsc_cal[QCOM_CAM_SENSOR_COUNT];
     QcomCamOisInfo         ois[QCOM_CAM_SENSOR_COUNT];
     QcomCamPdafCal         pdaf_cal[2];
     QcomCamStreamState     streams[QCOM_CAM_ACTIVE_STREAMS];

@@ -344,14 +344,13 @@ static void test_all_4_sensors_cdm_pipeline(void)
         uint32_t exp_g;
         uint32_t exp_b;
         uint32_t exp_r;
-        uint16_t exp_bl10;
         uint32_t exp_bls_scale;
         uint8_t  exp_d50_qf;
     } kExpect[4] = {
-        { QCOM_CAM_REAR_MAIN,  0x08000000U, 0x0DA80000U, 0x10620000U, 64U, 0x0888U, 3U },
-        { QCOM_CAM_FRONT,      0x08000000U, 0x0D320000U, 0x0CF60000U,  2U, 0x0804U, 2U }, /* OV32C: BLS=2, Q_FACTOR=2 (Q9)! */
-        { QCOM_CAM_REAR_ULTRA, 0x08000000U, 0x0C160000U, 0x0DE20000U, 65U, 0x088DU, 3U },
-        { QCOM_CAM_REAR_TELE,  0x08000000U, 0x0C220000U, 0x0E580000U, 64U, 0x088AU, 3U },
+        { QCOM_CAM_REAR_MAIN,  0x08000000U, 0x0DA80000U, 0x10620000U, 0x087FU, 3U },
+        { QCOM_CAM_FRONT,      0x08000000U, 0x0D320000U, 0x0CF60000U, 0x0888U, 2U }, /* OV32C: Q_FACTOR=2 (Q9)! */
+        { QCOM_CAM_REAR_ULTRA, 0x08000000U, 0x0C160000U, 0x0DE20000U, 0x087FU, 3U },
+        { QCOM_CAM_REAR_TELE,  0x08000000U, 0x0C220000U, 0x0E580000U, 0x087FU, 3U },
     };
 
     /* Verify OV32C Q_FACTOR == 2 (Q9) across ALL 5 CCT anchors! */
