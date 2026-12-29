@@ -1868,8 +1868,9 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         const uint64_t oldest_ns = (qwin.gyro_end_ns > 75000000ULL) ? (qwin.gyro_end_ns - 75000000ULL) : 0ULL;
         const uint64_t start_ns  = (hw->eis.last_gyro_ts_ns > oldest_ns) ? hw->eis.last_gyro_ts_ns
                                    : ((hw->eis.last_gyro_ts_ns != 0ULL) ? oldest_ns : qwin.gyro_start_ns);
-        const uint64_t t0_ticks = (start_ns * CSID780_QTIMER_FREQ_HZ) / 1000000000ULL;
-        const uint64_t t1_ticks = (qwin.gyro_end_ns * CSID780_QTIMER_FREQ_HZ) / 1000000000ULL;
+        /* 192 ticks per 10000 ns, the inverse of qcom_cam_csid_qtimer_to_ns(). ns * 19200000 exceeds 64 bits at 960 s. */
+        const uint64_t t0_ticks = start_ns / 10000ULL * 192ULL + start_ns % 10000ULL * 192ULL / 10000ULL;
+        const uint64_t t1_ticks = qwin.gyro_end_ns / 10000ULL * 192ULL + qwin.gyro_end_ns % 10000ULL * 192ULL / 10000ULL;
         gyro_cnt = p->gyro_fn(p->gyro_ctx, t0_ticks, t1_ticks, gyro_buf, 32U);
         if (gyro_cnt > 32U) gyro_cnt = 32U;
     }
