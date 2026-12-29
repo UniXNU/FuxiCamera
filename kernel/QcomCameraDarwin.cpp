@@ -3012,7 +3012,7 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         };
         const uint32_t tg = static_cast<uint32_t>((static_cast<uint64_t>(st.ae.cur_gain_q8) * dg) >> 8);
         snprintf(out, cap, "dbg_iq=0x%x sensor=%u ife=0x%x gamma=%u ipe frames=%u avg_us=%u max_us=%u gain_q8=%u node=%u lux=%u cct=%u\n"
-                 "still: ok=%u bad=%u err=%#x us=%u sess=%d st=%u fallback=%u linear=%u tone=%#x/%#x "
+                 "still: ok=%u bad=%u err=%#x us=%u sess=%d st=%u fallback=%u retry=%u linear=%u tone=%#x/%#x "
                  "fmt=%c%c%c%c in=%ux%u out=%ux%u why=%u\n",
                  __atomic_load_n(&gCam.pipe.dbg_iq, __ATOMIC_ACQUIRE), static_cast<uint32_t>(st.sensor_id), st.hw.ife_iq_mask, st.hw.ife_gamma, cnt,
                  cnt != 0u ? static_cast<uint32_t>(sum * 10u / (192u * static_cast<uint64_t>(cnt))) : 0u,
@@ -3020,7 +3020,7 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
                  static_cast<uint32_t>(st.ae.lux_idx), static_cast<uint32_t>(st.awb.cct_k),
                  st.hw.still_ipe_ok, st.hw.still_ipe_bad, st.hw.still_ipe_err, st.hw.still_ipe_us, static_cast<int>(ss),
                  (ss < QCOM_CAM_ICP_MAX_SESSIONS) ? static_cast<uint32_t>(gCam.pipe.icp.sessions[ss].state) : 0xFFu,
-                 st.hw.ipe_still_failed, st.hw.still_linear, st.hw.still_tone_req, st.hw.still_tone_out,
+                 st.hw.ipe_still_failed, st.hw.still_retries, st.hw.still_linear, st.hw.still_tone_req, st.hw.still_tone_out,
                  fcc(24u), fcc(16u), fcc(8u),
                  fcc(0u), st.hw.still_in[0], st.hw.still_in[1], st.hw.still_out[0],
                  st.hw.still_out[1], st.hw.still_tone_why);

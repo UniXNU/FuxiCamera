@@ -285,6 +285,10 @@ typedef struct QcomCamZeroCopyTarget {
     uint16_t cct_k;
     uint16_t ipe_in_w;           /* Still frame: size of the IPE input */
     uint16_t ipe_in_h;
+    uint8_t  still_idx;          /* 1 + index in still_plan, 0 for a frame outside the plan */
+    uint8_t  still_gen;          /* Capture and attempt it belongs to */
+    uint8_t  still_try;
+    uint8_t  pad_still;
     uint64_t job_cookie;         /* Returned verbatim in completion callback */
     /* Optional simultaneous 2nd (Video) & 3rd (App/FD) outputs for Path A IPE 680 SIMO */
     uint64_t video_y_iova;
@@ -585,6 +589,11 @@ typedef struct QcomCamHwDoneItem {
 #define QCOM_CAM_EXP_HIST       8U
 #define QCOM_CAM_STILL_FRAMES   21U /* Frame records per channel in the capture command */
 #define QCOM_CAM_STILL_QUEUE    32U
+#define QCOM_CAM_STILL_TRIES    3U  /* Times the rest of a capture is taken again after an IPE error */
+#define QCOM_CAM_IPE_SLOT_FREE  0U  /* inflight_ipe_valid */
+#define QCOM_CAM_IPE_SLOT_BUSY  1U
+#define QCOM_CAM_IPE_SLOT_DONE  2U  /* completion is being handled */
+#define QCOM_CAM_IPE_SLOT_RETRY 3U  /* still frame to be taken again */
 
 /* Why a still frame is not in the linear encoding iOS asked for */
 #define QCOM_CAM_TONE_WHY_LINEAR  0U /* it is */
@@ -753,6 +762,10 @@ typedef struct QcomCamStreamHwState {
     uint32_t                 still_expect;      /* 1 + index of the next still frame to give to the IPE */
     uint32_t                 still_done;        /* Still frames given to the IPE since stream start */
     uint32_t                 still_redo;        /* Still frames taken again */
+    uint32_t                 still_retries;     /* IPE errors of still frames answered by taking them again */
+    uint8_t                  still_gen;         /* Counts the capture commands */
+    uint8_t                  still_try;         /* Attempt of the current capture, 0..QCOM_CAM_STILL_TRIES */
+    uint16_t                 pad_retry;
     uint32_t                 still_head;
     uint32_t                 still_count;
     QcomCamZeroCopyTarget    still_queue[QCOM_CAM_STILL_QUEUE];
