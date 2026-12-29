@@ -2210,23 +2210,22 @@ static uint32_t permille_to_q16(uint16_t val)
 }
 
 /* AF window record shared by 0x841b and 0x841c (H16ISP 0x24ec04e10..0x24ec04f08, 0x24ed12758..0x24ed12798):
- * +0x00 u32 channel, +0x04 u16 index of the face window (0xffff = none), +0x06 u16 scale,
+ * +0x00 u32 channel, +0x04 u16 index of the window with TrackLargestFace (0xffff = none): the largest face of the
+ * frame replaces it, +0x06 u16 FaceTrackingScale Q12 (0x24ec04ed0..0x24ec04f08),
  * +0x08 16 x {hStart, vStart, width, height} u16, +0x88 u16 window count, +0x8a 16 x u8 weight, +0x9a u16 mask. */
 #define FUXI_H16_AF_WINDOW_REC_BYTES 0x9CU
 
 static void ctrl_apply_af_windows(FuxiH16Controller *ctrl, uint32_t st, const uint8_t *rec)
 {
     const uint16_t count    = rd_u16(rec, 0x88U);
-    const uint16_t face_idx = rd_u16(rec, 0x04U);
     if (count == 0U || count > 16U) return;
-    const int is_face = (face_idx < count) ? 1 : 0;
 
-    /* The focus statistics have one region: the face window, else the box around the weighted windows. */
+    /* The focus statistics have one region: the box around the weighted windows. */
     uint32_t any = 0U;
     for (uint32_t i = 0U; i < count; i++) any |= rec[0x8AU + i];
     uint32_t x0 = 1000U, y0 = 1000U, x1 = 0U, y1 = 0U;
     for (uint32_t i = 0U; i < count; i++) {
-        if (is_face ? (i != face_idx) : (any != 0U && rec[0x8AU + i] == 0U)) continue;
+        if (any != 0U && rec[0x8AU + i] == 0U) continue;
         const uint32_t x = rd_u16(rec, 0x08U + i * 8U), y = rd_u16(rec, 0x0AU + i * 8U);
         const uint32_t w = rd_u16(rec, 0x0CU + i * 8U), h = rd_u16(rec, 0x0EU + i * 8U);
         if (w == 0U || h == 0U) continue;
@@ -2241,19 +2240,14 @@ static void ctrl_apply_af_windows(FuxiH16Controller *ctrl, uint32_t st, const ui
 
     QcomCamAfRoi roi;
     memset(&roi, 0, sizeof(roi));
-    roi.source  = is_face ? QCOM_CAM_AF_ROI_FACE : QCOM_CAM_AF_ROI_WINDOW;
+    roi.source  = QCOM_CAM_AF_ROI_WINDOW;
     roi.x_q16   = permille_to_q16((uint16_t)x0);
     roi.y_q16   = permille_to_q16((uint16_t)y0);
     roi.w_q16   = permille_to_q16((uint16_t)(x1 - x0));
     roi.h_q16   = permille_to_q16((uint16_t)(y1 - y0));
     roi.weight  = 1000U;
-    roi.face_id = is_face ? 1U : 0U;
     if (roi.w_q16 == 0U || roi.h_q16 == 0U) return;
-    if (is_face) {
-        if (ctrl->ops.update_face_roi != NULL) {
-            (void)ctrl->ops.update_face_roi(ctrl->ops.ctx, st, &roi, 1);
-        }
-    } else if (ctrl->ops.set_af_roi != NULL) {
+    if (ctrl->ops.set_af_roi != NULL) {
         (void)ctrl->ops.set_af_roi(ctrl->ops.ctx, st, &roi);
     }
 }
