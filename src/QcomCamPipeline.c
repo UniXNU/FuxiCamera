@@ -232,7 +232,7 @@ static void pipeline_icp_on_frame_done(void *ctx, uint32_t session_idx, uint64_t
                 __atomic_add_fetch(&hw->zero_copy_done, 1U, __ATOMIC_RELAXED);
             }
             (void)pipeline_done_push(p, stream_idx, &tgt,
-                                     (err == QCOM_CAM_HFI_ERR_NONE) ? 0 : -5);
+                                     (err == QCOM_CAM_HFI_ERR_NONE) ? 0 : -(int)(0x1000000U + err));
         }
     }
     __atomic_or_fetch(&hw->pending_events, QCOM_CAM_HWEVT_ICP_DONE, __ATOMIC_RELEASE);
