@@ -2240,6 +2240,43 @@ static void ctrl_apply_af_windows(FuxiH16Controller *ctrl, uint32_t st, const ui
     }
 }
 
+/* Frame record of the unified capture command, written by H16ISP 0x24ec32b64 (0x44 B): +0x00 s16 exposure bias
+ * Q7.8, +0x04 u8 exposure type (3: +0x08 f32 gain and +0x0c u32 integration time in us), +0x14 f32 MaxAGC. */
+#define FUXI_H16_STILL_REC_BYTES     0x44U
+#define FUXI_H16_STILL_CH_REC_BYTES  0x598U
+#define FUXI_H16_STILL_CH_REC_OFF    0x11CU
+
+static uint32_t f32_bits_to_q8(uint32_t bits)
+{
+    const uint32_t exp = (bits >> 23) & 0xFFU;
+    if ((bits >> 31) != 0U || exp < 119U || exp > 150U) return 0U;
+    const uint32_t man = (bits & 0x7FFFFFU) | 0x800000U;
+    return man >> (142U - (exp < 142U ? exp : 142U)); /* value * 256 = man * 2^(exp - 127 - 23 + 8) */
+}
+
+static void ctrl_begin_stills(FuxiH16Controller *ctrl, uint32_t ch, const uint8_t *recs, uint32_t count)
+{
+    FuxiH16ChState *cs = &ctrl->ch[ch];
+    QcomCamStillFrame frames[QCOM_CAM_STILL_FRAMES];
+    memset(frames, 0, sizeof(frames));
+    if (count == 0U) count = 1U;
+    if (count > QCOM_CAM_STILL_FRAMES) count = QCOM_CAM_STILL_FRAMES;
+    for (uint32_t i = 0U; recs != NULL && i < count; i++) {
+        const uint8_t *r   = recs + i * FUXI_H16_STILL_REC_BYTES;
+        frames[i].bias_q8  = rd_i16(r, 0x00U);
+        frames[i].manual   = (r[0x04U] == 3U) ? 1U : 0U;
+        frames[i].gain_q8  = f32_bits_to_q8(rd_u32(r, 0x08U));
+        frames[i].time_us  = rd_u32(r, 0x0CU);
+    }
+    cs->still_pending_frames = (uint16_t)count;
+    cs->still_use_flash      = (cs->strobe_armed || cs->flash_armed) ? 1U : 0U;
+    cs->bracketing_total     = (uint8_t)count;
+    cs->bracketing_idx       = 0U;
+    if (ctrl->ops.capture_stills != NULL) {
+        (void)ctrl->ops.capture_stills(ctrl->ops.ctx, cs->backing_stream, frames, count);
+    }
+}
+
 uint32_t fuxi_h16_ctrl_active_stream(const FuxiH16Controller *ctrl, uint32_t ch)
 {
     if (ctrl == NULL || ch >= FUXI_H16_MAX_CHANNELS) return 0U;
@@ -2255,9 +2292,7 @@ int fuxi_h16_ctrl_ch_wants_still(const FuxiH16Controller *ctrl, uint32_t ch,
     if (ctrl == NULL || ch >= FUXI_H16_MAX_CHANNELS) return 0;
     const FuxiH16ChState *cs = &ctrl->ch[ch];
     const int is_still = (pool_type == FUXI_H16_POOL_TYPE_STILL ||
-                          pool_type == FUXI_H16_POOL_TYPE_STILL_YCC ||
-                          cs->still_pending_frames > 0U ||
-                          cs->capture_path == (uint8_t)FUXI_H16_PATH_STILL) ? 1 : 0;
+                          pool_type == FUXI_H16_POOL_TYPE_STILL_YCC) ? 1 : 0;
     if (is_still) {
         if (out_use_flash != NULL) {
             *out_use_flash = (cs->still_use_flash || cs->strobe_armed || cs->flash_armed) ? 1 : 0;
@@ -2648,6 +2683,17 @@ static void ctrl_fill_abs_color_cal(const FuxiH16Controller *ctrl, uint32_t ch, 
     buf[0x17U] = 0U;
 }
 
+static int ctrl_is_group_3a(uint16_t opcode)
+{
+    if (opcode == FUXI_CISP_CMD_STILL_BRACKET_TRIGGER || opcode == FUXI_CISP_CMD_STILL_BRACKET_TRIGGER_EXT ||
+        opcode == FUXI_CISP_CMD_GROUP_STILL_UNIFIED || opcode == FUXI_CISP_CMD_GROUP_STILL_BRACKET ||
+        opcode == FUXI_CISP_CMD_AF_GROUP_WINDOW_PARAMS) {
+        return 0;
+    }
+    const uint32_t grp = (uint32_t)opcode & 0x7F00U;
+    return grp == 0x0200U || grp == 0x0400U || grp == 0x0A00U;
+}
+
 int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type,
                                    uint32_t client_sync_epoch, uint8_t *buf, uint32_t size,
                                    uint16_t *out_cisp_status)
@@ -2700,6 +2746,21 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
         ctrl_record_opcode(ctrl, opcode, diag_ch, 0U, FUXI_H16_RC_NO_POWER);
         fuxi_h16_diag_record(&ctrl->diag, opcode, diag_ch, 1U, FUXI_H16_RC_NO_POWER);
         return FUXI_H16_RC_NO_POWER;
+    }
+
+    /* Channel word 0x80000000: an exposure, focus or color setting for a group. Bits 30..16 select the
+     * channels; none selected means every channel that streams (0x0204 from the capture session). */
+    if ((raw_w0 & 0x80000000U) != 0U && ctrl_is_group_3a(opcode)) {
+        const uint32_t sel = (raw_w0 >> 16) & 0x7FFFU;
+        int32_t rc = FUXI_H16_RC_SUCCESS;
+        for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; c++) {
+            if (sel != 0U ? ((sel & (1U << c)) == 0U) : ((ctrl->streaming_mask & (1U << c)) == 0U)) continue;
+            wr_u32(buf, 8U, c);
+            const int32_t r = fuxi_h16_ctrl_send_command(ctrl, client_type, client_sync_epoch, buf, size, out_cisp_status);
+            if (rc == FUXI_H16_RC_SUCCESS) rc = r;
+        }
+        wr_u32(buf, 8U, raw_w0);
+        return rc;
     }
 
     uint16_t cisp_status = FUXI_H16_CISP_STATUS_OK;
@@ -3836,6 +3897,29 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
             ctrl_apply_capture_path_tuning(ctrl, ch);
         }
         break;
+    case FUXI_CISP_CMD_GROUP_STILL_UNIFIED: /* 0x025d: +0x0c u16 channel records, +0x0e u16 frames in each */
+        if (size >= FUXI_H16_STILL_CH_REC_OFF) {
+            const uint32_t nch    = rd_u16(buf, 0x0CU);
+            const uint32_t frames = rd_u16(buf, 0x0EU);
+            for (uint32_t i = 0U; i < nch && i < 3U; i++) {
+                const size_t off = FUXI_H16_STILL_CH_REC_OFF + (size_t)i * FUXI_H16_STILL_CH_REC_BYTES;
+                if (off + FUXI_H16_STILL_CH_REC_BYTES > size || frames > QCOM_CAM_STILL_FRAMES) break;
+                const uint32_t rec_ch = rd_u32(buf, (uint32_t)off) & 0xFFFFU;
+                if (rec_ch < FUXI_H16_MAX_CHANNELS) ctrl_begin_stills(ctrl, rec_ch, buf + off + 4U, frames);
+            }
+        }
+        break;
+    case FUXI_CISP_CMD_GROUP_STILL_BRACKET: /* 0x021c */
+    case FUXI_CISP_CMD_GROUP_STILL:         /* 0x012a */
+        if (size >= 0x10U) {
+            const uint32_t frames = rd_u16(buf, opcode == FUXI_CISP_CMD_GROUP_STILL ? 0x0EU : 0x0CU);
+            const uint32_t pri    = raw_w0 & 0xFFFFU;
+            const uint32_t mask   = ((raw_w0 >> 16) & 0x7FFFU) | (pri < FUXI_H16_MAX_CHANNELS ? (1U << pri) : 0U);
+            for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; c++) {
+                if ((mask & (1U << c)) != 0U) ctrl_begin_stills(ctrl, c, NULL, frames);
+            }
+        }
+        break;
     case FUXI_CISP_CMD_MULTICAM_SESSION_CREATE: /* 0x3400 (76 B) */
         if (size >= sizeof(FuxiH16CispMultiCamCreate)) {
             FuxiH16CispMultiCamCreate mc;
@@ -4085,7 +4169,7 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
     snap.channel         = ch;
     snap.apple_sensor_id = fuxi_h16_apple_sensor_id(ctrl->platform_id, ch);
     snap.cfg_idx         = (uint8_t)cs->selected_cfg;
-    snap.is_still        = (is_still != 0U || cs->still_pending_frames > 0U) ? 1U : 0U;
+    snap.is_still        = (is_still != 0U) ? 1U : 0U;
     snap.capture_path    = snap.is_still ? (uint8_t)FUXI_H16_PATH_STILL : cs->capture_path;
     snap.bayer_phase     = sd ? kQcomToAppleBayer[(uint32_t)sd->bayer_fmt & 3U] : 3U;
     snap.has_vcm         = (qcom_cam_sensor_has_vcm(phys) != 0) ? 1U : 0U;
@@ -4210,6 +4294,15 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
 
     if (ctrl->ops.get_3a_telemetry != NULL) {
         (void)ctrl->ops.get_3a_telemetry(ctrl->ops.ctx, st, &snap.t3a);
+    }
+    QcomCamAePending fe;
+    if (ctrl->ops.frame_exposure != NULL &&
+        ctrl->ops.frame_exposure(ctrl->ops.ctx, st, sof_qtimer, &fe) == 0) {
+        snap.t3a.shutter_ns      = fe.shutter_ns;
+        snap.t3a.shutter_lines   = fe.shutter_lines;
+        snap.t3a.again_q8        = fe.analog_gain_q8;
+        snap.t3a.sensor_dgain_q8 = fe.sensor_dgain_q8;
+        snap.t3a.isp_dgain_q8    = fe.isp_dgain_q8;
     }
     if (ctrl->ops.get_focus_state != NULL) {
         (void)ctrl->ops.get_focus_state(ctrl->ops.ctx, st, &snap.af);

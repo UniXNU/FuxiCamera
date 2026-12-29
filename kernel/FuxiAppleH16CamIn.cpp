@@ -508,6 +508,8 @@ int opsSetFocusDac(void *, uint32_t st, uint16_t dac)                { return qc
 int opsSetAfRoi(void *, uint32_t st, const QcomCamAfRoi *roi)        { return qcom_camera_set_af_roi(st, roi); }
 int opsUpdateFaceRoi(void *, uint32_t st, const QcomCamAfRoi *roi, int p) { return qcom_camera_update_face_roi(st, roi, p); }
 int opsTriggerAf(void *, uint32_t st)                                { return qcom_camera_trigger_af(st); }
+int opsCaptureStills(void *, uint32_t st, const QcomCamStillFrame *f, uint32_t n) { return qcom_camera_capture_stills(st, f, n); }
+int opsFrameExposure(void *, uint32_t st, uint64_t sof, QcomCamAePending *out) { return qcom_camera_frame_exposure(st, sof, out); }
 int opsSetAeAuto(void *, uint32_t st, int en)                        { return qcom_camera_set_ae_auto(st, en); }
 int opsSetAeLock(void *, uint32_t st, int lk)                        { return qcom_camera_set_ae_lock(st, lk); }
 int opsSetAeBias(void *, uint32_t st, int32_t bias)                  { return qcom_camera_set_ae_bias(st, bias); }
@@ -1587,6 +1589,8 @@ public:
         ops.set_af_roi         = opsSetAfRoi;
         ops.update_face_roi    = opsUpdateFaceRoi;
         ops.trigger_af         = opsTriggerAf;
+        ops.capture_stills     = opsCaptureStills;
+        ops.frame_exposure     = opsFrameExposure;
         ops.set_ae_auto        = opsSetAeAuto;
         ops.set_ae_lock        = opsSetAeLock;
         ops.set_ae_bias        = opsSetAeBias;
@@ -3170,6 +3174,7 @@ public:
                     tgt.height        = pm->p0_h;
                     tgt.pixel_format  = pm->pixel_format;
                     tgt.is_still      = wants_still ? 1U : 0U;
+                    tgt.on_capture    = tgt.is_still;
                     tgt.use_flash     = (wants_still && use_flash) ? 1U : 0U;
                     tgt.warm_permille = static_cast<uint16_t>(warm_permille);
                     tgt.job_cookie    = cookie;
@@ -3267,19 +3272,7 @@ public:
 
             (void)qcom_camera_set_color_space(stream_idx, 1, qcom_cam_px_full_range(px_fmt, 0));
 
-            int sub_rc = 0;
-            if (wants_still) {
-                uint32_t flash_fired = 0U, strobe_ma = 0U, strobe_cct = 0U;
-                sub_rc = qcom_camera_capture_still_zero_copy(
-                    stream_idx, &tgt, 120U, &flash_fired, &strobe_ma, &strobe_cct);
-                if (sub_rc == 0) {
-                    IOLockLock(fCtrlLock);
-                    fuxi_h16_ctrl_record_still_result(fCtrl, ch, flash_fired, strobe_ma, strobe_cct);
-                    IOLockUnlock(fCtrlLock);
-                }
-            } else {
-                sub_rc = qcom_camera_submit_zero_copy_job(stream_idx, &tgt);
-            }
+            const int sub_rc = qcom_camera_submit_zero_copy_job(stream_idx, &tgt);
 
             if (sub_rc != 0) {
                 /* Cleanly un-reserve this failed job without emitting spurious async completions while

@@ -326,6 +326,15 @@ typedef struct QcomCamAePending {
     uint32_t isp_dgain_q8;
 } QcomCamAePending;
 
+/* Exposure of one frame of a still capture (frame record of the capture command 0x025d). */
+typedef struct QcomCamStillFrame {
+    int16_t  bias_q8;          /* EV against the running AE */
+    uint8_t  manual;           /* 1: gain_q8 and time_us instead of the AE */
+    uint8_t  pad;
+    uint32_t gain_q8;
+    uint32_t time_us;
+} QcomCamStillFrame;
+
 typedef struct QcomCamAeDecision {
     uint8_t  hw_update;        /* 1 if sensor exposure/analog-gain I2C registers changed */
     uint8_t  settled;          /* 1 if within Chromatix +/-2 luma deadband */
@@ -566,6 +575,8 @@ int      qcom_cam_ae_set_roi(QcomCamAeState *ae, const QcomCamAeRoi *roi);
 void     qcom_cam_ae_set_metering(QcomCamAeState *ae, QcomCamAeMeterMode mode);
 void     qcom_cam_ae_set_max_gain(QcomCamAeState *ae, uint32_t max_gain_q8);
 void     qcom_cam_ae_set_manual(QcomCamAeState *ae, uint64_t shutter_ns, uint32_t again_q8);
+void     qcom_cam_ae_still_exposure(const QcomCamAeState *ae, const QcomCamStillFrame *f,
+                                    QcomCamAePending *out);
 uint32_t qcom_cam_ae_frame_isp_dgain_q8(const QcomCamAeState *ae, uint32_t frame_seq);
 /* Unified Chromatix N+2 AE step (16x16 metering, FrameSA, SatPrevSA, DarkPrevSA, knee table, anti-banding). */
 int      qcom_cam_ae_step_unified(QcomCamAeState *ae, const uint8_t ae_grid_luma8[256],

@@ -255,6 +255,9 @@ enum FuxiH16CispOpcode {
     FUXI_CISP_CMD_STILL_BRACKET_TRIGGER     = 0x023DU,
     FUXI_CISP_CMD_FLASH_AE_METERING         = 0x024AU,
     FUXI_CISP_CMD_STILL_BRACKET_TRIGGER_EXT = 0x024DU,
+    FUXI_CISP_CMD_GROUP_STILL_UNIFIED       = 0x025DU, /* 4628 B: per-channel frame records */
+    FUXI_CISP_CMD_GROUP_STILL_BRACKET       = 0x021CU, /* 48 B: +0x0c u16 frame count */
+    FUXI_CISP_CMD_GROUP_STILL               = 0x012AU, /* 48 B: +0x0e u16 frame count */
     FUXI_CISP_CMD_AE_WINDOW_PARAMS          = 0x8200U,
     FUXI_CISP_CMD_AE_METERING_MODE          = 0x8206U,
     FUXI_CISP_CMD_AE_MATRIX_META_SET        = 0x820BU,
@@ -743,6 +746,8 @@ typedef struct FuxiH16Ops {
     int      (*set_af_roi)(void *ctx, uint32_t stream_idx, const QcomCamAfRoi *roi);
     int      (*update_face_roi)(void *ctx, uint32_t stream_idx, const QcomCamAfRoi *roi, int present);
     int      (*trigger_af)(void *ctx, uint32_t stream_idx);
+    int      (*capture_stills)(void *ctx, uint32_t stream_idx, const QcomCamStillFrame *frames, uint32_t count);
+    int      (*frame_exposure)(void *ctx, uint32_t stream_idx, uint64_t sof_qtimer, QcomCamAePending *out);
 
     int      (*set_ae_auto)(void *ctx, uint32_t stream_idx, int auto_enable);
     int      (*set_ae_lock)(void *ctx, uint32_t stream_idx, int lock);

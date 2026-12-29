@@ -506,6 +506,37 @@ static int pipeline_pop_zc_target(QcomCamStreamHwState *hw, QcomCamZeroCopyTarge
     return 1;
 }
 
+static int pipeline_pop_still_target(QcomCamStreamHwState *hw, QcomCamZeroCopyTarget *out)
+{
+    if (hw->still_count == 0U) return 0;
+    *out = hw->still_queue[hw->still_head];
+    hw->still_head = (hw->still_head + 1U) % QCOM_CAM_STILL_QUEUE;
+    hw->still_count--;
+    return 1;
+}
+
+/* Still index of a finished frame, 0 for a streaming frame. Surfaces are matched to still frames by order, so
+ * when one was skipped it and the later ones are taken again. */
+static uint32_t pipeline_still_index(QcomCamStreamHwState *hw, uint32_t frame, int busy)
+{
+    if (hw->still_expect == 0U || hw->still_expect > hw->still_plan_cnt) return 0U;
+    const uint32_t still = hw->exp_still[frame % QCOM_CAM_EXP_HIST];
+    if (still == hw->still_expect && !busy) {
+        hw->still_expect++;
+        return still;
+    }
+    int coming = 0;
+    for (uint32_t k = 0U; k < QCOM_CAM_EXP_HIST; k++) {
+        if (hw->exp_still[k] == hw->still_expect && (int32_t)(hw->exp_hist[k].frame_seq - frame) > 0) coming = 1;
+    }
+    if (!coming && hw->still_plan_next >= hw->still_expect) {
+        pipe_zero(hw->exp_still, sizeof(hw->exp_still));
+        hw->still_plan_next = hw->still_expect - 1U;
+        hw->still_redo++;
+    }
+    return 0U;
+}
+
 static void pipeline_make_scratch_target(const QcomCamStreamHwState *hw,
                                          const QcomCamSensorModeDesc *m,
                                          QcomCamZeroCopyTarget *out)
@@ -2502,6 +2533,11 @@ static void pipeline_exposure_reset(QcomCamStreamState *s)
     hw->exp_hist_last  = 0U;
     hw->exp_write_due  = 0U;
     for (uint32_t k = 0U; k < QCOM_CAM_EXP_HIST; k++) hw->exp_hist[k] = s->ae.pending[0];
+    pipe_zero(hw->exp_still, sizeof(hw->exp_still));
+    pipe_zero(hw->exp_sof, sizeof(hw->exp_sof));
+    hw->still_plan_cnt  = 0U;
+    hw->still_plan_next = 0U;
+    hw->still_expect    = 0U;
 }
 
 /* ISP gain and white balance state of the frame the next register update is for */
@@ -2521,22 +2557,33 @@ static void pipeline_exposure_at_sof(QcomCamPipeline *p, uint32_t idx, const Qco
     QcomCamStreamState   *s  = &p->streams[idx];
     QcomCamStreamHwState *hw = &s->hw;
     const uint32_t n = __atomic_load_n(&hw->sof_id, __ATOMIC_ACQUIRE);
+    QcomCamAePending next;
+    pipe_zero(&next, sizeof(next));
+    next.shutter_lines   = s->ae.cur_lines;
+    next.shutter_ns      = s->ae.cur_shutter_ns;
+    next.analog_gain_q8  = s->ae.cur_gain_q8;
+    next.sensor_dgain_q8 = s->ae.cur_sensor_dgain_q8;
+    next.isp_dgain_q8    = s->ae.cur_isp_dgain_q8;
+    uint8_t still = 0U;
+    if (hw->still_plan_next < hw->still_plan_cnt) {
+        qcom_cam_ae_still_exposure(&s->ae, &hw->still_plan[hw->still_plan_next], &next);
+        still = (uint8_t)(++hw->still_plan_next);
+        hw->exp_write_due = 1U;
+    }
     if (hw->exp_write_due != 0U) {
-        hw->exp_write_due = 0U;
-        (void)qcom_cam_sensor_set_exposure_gain(&p->ops, s->sensor_id, m, s->ae.cur_lines, s->ae.cur_gain_q8);
+        /* After the last still frame the running AE exposure is written again. */
+        hw->exp_write_due = still;
+        (void)qcom_cam_sensor_set_exposure_gain(&p->ops, s->sensor_id, m, next.shutter_lines, next.analog_gain_q8);
     }
     /* Frames whose SOF was handled together with this one still have the previous exposure. */
     const QcomCamAePending prev = hw->exp_hist[hw->exp_hist_last % QCOM_CAM_EXP_HIST];
     for (uint32_t f = hw->exp_hist_last + 1U; f < n + 2U && n + 2U - f < QCOM_CAM_EXP_HIST; f++) {
-        hw->exp_hist[f % QCOM_CAM_EXP_HIST] = prev;
+        hw->exp_hist[f % QCOM_CAM_EXP_HIST]  = prev;
+        hw->exp_still[f % QCOM_CAM_EXP_HIST] = 0U;
     }
-    QcomCamAePending *e = &hw->exp_hist[(n + 2U) % QCOM_CAM_EXP_HIST];
-    e->frame_seq       = n + 2U;
-    e->shutter_lines   = s->ae.cur_lines;
-    e->shutter_ns      = s->ae.cur_shutter_ns;
-    e->analog_gain_q8  = s->ae.cur_gain_q8;
-    e->sensor_dgain_q8 = s->ae.cur_sensor_dgain_q8;
-    e->isp_dgain_q8    = s->ae.cur_isp_dgain_q8;
+    next.frame_seq = n + 2U;
+    hw->exp_hist[(n + 2U) % QCOM_CAM_EXP_HIST]  = next;
+    hw->exp_still[(n + 2U) % QCOM_CAM_EXP_HIST] = still;
     hw->exp_hist_last  = n + 2U;
 }
 
@@ -2562,7 +2609,8 @@ static void pipeline_run_hw_3a_stats(QcomCamPipeline *p, uint32_t idx, uint32_t 
         QcomCamAeDecision dec;
         const uint32_t f = hw->stats_be_frame;
         s->ae.pending[f & 3U] = hw->exp_hist[f % QCOM_CAM_EXP_HIST];
-        if (qcom_cam_ae_step_from_hw_be(&s->ae, aec.ae_grid_luma8, aec.p05_luma8, aec.p98_luma8,
+        if (hw->exp_still[f % QCOM_CAM_EXP_HIST] == 0U &&
+            qcom_cam_ae_step_from_hw_be(&s->ae, aec.ae_grid_luma8, aec.p05_luma8, aec.p98_luma8,
                                         aec.sat_ratio_q10, f, &dec) != 0) {
             hw->exp_write_due = 1U;
         }
@@ -3802,6 +3850,12 @@ int qcom_cam_pipeline_queue_zc_target(QcomCamPipeline *p, uint32_t idx,
         return -2;
     }
     QcomCamStreamHwState *hw = &p->streams[idx].hw;
+    if (target->on_capture != 0U) {
+        if (hw->still_count >= QCOM_CAM_STILL_QUEUE) return -3;
+        hw->still_queue[(hw->still_head + hw->still_count) % QCOM_CAM_STILL_QUEUE] = *target;
+        hw->still_count++;
+        return 0;
+    }
     if (hw->zc_count >= QCOM_CAM_ZC_QUEUE_CAP) return -3;
     hw->zc_queue[hw->zc_tail] = *target;
     hw->zc_tail = (hw->zc_tail + 1U) % QCOM_CAM_ZC_QUEUE_CAP;
@@ -3849,6 +3903,40 @@ void qcom_cam_pipeline_flush_zc_queue(QcomCamPipeline *p, uint32_t idx, int stat
     while (pipeline_pop_zc_target(hw, &tgt)) {
         (void)pipeline_done_push(p, idx, &tgt, (int32_t)status);
     }
+    hw->still_plan_cnt  = 0U;
+    hw->still_plan_next = 0U;
+    hw->still_expect    = 0U;
+    while (pipeline_pop_still_target(hw, &tgt)) {
+        (void)pipeline_done_push(p, idx, &tgt, (int32_t)status);
+    }
+}
+
+int qcom_cam_pipeline_capture_stills(QcomCamPipeline *p, uint32_t idx,
+                                     const QcomCamStillFrame *frames, uint32_t count)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || !frames || count == 0U || count > QCOM_CAM_STILL_FRAMES) return -1;
+    QcomCamStreamHwState *hw = &p->streams[idx].hw;
+    if (hw->hw_active == 0U || hw->exec_path != QCOM_CAM_HW_PATH_A_IFE_IPE) return -2;
+    memcpy(hw->still_plan, frames, count * sizeof(frames[0]));
+    pipe_zero(hw->exp_still, sizeof(hw->exp_still));
+    hw->still_plan_next = 0U;
+    hw->still_expect    = 1U;
+    hw->still_plan_cnt  = count;
+    return 0;
+}
+
+int qcom_cam_pipeline_frame_exposure(const QcomCamPipeline *p, uint32_t idx, uint64_t sof_qtimer,
+                                     QcomCamAePending *out)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || !out || sof_qtimer == 0ULL) return -1;
+    const QcomCamStreamHwState *hw = &p->streams[idx].hw;
+    for (uint32_t k = 0U; k < QCOM_CAM_EXP_HIST; k++) {
+        if (hw->exp_sof[k] == sof_qtimer && hw->exp_hist[k].shutter_lines != 0U) {
+            *out = hw->exp_hist[k];
+            return 0;
+        }
+    }
+    return -1;
 }
 
 int qcom_cam_pipeline_submit_bps_still(QcomCamPipeline *p, uint32_t idx,
@@ -4064,6 +4152,7 @@ static uint32_t pipeline_dispatch_ife_comp_done(QcomCamPipeline *p, QcomCamStrea
             const uint32_t newest = (armed != 0U) ? hw->tp10_armed_slot : hw->tp10_hw_slot;
             if (newest != slot) {
                 hw->tp10_sof[slot % QCOM_CAM_TP10_SOF_SLOTS] = hw->done_sof_qtimer;
+                hw->tp10_frame[slot % QCOM_CAM_TP10_SOF_SLOTS] = hw->done_frame_id;
                 __atomic_store_n(&hw->tp10_ready_slot, slot, __ATOMIC_RELEASE);
                 ev_bits |= QCOM_CAM_HWEVT_IFE_VIDEO;
             } else {
@@ -4165,6 +4254,7 @@ int qcom_cam_pipeline_hw_csid_isr(QcomCamPipeline *p, uint32_t csid_region, uint
                 hw->last_sof_qtimer = curr_t;
                 hw->prev_sof_qtimer = prev_t;
             }
+            hw->exp_sof[hw->sof_id % QCOM_CAM_EXP_HIST] = hw->last_sof_qtimer;
             __atomic_or_fetch(&hw->pending_events, QCOM_CAM_HWEVT_CSID_SOF, __ATOMIC_RELEASE);
             if (out_stream_mask) *out_stream_mask |= (1U << i);
         }
@@ -4450,13 +4540,18 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
         /* The IFE needs one slot to write and one armed, so the IPE gets the rest. A frame beyond that is
          * dropped here and its target stays queued for the next one. */
         const uint32_t ipe_max = (hw->bufs.tp10_slots > 3U) ? (hw->bufs.tp10_slots - 2U) : 1U;
-        if ((uint32_t)__builtin_popcount(pipeline_ipe_inflight_tp10_mask(hw)) >= ipe_max) {
+        const uint32_t frame   = hw->tp10_frame[slot % QCOM_CAM_TP10_SOF_SLOTS];
+        const int busy = (uint32_t)__builtin_popcount(pipeline_ipe_inflight_tp10_mask(hw)) >= ipe_max;
+        const uint32_t still = pipeline_still_index(hw, frame, busy);
+        if (busy) {
             hw->ipe_busy_drops++;
         } else {
             QcomCamZeroCopyTarget tgt;
-            if (!pipeline_pop_zc_target(hw, &tgt)) {
+            const int have = (still != 0U && pipeline_pop_still_target(hw, &tgt)) || pipeline_pop_zc_target(hw, &tgt);
+            if (!have) {
                 hw->scratch_drops++;
             } else {
+                hw->still_done += tgt.on_capture;
                 const int ipe_rc = pipeline_submit_ipe_frame(p, idx, slot, &tgt, 0, QCOM_CAM_IPE_OP_RT, 0);
                 __atomic_store_n(&p->dbg_ipe_sub_rc, (int32_t)ipe_rc, __ATOMIC_RELAXED);
                 if (ipe_rc != 0) (void)pipeline_done_push(p, idx, &tgt, -5);

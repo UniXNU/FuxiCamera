@@ -2506,6 +2506,24 @@ extern "C" int qcom_camera_trigger_af(uint32_t idx)
     return rc;
 }
 
+extern "C" int qcom_camera_capture_stills(uint32_t idx, const QcomCamStillFrame *frames, uint32_t count)
+{
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    IOLockLock(gCam.streamLock[idx]);
+    const int rc = qcom_cam_pipeline_capture_stills(&gCam.pipe, idx, frames, count);
+    IOLockUnlock(gCam.streamLock[idx]);
+    return rc;
+}
+
+extern "C" int qcom_camera_frame_exposure(uint32_t idx, uint64_t sof_qtimer, QcomCamAePending *out)
+{
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
+    IOLockLock(gCam.streamLock[idx]);
+    const int rc = qcom_cam_pipeline_frame_exposure(&gCam.pipe, idx, sof_qtimer, out);
+    IOLockUnlock(gCam.streamLock[idx]);
+    return rc;
+}
+
 extern "C" int qcom_camera_set_ois_mode(uint32_t idx, QcomCamOisMode mode)
 {
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;
@@ -3341,18 +3359,19 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             fi.cb_idx, fi.asid, cb_fsr, cb_syn, cb_sy1,
             static_cast<unsigned long long>(cb_far),
             cb_sctlr, cb_tcr, cb_tt0h, cb_tt0l, gr_gfsr, gr_gfarh, gr_gfarl));
-        for (uint32_t i = 0u; i < QCOM_CAM_ACTIVE_STREAMS && pos + 256u < cap; i++) {
+        for (uint32_t i = 0u; i < QCOM_CAM_ACTIVE_STREAMS && pos + 320u < cap; i++) {
             const QcomCamStreamHwState &sh = gCam.pipe.streams[i].hw;
             if (!sh.hw_active) continue;
             pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos,
                 "s%u: ife=%u ipe=%u sdrop=%u bdrop=%u slots=%u hw=%u open=%#x rdy=%u arm=%u/%u done=%u sub=%#x "
-                "fly=%u%u%u%u:%u%u%u%u ev=%#x sof=%u armed=%u none=%u pend=%u rc=%d unarmed=%u same=%u\n",
+                "fly=%u%u%u%u:%u%u%u%u ev=%#x sof=%u armed=%u none=%u pend=%u rc=%d unarmed=%u same=%u still=%u q=%u plan=%u/%u redo=%u\n",
                 i, sh.ife_frames, sh.ipe_frames, sh.scratch_drops, sh.ipe_busy_drops, sh.bufs.tp10_slots,
                 sh.tp10_hw_slot, sh.tp10_open_mask, sh.tp10_ready_slot, sh.tp10_next_armed, sh.tp10_armed_slot, sh.done_slot,
                 sh.tp10_submit_mask, sh.inflight_ipe_valid[0], sh.inflight_ipe_valid[1], sh.inflight_ipe_valid[2],
                 sh.inflight_ipe_valid[3], sh.inflight_ipe_tp10_slot[0], sh.inflight_ipe_tp10_slot[1],
                 sh.inflight_ipe_tp10_slot[2], sh.inflight_ipe_tp10_slot[3], sh.pending_events, sh.sof_steps,
-                sh.arm_cnt, sh.arm_none, sh.arm_pending, sh.arm_rc, sh.done_unarmed, sh.done_same));
+                sh.arm_cnt, sh.arm_none, sh.arm_pending, sh.arm_rc, sh.done_unarmed, sh.done_same,
+                sh.still_done, sh.still_count, sh.still_plan_next, sh.still_plan_cnt, sh.still_redo));
         }
         if (gCam.pipe.icp.sfr_last_len > 0u && pos + 16u < cap) {
             pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "sfr: %s\n", gCam.pipe.icp.sfr_last_msg));

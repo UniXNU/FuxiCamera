@@ -269,6 +269,8 @@ typedef struct QcomCamZeroCopyTarget {
     uint8_t  is_still;
     uint8_t  use_flash;
     uint16_t warm_permille;
+    uint8_t  on_capture;         /* Still surface: waits for the capture command */
+    uint8_t  pad_target[7];
     uint64_t job_cookie;         /* Returned verbatim in completion callback */
     /* Optional simultaneous 2nd (Video) & 3rd (App/FD) outputs for Path A IPE 680 SIMO */
     uint64_t video_y_iova;
@@ -567,6 +569,8 @@ typedef struct QcomCamHwDoneItem {
 #define QCOM_CAM_TP10_SOF_SLOTS 16U
 #define QCOM_CAM_TP10_NONE      0xFFFFFFFFU
 #define QCOM_CAM_EXP_HIST       8U
+#define QCOM_CAM_STILL_FRAMES   21U /* Frame records per channel in the capture command */
+#define QCOM_CAM_STILL_QUEUE    32U
 
 /* CoreVideo formats the IPE writes directly: NV12, and P010 with the 10 bits in the high end */
 #define QCOM_CAM_PX_420F 0x34323066U
@@ -691,6 +695,20 @@ typedef struct QcomCamStreamHwState {
     uint8_t                  exp_write_due;     /* The AE decided on new sensor registers */
     uint8_t                  pad_exp[3];
     QcomCamAePending         exp_hist[QCOM_CAM_EXP_HIST];
+    uint64_t                 exp_sof[QCOM_CAM_EXP_HIST];   /* SOF time (qtimer) of the frame */
+    uint8_t                  exp_still[QCOM_CAM_EXP_HIST]; /* 1 + still frame index, 0 for a streaming frame */
+
+    /* Still capture: the surfaces wait in still_queue; each frame of still_plan gets its own exposure. */
+    QcomCamStillFrame        still_plan[QCOM_CAM_STILL_FRAMES];
+    uint32_t                 still_plan_cnt;
+    uint32_t                 still_plan_next;   /* Next frame whose exposure is to be programmed */
+    uint32_t                 still_expect;      /* 1 + index of the next still frame to give to the IPE */
+    uint32_t                 still_done;        /* Still frames given to the IPE since stream start */
+    uint32_t                 still_redo;        /* Still frames taken again */
+    uint32_t                 still_head;
+    uint32_t                 still_count;
+    QcomCamZeroCopyTarget    still_queue[QCOM_CAM_STILL_QUEUE];
+    uint32_t                 tp10_frame[QCOM_CAM_TP10_SOF_SLOTS]; /* Frame number in each slot */
 
     /* OIS Hall samples, oldest first. The chip FIFO is read here only; EIS and metadata share the copy. */
     QcomCamOisHallSample     hall_hist[QCOM_CAM_HALL_HIST];
@@ -1051,6 +1069,12 @@ int  qcom_cam_pipeline_set_antibanding(QcomCamPipeline *p, uint32_t idx, QcomCam
 int  qcom_cam_pipeline_step_ae(QcomCamPipeline *p, uint32_t idx, uint32_t avg_luma10);
 int  qcom_cam_pipeline_step_ae_unified(QcomCamPipeline *p, uint32_t idx,
                                        const QcomCamCompactStats *stats, uint32_t frame_seq);
+/* Take the still frames of one capture command. The surfaces queued with on_capture receive them in order. */
+int  qcom_cam_pipeline_capture_stills(QcomCamPipeline *p, uint32_t idx,
+                                      const QcomCamStillFrame *frames, uint32_t count);
+/* Exposure of the frame with this SOF time; -1 when it is no longer known. */
+int  qcom_cam_pipeline_frame_exposure(const QcomCamPipeline *p, uint32_t idx, uint64_t sof_qtimer,
+                                      QcomCamAePending *out);
 int  qcom_cam_pipeline_get_3a_telemetry(const QcomCamPipeline *p, uint32_t idx,
                                         QcomCamera3ATelemetry *out);
 void qcom_cam_pipeline_sync_frame_isp_cfg(QcomCamPipeline *p, uint32_t idx, uint32_t frame_seq);
