@@ -1289,6 +1289,46 @@ static void fill_image_desc_ubwc_in(QcomCamIcpImageDescriptor *d, const QcomCamI
     d->metadataBufferLayout[1].bufferHeight = in->uv_meta_scanline;
 }
 
+/* scratchBufferOffsetSize as libipebpsstriping.so 0x29a10 lays out the scratch buffer (titan 7.8.0): one 4 KiB
+ * aligned block per intermediate image, first those of the DS16 pass, then DS4. CONFIG_IO names the five blocks
+ * that are in use without TNR; the others keep their place. */
+static void ipe_scratch_layout(QcomCamIpeConfigIoData *io, const QcomCamIpeDsInCfg *ds4, const QcomCamIpeDsInCfg *ds16)
+{
+    static const uint8_t kOrder[9] QCOM_CAM_RO_DATA = { 3U, 1U, 0U, 4U, 5U, 6U, 7U, 9U, 10U };
+    const uint32_t full = io->images[QCOM_CAM_IPE_IN_FULL].info.dimensions.widthPixels *
+                          io->images[QCOM_CAM_IPE_IN_FULL].info.dimensions.heightLines;
+    uint32_t off = 0U;
+    for (uint32_t pass = 2U; pass != 0U; pass--) {
+        const QcomCamIpeDsInCfg *d = (pass == 2U) ? ds16 : ds4;
+        if (d->width == 0U || d->height == 0U) continue;
+        const uint32_t w = d->width, h = d->height, half_h = (h + 1U) / 2U;
+        for (uint32_t k = 0U; k < 9U; k++) {
+            const uint32_t id = kOrder[k];
+            uint32_t bytes;
+            if (id == 0U)      bytes = ((w + 9U) / 10U) * 64U * half_h;        /* PD10 */
+            else if (id == 1U) bytes = ((w / 2U + 127U) & ~127U) * h;
+            else if (id == 3U) bytes = ((w + 15U) & ~15U) * half_h;
+            else if (id == 4U) bytes = w * 2U * h;
+            else               bytes = w * h;
+            bytes = (bytes + 0xFFFU) & ~0xFFFU;
+            if (id <= 5U && id != 3U) {
+                io->scratchBufferOffsetSize[id].offset[pass] = off;
+                io->scratchBufferOffsetSize[id].size[pass]   = bytes;
+            }
+            off += bytes;
+        }
+    }
+    off += 0x1000U + ((full + 0xFFFU) & ~0xFFFU); /* blocks 8 and 11 */
+    if (ds4->width != 0U) {
+        io->scratchBufferOffsetSize[2].offset[1] = off;
+        io->scratchBufferOffsetSize[2].size[1]   = 0x0140U;
+    }
+    if (ds16->width != 0U) {
+        io->scratchBufferOffsetSize[2].offset[2] = off + 0x0140U;
+        io->scratchBufferOffsetSize[2].size[2]   = 0x0040U;
+    }
+}
+
 int qcom_cam_ipe_build_config_io(const QcomCamIpeMultiOutCfg *cfg, QcomCamIpeConfigIo *out_cfg)
 {
     if (!cfg || !out_cfg || cfg->input_full.width == 0U || cfg->input_full.height == 0U) {
@@ -1362,76 +1402,7 @@ int qcom_cam_ipe_build_config_io(const QcomCamIpeMultiOutCfg *cfg, QcomCamIpeCon
     io->maxBatchSize                     = (cfg->max_batch_size >= 1U && cfg->max_batch_size <= 16U)
                                                ? cfg->max_batch_size : 1U;
     io->topologyType                     = (uint32_t)cfg->topology;
-    /* Official Xiaomi 13 R21/R27 (4/4 cameras at 1920x1440 + R27 640x480):
-     * scratchBufferOffsetSize[0,1,2,4,5] (+0x2c8c..+0x2d4b) packed intermediate layout.
-     * Exact sums verified across both resolutions: [1]+[1sz]==[0], [0]+[0sz]==[4], [4]+[4sz]==[5]. */
-    if (cfg->input_full.width == 640U && cfg->input_full.height == 480U) {
-        io->scratchBufferOffsetSize[0].offset[1] = 0x00007000U;
-        io->scratchBufferOffsetSize[0].size[1]   = 0x0000F000U;
-        io->scratchBufferOffsetSize[1].offset[1] = 0x00003000U;
-        io->scratchBufferOffsetSize[1].size[1]   = 0x00004000U;
-        io->scratchBufferOffsetSize[2].offset[1] = 0x00085000U;
-        io->scratchBufferOffsetSize[2].size[1]   = 0x00000140U;
-        io->scratchBufferOffsetSize[4].offset[1] = 0x00016000U;
-        io->scratchBufferOffsetSize[4].size[1]   = 0x0000A000U;
-        io->scratchBufferOffsetSize[5].offset[1] = 0x00020000U;
-        io->scratchBufferOffsetSize[5].size[1]   = 0x00005000U;
-    } else if (cfg->input_full.width == 1920U && cfg->input_full.height == 1440U) {
-        io->scratchBufferOffsetSize[0].offset[1] = 0x00050000U;
-        io->scratchBufferOffsetSize[0].offset[2] = 0x00005000U;
-        io->scratchBufferOffsetSize[0].size[1]   = 0x00087000U;
-        io->scratchBufferOffsetSize[0].size[2]   = 0x00009000U;
-        io->scratchBufferOffsetSize[1].offset[1] = 0x00039000U;
-        io->scratchBufferOffsetSize[1].offset[2] = 0x00002000U;
-        io->scratchBufferOffsetSize[1].size[1]   = 0x00017000U;
-        io->scratchBufferOffsetSize[1].size[2]   = 0x00003000U;
-        io->scratchBufferOffsetSize[2].offset[1] = 0x004A7000U;
-        io->scratchBufferOffsetSize[2].offset[2] = 0x004A7140U;
-        io->scratchBufferOffsetSize[2].size[1]   = 0x00000140U;
-        io->scratchBufferOffsetSize[2].size[2]   = 0x00000040U;
-        io->scratchBufferOffsetSize[4].offset[1] = 0x000D7000U;
-        io->scratchBufferOffsetSize[4].offset[2] = 0x0000E000U;
-        io->scratchBufferOffsetSize[4].size[1]   = 0x00055000U;
-        io->scratchBufferOffsetSize[4].size[2]   = 0x00006000U;
-        io->scratchBufferOffsetSize[5].offset[1] = 0x0012C000U;
-        io->scratchBufferOffsetSize[5].offset[2] = 0x00014000U;
-        io->scratchBufferOffsetSize[5].size[1]   = 0x0002B000U;
-        io->scratchBufferOffsetSize[5].size[2]   = 0x00003000U;
-    } else if (cfg->input_full.width > 0U && cfg->input_full.height > 0U) {
-        const uint64_t px = (uint64_t)cfg->input_full.width * (uint64_t)cfg->input_full.height;
-        const uint64_t ref_px = 1920ULL * 1440ULL;
-        const uint32_t s1_off1 = (uint32_t)((((uint64_t)0x39000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
-        const uint32_t s1_sz1  = (uint32_t)((((uint64_t)0x17000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
-        const uint32_t s0_sz1  = (uint32_t)((((uint64_t)0x87000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
-        const uint32_t s4_sz1  = (uint32_t)((((uint64_t)0x55000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
-        const uint32_t s5_sz1  = (uint32_t)((((uint64_t)0x2B000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
-        const uint32_t s1_off2 = (uint32_t)((((uint64_t)0x02000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
-        const uint32_t s1_sz2  = (uint32_t)((((uint64_t)0x03000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
-        const uint32_t s0_sz2  = (uint32_t)((((uint64_t)0x09000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
-        const uint32_t s4_sz2  = (uint32_t)((((uint64_t)0x06000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
-        const uint32_t s5_sz2  = (uint32_t)((((uint64_t)0x03000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
-        const uint32_t s2_off1 = (uint32_t)((((uint64_t)0x4A7000U * px) / ref_px + 0xFFFULL) & ~0xFFFULL);
-        io->scratchBufferOffsetSize[1].offset[1] = s1_off1;
-        io->scratchBufferOffsetSize[1].size[1]   = s1_sz1;
-        io->scratchBufferOffsetSize[0].offset[1] = s1_off1 + s1_sz1;
-        io->scratchBufferOffsetSize[0].size[1]   = s0_sz1;
-        io->scratchBufferOffsetSize[4].offset[1] = s1_off1 + s1_sz1 + s0_sz1;
-        io->scratchBufferOffsetSize[4].size[1]   = s4_sz1;
-        io->scratchBufferOffsetSize[5].offset[1] = s1_off1 + s1_sz1 + s0_sz1 + s4_sz1;
-        io->scratchBufferOffsetSize[5].size[1]   = s5_sz1;
-        io->scratchBufferOffsetSize[1].offset[2] = s1_off2;
-        io->scratchBufferOffsetSize[1].size[2]   = s1_sz2;
-        io->scratchBufferOffsetSize[0].offset[2] = s1_off2 + s1_sz2;
-        io->scratchBufferOffsetSize[0].size[2]   = s0_sz2;
-        io->scratchBufferOffsetSize[4].offset[2] = s1_off2 + s1_sz2 + s0_sz2;
-        io->scratchBufferOffsetSize[4].size[2]   = s4_sz2;
-        io->scratchBufferOffsetSize[5].offset[2] = s1_off2 + s1_sz2 + s0_sz2 + s4_sz2;
-        io->scratchBufferOffsetSize[5].size[2]   = s5_sz2;
-        io->scratchBufferOffsetSize[2].offset[1] = s2_off1;
-        io->scratchBufferOffsetSize[2].size[1]   = 0x00000140U;
-        io->scratchBufferOffsetSize[2].offset[2] = s2_off1 + 0x00000140U;
-        io->scratchBufferOffsetSize[2].size[2]   = 0x00000040U;
-    }
+    ipe_scratch_layout(io, &cfg->input_ds4, &cfg->input_ds16);
     return 0;
 }
 
