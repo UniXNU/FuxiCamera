@@ -868,13 +868,12 @@ void qcom_cam_isp_ccm_q13(QcomCamSensorId id, QcomCamGamut gamut, uint32_t lux_i
 
 /* ---- Tone mapping of the automatic exposure (TMC141 of camera.qcom.so) ---- */
 
-/* Limit of the ADRC gain, the ratio of the safe to the short exposure (ShortAggSA). */
+/* Limit of the ADRC gain, the ratio of the safe to the short exposure. */
 uint32_t qcom_cam_isp_adrc_max_q8(QcomCamSensorId id, uint32_t lux_idx)
 {
-    const uint16_t *l = kToneAdrcLux[sensor_idx(id)];
-    if (lux_idx <= l[0]) return 1024U;
-    if (lux_idx >= l[1]) return 256U;
-    return 1024U - (768U * (lux_idx - l[0])) / ((uint32_t)l[1] - l[0]);
+    const QcomCamToneAdrcPt *p = kToneAdrcMax[sensor_idx(id)];
+    const TrigSel t = trig_select(p, sizeof(p[0]), 4U, (int32_t)lux_idx, 0);
+    return trig_lerp_u32(p[t.i0].max_q8, p[t.i1].max_q8, t.w1_q16);
 }
 
 /* Slope of the piecewise cubic at a knot between two segments (TMC141Interpolation::CalculatePCHIPCoefficient 0x14d0590),
