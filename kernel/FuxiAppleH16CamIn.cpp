@@ -508,7 +508,15 @@ int opsSetFocusDac(void *, uint32_t st, uint16_t dac)                { return qc
 int opsSetAfRoi(void *, uint32_t st, const QcomCamAfRoi *roi)        { return qcom_camera_set_af_roi(st, roi); }
 int opsUpdateFaceRoi(void *, uint32_t st, const QcomCamAfRoi *roi, int p) { return qcom_camera_update_face_roi(st, roi, p); }
 int opsTriggerAf(void *, uint32_t st)                                { return qcom_camera_trigger_af(st); }
-int opsCaptureStills(void *, uint32_t st, const QcomCamStillFrame *f, uint32_t n) { return qcom_camera_capture_stills(st, f, n); }
+int opsCaptureStills(void *, uint32_t st, const QcomCamStillFrame *f, uint32_t n)
+{
+    const int rc = qcom_camera_capture_stills(st, f, n);
+    for (uint32_t i = 0U; i < n; ++i) {
+        IOLog("[fuxi-h16] still st=%u %u/%u bias=%d manual=%u gain=%u time=%u us rc=%d\n", st, i + 1U, n,
+              static_cast<int>(f[i].bias_q8), f[i].manual, f[i].gain_q8, f[i].time_us, rc);
+    }
+    return rc;
+}
 int opsFrameExposure(void *, uint32_t st, uint64_t sof, QcomCamAePending *out) { return qcom_camera_frame_exposure(st, sof, out); }
 int opsSetAeAuto(void *, uint32_t st, int en)                        { return qcom_camera_set_ae_auto(st, en); }
 int opsSetAeLock(void *, uint32_t st, int lk)                        { return qcom_camera_set_ae_lock(st, lk); }
