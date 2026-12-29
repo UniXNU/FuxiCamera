@@ -865,7 +865,7 @@ typedef struct QcomCamAfJob {
     uint16_t              cur_dac;
     int8_t                dcc_sign;
     uint8_t               pd_valid;
-    uint32_t              gain_q8;   /* sensor gain of the frame */
+    uint32_t              gain_q8;   /* total gain of the frame, as the AEC gain of the official tables */
     uint32_t              time_us;   /* duration of the last computation */
     QcomCamPdafResult     pd;
 } QcomCamAfJob;
