@@ -1661,6 +1661,7 @@ public:
 
         /* Register direct Titan 780 hardware completion callback (ZERO CPU pixel pump thread!) */
         qcom_camera_set_completion_cb(onHwFrameCompleteThunk, this);
+        qcom_camera_set_three_rear(fCtrl->tele_enabled != 0U);
 
         __atomic_store_n(&gH16Service, this, __ATOMIC_RELEASE);
         native_h16_stats[0] = 1;

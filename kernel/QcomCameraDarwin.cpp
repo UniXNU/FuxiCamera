@@ -71,7 +71,7 @@ namespace {
 
 /* Multi-cam simultaneous DMA budget: ch0 (~153 MiB) + ch4 (~143 MiB) + icpHfiUncached (7 MiB)
  * = ~303 MiB, plus Tele pre-warm (~120 MiB) = ~423 MiB. */
-constexpr size_t   kMaxTotalCamDmaBytes = 528u * 1024u * 1024u; /* 4 cameras: 504 MiB workspaces + 12.4 MiB PDAF rings */
+constexpr size_t   kMaxTotalCamDmaBytes = 528u * 1024u * 1024u; /* Wide, ultra-wide and telephoto in 4:3 use 489 MiB */
 constexpr uint64_t kDmaMask36Page       = 0x0000000FFFFFF000ull; /* 36-bit PA (SM8550 apps_smmu OAS=36), 4 KiB aligned */
 constexpr uint64_t kDmaMask40Page       = 0x000000FFFFFFF000ull; /* 40-bit PA, 4 KiB aligned */
 constexpr uint32_t kDefaultTcsIdx       = 2u;
@@ -1129,21 +1129,15 @@ bool allocAndAttachHwWorkspace(uint32_t idx, const QcomCamSensorModeDesc *m)
                 bufs.tp10_slots      = allocated;
                 bufs.tp10_slot_bytes = static_cast<uint32_t>(tp_sz);
 
-                /* Dedicated 2-slot ping-pong TF22 TNR ring (strictly disjoint from tp10[0..3]!) */
-                uint32_t tnr_alloc = 0u;
-                for (uint32_t t = 0u; t < 2u; t++) {
-                    if (allocMappedDmaBuf(w.tnr[t], tp_sz,
-                                          QCOM_CAM_SMMU_CB_MASK_ICP,
-                                          QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
-                        bufs.tnr_iova[t] = w.tnr[t].iova;
-                        tnr_alloc++;
-                    } else {
-                        break;
-                    }
+                /* Scratch buffer of the still handle. */
+                if (allocMappedDmaBuf(w.tnr[0], tp_sz,
+                                      QCOM_CAM_SMMU_CB_MASK_ICP,
+                                      QCOM_CAM_SMMU_POOL_SHARED_ICP, QCOM_CAM_SMMU_MEM_WB_IS)) {
+                    bufs.tnr_iova[0]    = w.tnr[0].iova;
+                    bufs.tnr_slot_bytes = static_cast<uint32_t>(tp_sz);
+                    bufs.tnr_slots      = 1u;
+                    w.tnr_slots         = 1u;
                 }
-                w.tnr_slots         = tnr_alloc;
-                bufs.tnr_slots      = tnr_alloc;
-                bufs.tnr_slot_bytes = static_cast<uint32_t>(tp_sz);
             } else {
                 /* 4th concurrent camera routes to IFE_LITE (Path C): only allocate dedicated BPS TP10 */
                 if (allocMappedDmaBuf(w.bps_tp10, tp_sz,
@@ -1164,6 +1158,12 @@ bool allocAndAttachHwWorkspace(uint32_t idx, const QcomCamSensorModeDesc *m)
             bufs.icp_work_va    = w.icp_work.va;
             bufs.icp_work_iova  = static_cast<uint32_t>(w.icp_work.iova);
             bufs.icp_work_bytes = QCOM_CAM_ICP_WORK_SLAB_BYTES;
+        }
+        if (full_active < 3u && (bufs.tp10_slots < QCOM_CAM_TP10_RING_SLOTS || bufs.tnr_slots == 0u || !bufs.icp_work_va)) {
+            IOLog("[fuxi-cam] st=%u %ux%u: no memory for the IPE path, tp10=%u/%u still=%u work=%u, %zu of %zu MiB in use\n",
+                  idx, m->raw_width, m->raw_height, bufs.tp10_slots, QCOM_CAM_TP10_RING_SLOTS, bufs.tnr_slots,
+                  bufs.icp_work_va ? 1u : 0u, __atomic_load_n(&gCam.totalDmaBytes, __ATOMIC_ACQUIRE) >> 20,
+                  kMaxTotalCamDmaBytes >> 20);
         }
     }
 
@@ -2435,6 +2435,11 @@ extern "C" int qcom_camera_set_manual_awb(uint32_t idx, uint32_t r_gain_q12,
     const int rc = qcom_cam_pipeline_set_manual_awb(&gCam.pipe, idx, r_gain_q12, g_gain_q12, b_gain_q12);
     IOLockUnlock(gCam.streamLock[idx]);
     return rc;
+}
+
+extern "C" void qcom_camera_set_three_rear(int on)
+{
+    gCam.pipe.three_rear = on ? 1u : 0u;
 }
 
 extern "C" int qcom_camera_set_frame_skip(uint32_t idx, uint32_t ratio)

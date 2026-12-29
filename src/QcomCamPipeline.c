@@ -3279,7 +3279,9 @@ int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_p
         return -5;
     }
     pipe_trace(p, 27U, (uint32_t)corner, 0U);
-    if (qcom_cam_hw_enable_ipe0(&p->ops, corner, NULL, NULL) != 0) {
+    /* 4096x3072, 4000x3000 and 3648x2736 at 30 fps take 31 ms of every 33 ms at 575 MHz. The rails are voted for the
+     * nominal corner since bring-up. */
+    if (qcom_cam_hw_enable_ipe0(&p->ops, (p->three_rear != 0U) ? QCOM_CAM_CLK_NOMINAL : corner, NULL, NULL) != 0) {
         qcom_cam_hw_disable_bps(&p->ops);
         p->icp_ready = 0U;
         p->icp_boot_rc = -51;

@@ -4324,6 +4324,23 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
     return final_rc;
 }
 
+/* The telephoto focuses from 50 cm. The subject distance comes from the focused wide camera: its lens travel grows with
+ * 1 / (distance - focal length) and position 255 is 10 cm (5.43 mm lens), so 50 cm is 49 and 60 cm is 41. */
+#define H16_WIDE_FOCUS_POSITION_50CM 49U
+#define H16_WIDE_FOCUS_POSITION_60CM 41U
+static void h16_update_tele_range(FuxiH16Controller *ctrl)
+{
+    const uint32_t st = ctrl->ch[FUXI_H16_CH_REAR_WIDE].backing_stream;
+    QcomCamAfState af;
+    if (ctrl->ops.get_focus_state == NULL || ctrl->ops.get_focus_state(ctrl->ops.ctx, st, &af) != 0 ||
+        af.phase != QCOM_CAM_AF_LOCKED) {
+        return;
+    }
+    const uint16_t position = h16_dac_to_focus_position(&af, af.cur_dac);
+    if (position >= H16_WIDE_FOCUS_POSITION_50CM) ctrl->tele_too_close = 1U;
+    else if (position <= H16_WIDE_FOCUS_POSITION_60CM) ctrl->tele_too_close = 0U;
+}
+
 size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t frame_seq,
                                uint8_t is_still, uint16_t out_w, uint16_t out_h, uint16_t sec_w, uint16_t sec_h,
                                uint64_t sof_qtimer, const FuxiH16StillColor *color,
@@ -4467,9 +4484,13 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
              * at 1x, which is the macro mode, and the telephoto only when this field names them (0x1b0551698,
              * 0x1b05513a8). The ultra wide of this phone has a fixed focus with a nearest distance of 40.5 cm against
              * 10 cm of the wide camera, so it never comes closer than the wide camera. */
+            const uint32_t has_wide = active_mask & (1U << FUXI_H16_CH_REAR_WIDE);
+            const uint32_t has_tele = active_mask & (1U << FUXI_H16_CH_REAR_TELE);
+            if (has_wide == 0U) ctrl->tele_too_close = 0U;
+            else if (has_tele != 0U && ch == FUXI_H16_CH_REAR_WIDE) h16_update_tele_range(ctrl);
             snap.sync_af_ch = (uint8_t)pri_ch;
-            if ((active_mask & (1U << FUXI_H16_CH_REAR_TELE)) != 0U) snap.sync_af_ch = FUXI_H16_CH_REAR_TELE;
-            else if ((active_mask & (1U << FUXI_H16_CH_REAR_WIDE)) != 0U) snap.sync_af_ch = FUXI_H16_CH_REAR_WIDE;
+            if (has_tele != 0U && ctrl->tele_too_close == 0U) snap.sync_af_ch = FUXI_H16_CH_REAR_TELE;
+            else if (has_wide != 0U) snap.sync_af_ch = FUXI_H16_CH_REAR_WIDE;
             break;
         }
     }

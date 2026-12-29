@@ -981,6 +981,7 @@ typedef struct FuxiH16Controller {
     uint32_t         isp_revision;
     uint32_t         num_channels;
     uint8_t          tele_enabled;       /* Default 0 on plat=0x63, 1 on 0x61/0x62/0x45/0x42 */
+    uint8_t          tele_too_close;     /* The subject is nearer than the telephoto can focus */
     uint8_t          front_af_dt;        /* SEL 83 DT /product/camera/front-auto-focus */
     uint8_t          preloaded_dt;       /* SEL 15 +0x14 DT /arm-io/isp/pre-loaded */
     uint8_t          powered_on;
