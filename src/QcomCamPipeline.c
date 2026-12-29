@@ -2157,7 +2157,8 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     };
     static const uint16_t kLtmLen[7] QCOM_CAM_RO_DATA = { 96U, 256U, 256U, 512U, 256U, 64U, 64U };
     const uint32_t lux_node = qcom_cam_ipe_iq_lux_node(s->ae.lux_idx);
-    uint32_t n_ltm = 1U, n_anr = 1U, n_pst = 3U, t_2dlut = QCOM_CAM_ICP_PROG_SKIP;
+    uint32_t n_ltm = 1U, n_anr = anr_off ? 0U : 1U, /* 0 as in the official frames without noise reduction */
+             n_pst = 3U, t_2dlut = QCOM_CAM_ICP_PROG_SKIP;
     #define PIPE_DMI(bl, i, reg, sel, off, len) do { \
         uint32_t *_w = (uint32_t *)(void *)(bl_va + (bl)) + (i) * 3U; \
         _w[0] = 0x01210000U | ((uint32_t)(len) - 1U); \
@@ -2270,7 +2271,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     PIPE_SET_CDM_PROG(0x0D48U, n_anr, 0U, bl_iova + 0x0E00U, (uint32_t)sizeof(kFuxiIpeAnrF),   anr_prog);
     PIPE_SET_CDM_PROG(0x0D80U, n_anr, 0U, bl_iova + 0x1400U, (uint32_t)sizeof(kFuxiIpeAnr4),   anr_prog);
     PIPE_SET_CDM_PROG(0x0DB8U, n_anr, 0U, bl_iova + 0x1A00U, (uint32_t)sizeof(kFuxiIpeAnr16),  anr_prog);
-    PIPE_SET_CDM_PROG(0x0DF0U, 1U, 0U, bl_iova + 0x2600U, 0x5DCU, QCOM_CAM_ICP_PROG_SKIP);
+    PIPE_SET_CDM_PROG(0x0DF0U, anr_off ? 0U : 1U, 0U, bl_iova + 0x2600U, 0x5DCU, QCOM_CAM_ICP_PROG_SKIP);
     PIPE_SET_CDM_PROG(0x0E28U, 1U, 0U, bl_iova + 0x2600U, 0x234U, QCOM_CAM_ICP_PROG_SKIP);
     PIPE_SET_CDM_PROG(0x0E60U, 1U, 0U, bl_iova + 0x2600U, 0x234U, QCOM_CAM_ICP_PROG_SKIP);
     PIPE_SET_CDM_PROG(0x0E98U, 1U, 0U, bl_iova + 0x2600U, 0x234U, QCOM_CAM_ICP_PROG_SKIP);
