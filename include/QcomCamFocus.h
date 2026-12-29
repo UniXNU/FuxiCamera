@@ -75,6 +75,7 @@ extern "C" {
 #define FUXI_OIS_GYRO_RAW_REG_BU24721     0xF0E0U
 #define FUXI_OIS_HALL_BURST_BYTES         52U
 #define FUXI_OIS_HALL_MAX_SAMPLES         12U
+#define FUXI_OIS_HALL_BATCH_CAP           40U /* 509.89 Hz samples over two frames at 30 fps, with margin */
 #define FUXI_OIS_TICK_NS                  17667ULL   /* 0x4503 ns/tick (~56.60 kHz) */
 #define FUXI_OIS_MAX_AGE_TICKS            112U       /* 0x70 (~1.979 ms max age) */
 #define FUXI_OIS_SAMPLE_PERIOD_NS         1961200ULL /* 0x1DECF0 ns (~509.89 Hz) */
@@ -195,7 +196,7 @@ typedef struct QcomCamOisHallBatch {
     uint16_t             age_ticks;     /* Raw OIS timer age_ticks (17,667 ns/tick, <= 112) */
     uint64_t             qtime_read_ns; /* QTimer capture immediately before I2C burst read */
     uint64_t             latest_ts_ns;  /* Reconstructed QTimer timestamp of newest sample */
-    QcomCamOisHallSample samples[FUXI_OIS_HALL_MAX_SAMPLES];
+    QcomCamOisHallSample samples[FUXI_OIS_HALL_BATCH_CAP];
 } QcomCamOisHallBatch;
 
 /* Official com.qti.tuned.fuxi_*.bin eis15_sw OIS/EIS calibration (pure integer Q16) */
@@ -499,13 +500,19 @@ uint32_t qcom_cam_ois_apply_af_drift(const QcomCamOps *ops, QcomCamSensorId id,
 uint32_t qcom_cam_ois_set_gyro_role(const QcomCamOps *ops, QcomCamSensorId id,
                                     QcomCamOisInfo *info, int is_master);
 const QcomCamOisEisParams *qcom_cam_ois_eis_params(QcomCamSensorId id);
-void     qcom_cam_ois_hall_to_shift_q16(QcomCamSensorId id, int16_t hall_x, int16_t hall_y,
-                                        int32_t *out_dx_q16, int32_t *out_dy_q16);
+/* Focal length in um and pixel pitch in nm from the official sensor module files (focalLength, pixelSize). */
+uint32_t qcom_cam_lens_focal_um(QcomCamSensorId id);
+uint32_t qcom_cam_lens_pitch_nm(QcomCamSensorId id);
+/* Gyro-to-SOF time offset of the official eis15_sw settings. */
+int32_t  qcom_cam_gyro_sof_offset_ns(QcomCamSensorId id);
+/* Lens shift on the sensor in um, Q8, from raw Hall counts. */
+void     qcom_cam_ois_hall_to_um_q8(QcomCamSensorId id, int16_t hall_x, int16_t hall_y,
+                                    int32_t *out_dx_q8, int32_t *out_dy_q8);
 int      qcom_cam_ois_parse_hall_packet(const uint8_t *buf, uint32_t len, uint64_t qtime_ns,
                                         uint64_t prev_last_ts_ns, QcomCamOisHallBatch *out_samples);
 uint32_t qcom_cam_ois_read_hall_samples(const QcomCamOps *ops, QcomCamSensorId id,
                                         QcomCamOisChip chip, uint64_t qtime_ns,
-                                        QcomCamOisHallBatch *out_samples);
+                                        uint64_t prev_last_ts_ns, QcomCamOisHallBatch *out_samples);
 uint32_t qcom_cam_ois_read_raw_gyro(const QcomCamOps *ops, QcomCamSensorId id,
                                     QcomCamOisChip chip, QcomCamOisRawGyro *out_gyro);
 

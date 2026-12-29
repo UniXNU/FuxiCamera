@@ -1245,24 +1245,20 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
     const uint16_t sdgain_q8  = snap->t3a.sensor_dgain_q8 ? (uint16_t)snap->t3a.sensor_dgain_q8 : 256U;
     const uint32_t idgain_q8  = snap->t3a.isp_dgain_q8 ? snap->t3a.isp_dgain_q8 : 256U;
 
-    /* Compute mean OIS Hall X/Y in Q23.8 um from 509.89 Hz batch if available. */
+    /* Mean lens shift in um Q8. An EIS frame already has the lens shift removed. */
     int32_t mean_ois_x_q8 = 0;
     int32_t mean_ois_y_q8 = 0;
-    if (snap->hall.count > 0U) {
+    if (snap->hall.count > 0U && snap->motion.stabilized == 0U) {
         int64_t sx = 0LL, sy = 0LL;
-        const uint32_t cnt = (snap->hall.count > FUXI_OIS_HALL_MAX_SAMPLES)
-                                 ? FUXI_OIS_HALL_MAX_SAMPLES : snap->hall.count;
-        for (uint32_t i = 0U; i < cnt; ++i) {
-            int32_t dx_q16 = 0, dy_q16 = 0;
-            qcom_cam_ois_hall_to_shift_q16(snap->phys_sensor,
-                                           snap->hall.samples[i].hall_x,
-                                           snap->hall.samples[i].hall_y,
-                                           &dx_q16, &dy_q16);
-            sx += (int64_t)(dx_q16 >> 8);
-            sy += (int64_t)(dy_q16 >> 8);
+        for (uint32_t i = 0U; i < snap->hall.count; ++i) {
+            int32_t dx = 0, dy = 0;
+            qcom_cam_ois_hall_to_um_q8(snap->phys_sensor, snap->hall.samples[i].hall_x,
+                                       snap->hall.samples[i].hall_y, &dx, &dy);
+            sx += dx;
+            sy += dy;
         }
-        mean_ois_x_q8 = (int32_t)(sx / (int64_t)cnt);
-        mean_ois_y_q8 = (int32_t)(sy / (int64_t)cnt);
+        mean_ois_x_q8 = (int32_t)(sx / (int64_t)snap->hall.count);
+        mean_ois_y_q8 = (int32_t)(sy / (int64_t)snap->hall.count);
     }
 
     /* Slot 0: Shared Input (0x0300 B) */
@@ -1587,7 +1583,28 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         uint8_t *s21 = buf + cursor;
         wr_u32(buf, 0x14U + FUXI_H16_META_SLOT_MOTION_INFO * 4U, (uint32_t)cursor);
         wr_u16(s21, 0x0000U, 0U); /* version = 0 */
-        wr_u16(s21, 0x0002U, 0U); /* motionSampleCount */
+        /* 100-byte samples at +0x08. Layout from the H16ISP dump at 0x24eccbc24: +0x00 Tisp, +0x08 Tmot,
+         * +0x10 type, +0x16 convergence, +0x18 Wq Xq Yq Zq (Q30), +0x28 gravity, +0x34 Wp Xp Yp Zp (Q30),
+         * +0x44 acceleration, +0x54 gyro bias, +0x58 yaw, pitch and roll rate (Q16). H16ISP publishes the
+         * time, convergence, Wq..Zq and gravity (0x24ebedb70..0x24ebedbc0). Gravity has no source yet. */
+        uint32_t mcnt = snap->motion.count;
+        if (mcnt > (FUXI_H16_META_SZ_MOTION - 8U) / FUXI_H16_META_MOTION_STRIDE) {
+            mcnt = (FUXI_H16_META_SZ_MOTION - 8U) / FUXI_H16_META_MOTION_STRIDE;
+        }
+        wr_u16(s21, 0x0002U, (uint16_t)mcnt); /* motionSampleCount */
+        for (uint32_t i = 0U; i < mcnt; ++i) {
+            const QcomCamMotionSample *ms = &snap->motion.samples[i];
+            uint8_t *ent = s21 + 0x0008U + (size_t)i * FUXI_H16_META_MOTION_STRIDE;
+            wr_u64(ent, 0x00U, ms->timestamp_ns);
+            wr_u64(ent, 0x08U, ms->timestamp_ns);
+            wr_i32(ent, 0x18U, ms->q.w);
+            wr_i32(ent, 0x1CU, ms->q.x);
+            wr_i32(ent, 0x20U, ms->q.y);
+            wr_i32(ent, 0x24U, ms->q.z);
+            wr_i32(ent, 0x58U, ms->w_q16[1]);
+            wr_i32(ent, 0x5CU, ms->w_q16[0]);
+            wr_i32(ent, 0x60U, ms->w_q16[2]);
+        }
         cursor += align16_sz(FUXI_H16_META_SZ_MOTION);
     }
 
@@ -1597,7 +1614,6 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u32(buf, 0x14U + FUXI_H16_META_SLOT_OIS * 4U, (uint32_t)cursor);
 
         uint32_t cnt = snap->hall.count;
-        if (cnt > FUXI_OIS_HALL_MAX_SAMPLES) cnt = FUXI_OIS_HALL_MAX_SAMPLES;
         if (cnt > FUXI_H16_META_OIS_MAX_SAMPLES) cnt = FUXI_H16_META_OIS_MAX_SAMPLES;
 
         wr_u16(s13, 0x0000U, 1U);            /* oisMetaVersion = 1 */
@@ -1605,13 +1621,11 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u16(s13, 0x0004U, 0U);            /* motionSampleCount */
         for (uint32_t i = 0U; i < cnt; ++i) {
             uint8_t *ent = s13 + 0x0008U + (size_t)i * FUXI_H16_META_OIS_SAMPLE_STRIDE;
-            int32_t dx_q16 = 0, dy_q16 = 0;
-            qcom_cam_ois_hall_to_shift_q16(snap->phys_sensor,
-                                           snap->hall.samples[i].hall_x,
-                                           snap->hall.samples[i].hall_y,
-                                           &dx_q16, &dy_q16);
-            const int32_t xe_q8 = dx_q16 >> 8;
-            const int32_t ye_q8 = dy_q16 >> 8;
+            int32_t xe_q8 = 0, ye_q8 = 0;
+            if (snap->motion.stabilized == 0U) {
+                qcom_cam_ois_hall_to_um_q8(snap->phys_sensor, snap->hall.samples[i].hall_x,
+                                           snap->hall.samples[i].hall_y, &xe_q8, &ye_q8);
+            }
             wr_u64(ent, 0x00U, snap->hall.samples[i].timestamp_ns);
             wr_i32(ent, 0x18U, xe_q8);
             wr_i32(ent, 0x1CU, ye_q8);
@@ -4054,7 +4068,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
 }
 
 size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t frame_seq,
-                               uint8_t is_still, uint16_t out_w, uint16_t out_h,
+                               uint8_t is_still, uint16_t out_w, uint16_t out_h, uint64_t sof_qtimer,
                                uint8_t *meta_buf, size_t meta_len)
 {
     if (ctrl == NULL || meta_buf == NULL || ch >= FUXI_H16_MAX_CHANNELS) {
@@ -4111,7 +4125,12 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
     snap.manual_focus_tag  = cs->manual_focus_tag;
     snap.af_now_tag        = cs->af_now_tag;
     snap.manual_awb_tag    = cs->manual_awb_tag;
+    /* Capture time is the sensor SOF. The two mach clocks differ by the time spent asleep. */
     snap.capture_ts        = ctrl_now_cont(ctrl);
+    if (sof_qtimer != 0ULL && ctrl->ops.qtimer_ns_to_abs != NULL) {
+        const uint64_t asleep = snap.capture_ts - ctrl_now_abs(ctrl);
+        snap.capture_ts = ctrl->ops.qtimer_ns_to_abs(ctrl->ops.ctx, qcom_cam_csid_qtimer_to_ns(sof_qtimer)) + asleep;
+    }
     snap.torch_on_ts       = cs->torch_on_ts;
     snap.torch_off_ts      = cs->torch_off_ts;
     snap.preflash_on_ts    = cs->preflash_on_ts;
@@ -4208,7 +4227,18 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
         }
     }
     if (snap.has_ois && ctrl->ops.read_ois_hall != NULL) {
-        (void)ctrl->ops.read_ois_hall(ctrl->ops.ctx, st, snap.capture_ts, &snap.hall);
+        (void)ctrl->ops.read_ois_hall(ctrl->ops.ctx, st, &snap.hall);
+    }
+    if (ctrl->ops.read_motion != NULL) {
+        (void)ctrl->ops.read_motion(ctrl->ops.ctx, st, &snap.motion);
+    }
+    if (ctrl->ops.qtimer_ns_to_abs != NULL) {
+        for (uint32_t i = 0U; i < snap.hall.count; ++i) {
+            snap.hall.samples[i].timestamp_ns = ctrl->ops.qtimer_ns_to_abs(ctrl->ops.ctx, snap.hall.samples[i].timestamp_ns);
+        }
+        for (uint32_t i = 0U; i < snap.motion.count; ++i) {
+            snap.motion.samples[i].timestamp_ns = ctrl->ops.qtimer_ns_to_abs(ctrl->ops.ctx, snap.motion.samples[i].timestamp_ns);
+        }
     }
 
     /* Consume pending still frame counters once STILL_META is emitted. */

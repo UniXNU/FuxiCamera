@@ -414,7 +414,7 @@ static void test_4cam_concurrency_refcounts_and_safety(void)
     build_fuxi_cmd_db(cmd_db, &hw);
 
     const QcomCamOps ops = {
-        &hw, fake_rd, fake_wr, fake_ud, fake_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+        &hw, fake_rd, fake_wr, fake_ud, fake_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
     };
     QcomCamPipeline *pipe = (QcomCamPipeline *)calloc(1U, sizeof(*pipe));
     assert(pipe != NULL);
@@ -610,7 +610,7 @@ static void test_unified_single_master_ae_and_3a_pipeline(void)
     FakeFuxiHw hw;
     memset(&hw, 0, sizeof(hw));
     const QcomCamOps ops = {
-        &hw, fake_rd, fake_wr, fake_ud, fake_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+        &hw, fake_rd, fake_wr, fake_ud, fake_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
     };
     QcomCamPipeline *pipe = (QcomCamPipeline *)calloc(1U, sizeof(*pipe));
     assert(pipe != NULL);

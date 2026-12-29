@@ -225,6 +225,7 @@ extern "C" {
 #define QCOM_CAM_DBG2_NO_IPE_SUBMIT   (1U << 25) /* TMP_CAMDBG: skip auto IPE submit for clean icpw/icpgo hot-inject */
 #define QCOM_CAM_DBG2_NO_CAF          (1U << 26) /* next stream start: leave CAF10 (0xC600) bypassed */
 #define QCOM_CAM_DBG2_NO_PD           (1U << 27) /* next stream start: leave the PDAF path (RDI1, WM24) off */
+#define QCOM_CAM_DBG2_NO_MOTION_META  (1U << 28) /* publish no motion samples in the metadata */
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,
@@ -262,6 +263,7 @@ typedef struct QcomCamZeroCopyTarget {
     uint32_t app_width;
     uint32_t app_height;
     uint64_t app_job_cookie;
+    uint64_t sof_qtimer;         /* CSID SOF latch of the frame rendered into this target (19.2 MHz) */
 } QcomCamZeroCopyTarget;
 
 /* Live pure-hardware pipeline telemetry (exported via QcomCameraInfo & telemetry getters) */
@@ -277,6 +279,7 @@ typedef struct QcomCamHwTelemetry {
     uint32_t scratch_drops;      /* Frames routed to scratch_sink on empty queue */
     uint32_t afd_hz;             /* Locked HW RS16 AFD frequency (0, 50, or 60 Hz) */
     uint32_t ois_mode;           /* Active primary rear QcomCamOisMode */
+    uint32_t ipe_busy_drops;     /* Frames dropped because every TP10 slot was in use */
     uint32_t eis_samples;        /* Total 400 Hz gyro + 509 Hz Hall samples fused into ICA411 */
 } QcomCamHwTelemetry;
 
@@ -538,6 +541,10 @@ typedef struct QcomCamHwDoneItem {
     QcomCamZeroCopyTarget target;
 } QcomCamHwDoneItem;
 
+#define QCOM_CAM_TP10_SOF_SLOTS 16U
+#define QCOM_CAM_TP10_NONE      0xFFFFFFFFU
+#define QCOM_CAM_HALL_HIST      64U
+
 /* Per-stream Titan 780 zero-copy hardware runtime state */
 typedef struct QcomCamStreamHwState {
     QcomCamHwExecPath        exec_path;
@@ -590,7 +597,7 @@ typedef struct QcomCamStreamHwState {
     uint8_t                  tp10_next_armed;   /* 1 when Path A next TP10 slot is already armed */
     uint8_t                  ife_next_armed;    /* 1 when Path B next IOSurface/scratch is already armed */
     uint8_t                  armed_ife_is_scratch;
-    uint8_t                  ife_rearm_needed;  /* 1 when VFE_ISR advanced without prior SOF pre-arm */
+    uint8_t                  pad_arm;
     uint32_t                 next_req_id;
     uint32_t                 afd_hz;
     uint32_t                 cdm_seq;
@@ -600,6 +607,8 @@ typedef struct QcomCamStreamHwState {
     uint32_t                 bps_frames;
     uint32_t                 zero_copy_done;
     uint32_t                 scratch_drops;
+    uint32_t                 ipe_busy_drops;    /* Finished frames not processed because all slots were in use */
+    uint32_t                 tp10_submit_mask;  /* Slot being submitted to the IPE */
     uint32_t                 eis_samples;
     uint32_t                 ltm_dc_mean;
     volatile uint32_t        pending_events;    /* Atomic QCOM_CAM_HWEVT_* mask */
@@ -609,6 +618,15 @@ typedef struct QcomCamStreamHwState {
 
     uint64_t                 last_sof_qtimer;
     uint64_t                 prev_sof_qtimer;
+    uint64_t                 done_sof_qtimer;   /* SOF of the frame whose BUF_DONE is being handled */
+    uint64_t                 tp10_sof[QCOM_CAM_TP10_SOF_SLOTS];
+
+    /* OIS Hall samples, oldest first. The chip FIFO is read here only; EIS and metadata share the copy. */
+    QcomCamOisHallSample     hall_hist[QCOM_CAM_HALL_HIST];
+    uint32_t                 hall_cnt;
+    uint32_t                 pad3;
+    uint64_t                 hall_meta_ts_ns;   /* Newest sample already published in metadata */
+    uint64_t                 motion_meta_ts_ns;
     uint64_t                 last_bps_raw_iova;
     uint32_t                 last_bps_raw_stride;
     uint32_t                 pad1;
@@ -943,8 +961,10 @@ int  qcom_cam_pipeline_get_3a_telemetry(const QcomCamPipeline *p, uint32_t idx,
 void qcom_cam_pipeline_sync_frame_isp_cfg(QcomCamPipeline *p, uint32_t idx, uint32_t frame_seq);
 int  qcom_cam_pipeline_set_ois_mode(QcomCamPipeline *p, uint32_t idx, QcomCamOisMode mode);
 int  qcom_cam_pipeline_set_ois_gyro_role(QcomCamPipeline *p, uint32_t idx, int is_master);
-int  qcom_cam_pipeline_read_ois_hall(QcomCamPipeline *p, uint32_t idx, uint64_t qtime_ns,
-                                     QcomCamOisHallBatch *out_samples);
+/* Orientation samples newer than those returned by the previous call. */
+int  qcom_cam_pipeline_read_motion(QcomCamPipeline *p, uint32_t idx, QcomCamMotionBatch *out);
+/* Hall samples newer than those returned by the previous call. */
+int  qcom_cam_pipeline_read_ois_hall(QcomCamPipeline *p, uint32_t idx, QcomCamOisHallBatch *out_samples);
 QcomCamIspConfig *qcom_cam_pipeline_isp_config(QcomCamPipeline *p, uint32_t idx);
 
 /* RAW10 / PD DMA buffer copy helpers (no CPU pixel debayering!) */

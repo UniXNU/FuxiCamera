@@ -550,6 +550,8 @@ int icpShutdownPil(void *, uint32_t)
     return 0;
 }
 
+uint64_t opsQtimerTicks(void *) { return qcom_camera_qtimer_ticks(); }
+
 int icpSetGdscHwMode(void *ctx, uint32_t core_mask, int hw_mode)
 {
     auto *b = static_cast<CameraBridge *>(ctx);
@@ -1590,6 +1592,7 @@ extern "C" int qcom_camera_probe(void)
         opsCciUnlock,
         opsHwLock,
         opsHwUnlock,
+        opsQtimerTicks,
     };
     qcom_cam_pipeline_init(&gCam.pipe, &ops);
     gCam.pipe.trace_step = opsTraceStep;
@@ -2533,13 +2536,31 @@ extern "C" int qcom_camera_get_ois_info(QcomCamSensorId id, QcomCamOisInfo *out)
     return 0;
 }
 
-extern "C" int qcom_camera_read_ois_hall(uint32_t idx, uint64_t qtime_ns, QcomCamOisHallBatch *out_samples)
+extern "C" int qcom_camera_read_ois_hall(uint32_t idx, QcomCamOisHallBatch *out_samples)
 {
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !out_samples) return -1;
     IOLockLock(gCam.streamLock[idx]);
-    const int rc = qcom_cam_pipeline_read_ois_hall(&gCam.pipe, idx, qtime_ns, out_samples);
+    const int rc = qcom_cam_pipeline_read_ois_hall(&gCam.pipe, idx, out_samples);
     IOLockUnlock(gCam.streamLock[idx]);
     return rc;
+}
+
+extern "C" int qcom_camera_read_motion(uint32_t idx, QcomCamMotionBatch *out)
+{
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !out) return -1;
+    IOLockLock(gCam.streamLock[idx]);
+    const int rc = qcom_cam_pipeline_read_motion(&gCam.pipe, idx, out);
+    IOLockUnlock(gCam.streamLock[idx]);
+    return rc;
+}
+
+extern "C" uint64_t qcom_camera_qtimer_ticks(void)
+{
+    uint64_t t = 0ull;
+#if defined(__aarch64__)
+    __asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(t));
+#endif
+    return t;
 }
 
 extern "C" int qcom_camera_get_eeprom(QcomCamSensorId id, QcomCamEepromCal *out)
@@ -3174,7 +3195,7 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         const uint32_t gr_gfarh = gCam.pipe.smmu.initialized ? mmioRd32(&gCam, QCOM_CAM_REG_APPS_SMMU, QCOM_CAM_SMMU_GR0_GFAR_HI) : 0u;
         uint32_t pos = static_cast<uint32_t>(snprintf(out, cap,
             "path=%u icp_rdy=%u sys=%u sess=%u st=%u fwh=%#x inf=%u serr=%#x io_cfg=%u\n"
-            "cnt: ife=%u ipe=%u zc=%u zcq=%u sdrop=%u cfg_cnt=%u sub_cnt=%u done_cnt=%u\n"
+            "cnt: ife=%u ipe=%u zc=%u zcq=%u sdrop=%u bdrop=%u cfg_cnt=%u sub_cnt=%u done_cnt=%u\n"
             "rc: cfg_rc=%d sub_rc=%d cfg_err=%#x done_err=%#x sreq=%#x creq=%#x\n"
             "buf: tp10=%#x work=%#x/%#x is_scr=%u y=%#x uv=%#x wh=%ux%u fmt=%#x\n"
             "hfi: tx=%u rx=%u q0=%u/%u q1=%u/%u q2=%u/%u\n"
@@ -3182,7 +3203,7 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
             static_cast<unsigned>(hw.exec_path),
             gCam.pipe.icp_ready, gCam.pipe.icp.sys_init_done,
             sess, s_st, s_fw, s_if, s_er, hw.ipe_io_configured,
-            hw.ife_frames, hw.ipe_frames, hw.zero_copy_done, hw.zc_count, hw.scratch_drops,
+            hw.ife_frames, hw.ipe_frames, hw.zero_copy_done, hw.zc_count, hw.scratch_drops, hw.ipe_busy_drops,
             __atomic_load_n(&gCam.pipe.dbg_ipe_cfg_cnt, __ATOMIC_RELAXED),
             __atomic_load_n(&gCam.pipe.dbg_ipe_sub_cnt, __ATOMIC_RELAXED),
             __atomic_load_n(&gCam.pipe.dbg_ipe_done_cnt, __ATOMIC_RELAXED),

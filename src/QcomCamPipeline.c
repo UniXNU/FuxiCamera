@@ -1517,6 +1517,26 @@ static int pipeline_ensure_ipe_configured(QcomCamPipeline *p, uint32_t idx,
     return -6;
 }
 
+/* Drain the OIS Hall FIFO into the stream history. The packet carries the age of its newest sample, so
+ * the counter is read right before the transfer. */
+static void pipeline_poll_hall(QcomCamPipeline *p, QcomCamStreamState *s)
+{
+    QcomCamStreamHwState *hw = &s->hw;
+    const QcomCamOisInfo *oi = &p->ois[s->sensor_id];
+    if (!qcom_cam_sensor_has_ois(s->sensor_id) || oi->chip == QCOM_CAM_OIS_NONE || !p->ops.qtimer_ticks) return;
+    const uint64_t last_ns = (hw->hall_cnt != 0U) ? hw->hall_hist[hw->hall_cnt - 1U].timestamp_ns : 0ULL;
+    const uint64_t now_ns  = qcom_cam_csid_qtimer_to_ns(p->ops.qtimer_ticks(p->ops.ctx));
+    QcomCamOisHallBatch batch;
+    if (qcom_cam_ois_read_hall_samples(&p->ops, s->sensor_id, oi->chip, now_ns, last_ns, &batch) != 0U) return;
+    uint32_t drop = (hw->hall_cnt + batch.count > QCOM_CAM_HALL_HIST) ? (hw->hall_cnt + batch.count - QCOM_CAM_HALL_HIST) : 0U;
+    if (drop != 0U) {
+        for (uint32_t i = drop; i < hw->hall_cnt; i++) hw->hall_hist[i - drop] = hw->hall_hist[i];
+        hw->hall_cnt -= drop;
+    }
+    for (uint32_t i = 0U; i < batch.count; i++) hw->hall_hist[hw->hall_cnt++] = batch.samples[i];
+    hw->eis_samples += batch.count;
+}
+
 static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t tp10_slot,
                                      const QcomCamZeroCopyTarget *target, int is_scratch,
                                      QcomCamIpeFrameOpMode op_mode, int use_bps_tp10)
@@ -1603,51 +1623,58 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     wcfg.h_mirror      = (s->isp_cfg.orientation_compensate && s->isp_cfg.front_mirror &&
                           s->sensor_id == QCOM_CAM_FRONT) ? 1U : 0U;
     wcfg.grid_geometry = QCOM_CAM_ICA_GRID_GEOM_67X51;
-    const QcomCamOisEisParams *ep = qcom_cam_ois_eis_params(s->sensor_id);
-    const uint32_t ref_f_px = (ep && ep->ref_focal_len_px) ? ep->ref_focal_len_px : 1218U;
-    const uint32_t f_vpx = (wcfg.in_w > 0U) ? (uint32_t)(((uint64_t)ref_f_px * QCOM_CAM_ICA_VIRT_W) / wcfg.in_w) : 3000U;
-    wcfg.f_vpx_q16     = f_vpx << 16;
-    wcfg.inv_f_vpx_q24 = (f_vpx > 0U) ? (uint32_t)((1ULL << 24) / (uint64_t)f_vpx) : 5592U;
+    /* Focal length in virtual px. The virtual canvas is 8192 x 6144 over the whole input, so the
+     * vertical value differs from the horizontal one for inputs that are not 4:3. */
+    const uint64_t active_um = ((uint64_t)m->raw_width * (m->binning_h ? m->binning_h : 1U) *
+                                (uint64_t)qcom_cam_lens_pitch_nm(s->sensor_id)) / 1000ULL;
+    if (active_um != 0ULL && wcfg.in_w != 0U && wcfg.in_h != 0U) {
+        const uint64_t f_q16 = (((uint64_t)qcom_cam_lens_focal_um(s->sensor_id) * QCOM_CAM_ICA_VIRT_W) << 16) / active_um;
+        wcfg.f_vpx_q16     = (uint32_t)f_q16;
+        wcfg.inv_f_vpx_q24 = (uint32_t)((1ULL << 40) / f_q16);
+        wcfg.fy_vpx_q16    = (uint32_t)((f_q16 * wcfg.in_w * QCOM_CAM_ICA_VIRT_H) / ((uint64_t)wcfg.in_h * QCOM_CAM_ICA_VIRT_W));
+    }
     wcfg.eis_scale_q16 = hw->eis_enabled ? 58982U : 65536U; /* 0.90x EIS crop margin or 1.0x */
 
-    const uint64_t sof_ticks = hw->last_sof_qtimer;
-    const uint64_t sof_ns    = qcom_cam_csid_qtimer_to_ns(sof_ticks);
-    QcomCamGyroSample gyro_buf[32];
+    /* SOF of the frame in this TP10 slot. By now the CSID may have latched the next one. */
+    uint64_t sof_ticks = use_bps_tp10 ? 0ULL : hw->tp10_sof[tp10_slot % QCOM_CAM_TP10_SOF_SLOTS];
+    if (sof_ticks == 0ULL) sof_ticks = hw->last_sof_qtimer;
+    const uint64_t sof_ns = qcom_cam_csid_qtimer_to_ns(sof_ticks);
+
+    /* The gyro is integrated for every frame, also while EIS is off, so the orientation history is continuous. */
+    const uint64_t exp_ns  = s->ae.cur_shutter_ns ? s->ae.cur_shutter_ns : 10000000ULL;
+    const uint64_t line_ns = s->ae.line_time_ns ? (uint64_t)s->ae.line_time_ns : 10000ULL;
+    const uint64_t read_ns = line_ns * (uint64_t)m->raw_height;
+    const uint64_t fper_ns = (m->max_fps > 0U) ? (1000000000ULL / (uint64_t)m->max_fps) : 33333333ULL;
+    QcomCamEisQueryWindow qwin;
+    qcom_cam_eis_compute_query_windows(s->sensor_id, sof_ns, exp_ns, read_ns, fper_ns, &qwin);
+    QcomCamGyroSample gyro_buf[32]; /* 80 ms of 400 Hz samples */
     uint32_t gyro_cnt = 0U;
-    QcomCamOisHallBatch hall_batch;
-    pipe_zero(&hall_batch, sizeof(hall_batch));
+    if (p->gyro_fn) {
+        const uint64_t oldest_ns = (qwin.gyro_end_ns > 75000000ULL) ? (qwin.gyro_end_ns - 75000000ULL) : 0ULL;
+        const uint64_t start_ns  = (hw->eis.last_gyro_ts_ns > oldest_ns) ? hw->eis.last_gyro_ts_ns
+                                   : ((hw->eis.last_gyro_ts_ns != 0ULL) ? oldest_ns : qwin.gyro_start_ns);
+        const uint64_t t0_ticks = (start_ns * CSID780_QTIMER_FREQ_HZ) / 1000000000ULL;
+        const uint64_t t1_ticks = (qwin.gyro_end_ns * CSID780_QTIMER_FREQ_HZ) / 1000000000ULL;
+        gyro_cnt = p->gyro_fn(p->gyro_ctx, t0_ticks, t1_ticks, gyro_buf, 32U);
+        if (gyro_cnt > 32U) gyro_cnt = 32U;
+    }
+    pipeline_poll_hall(p, s);
+    hw->eis_samples += gyro_cnt;
 
     if (hw->eis_enabled && !target->is_still) {
-        const uint64_t exp_ns   = s->ae.cur_shutter_ns ? s->ae.cur_shutter_ns : 10000000ULL;
-        const uint64_t line_ns  = s->ae.line_time_ns ? (uint64_t)s->ae.line_time_ns : 10000ULL;
-        const uint64_t read_ns  = line_ns * (uint64_t)m->raw_height;
-        const uint64_t fper_ns  = (m->max_fps > 0U) ? (1000000000ULL / (uint64_t)m->max_fps) : 33333333ULL;
-        QcomCamEisQueryWindow qwin;
-        qcom_cam_eis_compute_query_windows(s->sensor_id, sof_ns, exp_ns, read_ns, fper_ns, &qwin);
-
-        if (p->gyro_fn) {
-            const uint64_t t0_ticks = (qwin.gyro_start_ns * CSID780_QTIMER_FREQ_HZ) / 1000000000ULL;
-            const uint64_t t1_ticks = (qwin.gyro_end_ns   * CSID780_QTIMER_FREQ_HZ) / 1000000000ULL;
-            gyro_cnt = p->gyro_fn(p->gyro_ctx, t0_ticks, t1_ticks, gyro_buf, 32U);
-            if (gyro_cnt > 32U) gyro_cnt = 32U;
-        }
-        if (qcom_cam_sensor_has_ois(s->sensor_id) && p->ois[s->sensor_id].chip != QCOM_CAM_OIS_NONE) {
-            (void)qcom_cam_pipeline_read_ois_hall(p, idx, sof_ns, &hall_batch);
-        }
-        hw->eis_samples += gyro_cnt + hall_batch.count;
-
         QcomCamEisFrameInput fin;
         pipe_zero(&fin, sizeof(fin));
         fin.sof_qtimer_ticks = sof_ticks;
         fin.exposure_ns      = exp_ns;
         fin.line_time_ns     = (uint32_t)line_ns;
-        fin.ref_width_px     = m->raw_width;
-        fin.gyro_samples     = (gyro_cnt > 0U) ? gyro_buf : NULL;
+        fin.mount_roll_deg   = m->mount_roll_deg;
+        fin.gyro_samples     = gyro_buf;
         fin.gyro_count       = gyro_cnt;
-        fin.ois_samples      = (hall_batch.count > 0U) ? hall_batch.samples : NULL;
-        fin.ois_count        = hall_batch.count;
+        fin.ois_samples      = hw->hall_hist;
+        fin.ois_count        = hw->hall_cnt;
         (void)qcom_cam_eis_solve_row_poses(&hw->eis, &wcfg, &fin, hw->ica_poses, QCOM_CAM_ICA_GRID_67X51_H);
     } else {
+        qcom_cam_eis_feed_gyro(&hw->eis, m->mount_roll_deg, gyro_buf, gyro_cnt);
         for (uint32_t r = 0U; r < QCOM_CAM_ICA_GRID_67X51_H; r++) {
             qcom_cam_ica411_identity_pose(&hw->ica_poses[r]);
         }
@@ -2186,6 +2213,7 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
     }
 
     hw->inflight_ipe[if_slot]             = *target;
+    hw->inflight_ipe[if_slot].sof_qtimer  = sof_ticks;
     hw->inflight_ipe_scratch[if_slot]     = is_scratch ? 1U : 0U;
     hw->inflight_ipe_tp10_slot[if_slot]   = (uint8_t)tp10_slot;
     hw->inflight_ipe_is_bps_still[if_slot] = use_bps_tp10 ? 1U : 0U;
@@ -2702,6 +2730,11 @@ int qcom_cam_pipeline_boot_icp(QcomCamPipeline *p, const QcomCamIcpPilOps *icp_p
         return -5;
     }
 
+    /* The last close left a collapse request in CPAS_TOP. On Android it is lost with the Titan top power
+     * domain, which stays on here, and firmware init of a core that is asked to collapse times out in
+     * DMI_STATUS polling, after which every frame of the session fails. */
+    qcom_cam_icp_cancel_core_collapse(&p->ops);
+
     pipe_trace(p, 22U, (uint32_t)corner, 0U);
     const int brc = qcom_cam_icp_boot(&p->icp, corner);
     p->icp_gp3_last = p->ops.rd32 ? p->ops.rd32(p->ops.ctx, QCOM_CAM_REG_ICP_CSR, QCOM_CAM_ICP_CSR_GP3_FW_INIT_DONE) : 0U;
@@ -2992,7 +3025,7 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
     hw->ife_next_armed        = 0U;
     hw->cdm_seq               = 0U;
     hw->armed_ife_is_scratch  = 1U;
-    hw->ife_rearm_needed      = 0U;
+    hw->tp10_submit_mask      = 0U;
     hw->pending_events        = 0U;
     hw->pending_still_active  = 0U;
     hw->active_ife_is_scratch = 1U;
@@ -3050,6 +3083,10 @@ int qcom_cam_pipeline_start_hw_zero_copy(QcomCamPipeline *p, uint32_t idx, QcomC
     qcom_cam_pipeline_sync_frame_isp_cfg(p, idx, 0U);
     qcom_cam_ife780_afd_init(&hw->afd);
     qcom_cam_eis_init(&hw->eis, s->sensor_id, 6554U, 20000000ULL);
+    hw->hall_cnt        = 0U;
+    hw->hall_meta_ts_ns = 0ULL;
+    hw->motion_meta_ts_ns = 0ULL;
+    pipe_zero(hw->tp10_sof, sizeof(hw->tp10_sof));
     pipeline_pack_stream_luts(p, idx);
 
     if (!hw->route.is_lite) {
@@ -3397,7 +3434,7 @@ void qcom_cam_pipeline_stop_hw_zero_copy(QcomCamPipeline *p, uint32_t idx)
         hw->armed_ife_is_scratch = 1U;
     }
     hw->tp10_next_armed  = 0U;
-    hw->ife_rearm_needed = 0U;
+    hw->tp10_submit_mask = 0U;
     for (uint32_t k = 0U; k < 4U; k++) {
         uint8_t expected = 1U;
         if (__atomic_compare_exchange_n(&hw->inflight_ipe_valid[k], &expected, 2U,
@@ -3670,8 +3707,17 @@ int qcom_cam_pipeline_submit_bps_still(QcomCamPipeline *p, uint32_t idx,
  * Hard ISRs (100% Lock-Free — ZERO IOLock or SMMU Lock!)
  * ============================================================================ */
 
-static uint32_t pipeline_pick_free_tp10_slot(const QcomCamStreamHwState *hw, uint32_t base_slot,
-                                             uint32_t extra_busy_mask);
+static uint32_t pipeline_consumed_tp10_slot(const QcomCamPipeline *p, const QcomCamStreamHwState *hw)
+{
+    if (p->ops.rd32) {
+        const uint64_t iova = (uint64_t)p->ops.rd32(p->ops.ctx, hw->route.primary.vfe_region,
+                                                    IFE780_WM_BASE(0U) + IFE780_WM_ADDR_STATUS_0) << 8;
+        for (uint32_t k = 0U; k < hw->bufs.tp10_slots; k++) {
+            if (iova >= hw->bufs.tp10_iova[k] && iova < hw->bufs.tp10_iova[k] + hw->bufs.tp10_slot_bytes) return k;
+        }
+    }
+    return hw->tp10_hw_slot;
+}
 
 static uint32_t pipeline_dispatch_ife_comp_done(QcomCamPipeline *p, QcomCamStreamState *s,
                                                 uint32_t comp_mask, int is_titan780_csid_bd)
@@ -3681,18 +3727,22 @@ static uint32_t pipeline_dispatch_ife_comp_done(QcomCamPipeline *p, QcomCamStrea
     if ((comp_mask & (1U << IFE780_COMP_GRP_VIDEO_FULL)) != 0U) {
         __atomic_add_fetch(&p->ife_vid_cnt, 1U, __ATOMIC_RELAXED);
         if (hw->exec_path != QCOM_CAM_HW_PATH_B_IFE_DIR) {
-            hw->tp10_ready_slot = hw->tp10_hw_slot;
-            if (__atomic_exchange_n(&hw->tp10_next_armed, 0U, __ATOMIC_ACQ_REL) != 0U) {
-                hw->tp10_hw_slot = hw->tp10_armed_slot;
-                __atomic_store_n(&hw->ife_rearm_needed, 0U, __ATOMIC_RELEASE);
-            } else if (hw->bufs.tp10_slots > 0U) {
-                hw->tp10_hw_slot = pipeline_pick_free_tp10_slot(hw, hw->tp10_hw_slot,
-                                                                (1U << hw->tp10_ready_slot));
-                __atomic_store_n(&hw->ife_rearm_needed, 1U, __ATOMIC_RELEASE);
-            }
             hw->ife_frames++;
             s->hw_frames++;
-            ev_bits |= QCOM_CAM_HWEVT_IFE_VIDEO;
+            /* The write master reports the address it finished, as cam_vfe_bus_ver3 checks with
+             * last_consumed_addr. Unless another slot is armed for the next frame, the IFE goes on writing
+             * to this one, and the frame is not handed out. */
+            const uint32_t slot  = pipeline_consumed_tp10_slot(p, hw);
+            const uint32_t armed = __atomic_exchange_n(&hw->tp10_next_armed, 0U, __ATOMIC_ACQ_REL);
+            if (armed != 0U && hw->tp10_armed_slot != slot) {
+                hw->tp10_sof[slot % QCOM_CAM_TP10_SOF_SLOTS] = hw->done_sof_qtimer;
+                __atomic_store_n(&hw->tp10_ready_slot, slot, __ATOMIC_RELEASE);
+                hw->tp10_hw_slot = hw->tp10_armed_slot;
+                ev_bits |= QCOM_CAM_HWEVT_IFE_VIDEO;
+            } else {
+                hw->tp10_hw_slot = slot;
+                hw->ipe_busy_drops++;
+            }
         }
     }
     if ((comp_mask & (1U << IFE780_COMP_GRP_DISPLAY_FULL)) != 0U) {
@@ -3787,6 +3837,8 @@ int qcom_cam_pipeline_hw_csid_isr(QcomCamPipeline *p, uint32_t csid_region, uint
         /* Titan 780 Full-IFE BUS_WR comp_grp 0..11 BUF_DONE IRQs arrive in CSID780_BUF_DONE_IRQ_STATUS (0x008C)
          * (verified verbatim in camera.ko cam_vfe_bus_ver3_acquire_vfe_out 0xaec24 & cam_ife_csid_ver2_start 0x83b48)! */
         if (is_pri && !is_lite && (ev.buf_done_status & 0x0FFFU) != 0U) {
+            /* An IRQ that reports SOF and BUF_DONE together finishes the previous frame. */
+            hw->done_sof_qtimer = ev.ipp_sof ? hw->prev_sof_qtimer : hw->last_sof_qtimer;
             if (pipeline_dispatch_ife_comp_done(p, s, ev.buf_done_status & 0x0FFFU, 1) != 0U) {
                 if (out_stream_mask) *out_stream_mask |= (1U << i);
             }
@@ -3828,26 +3880,29 @@ int qcom_cam_pipeline_hw_csid_isr(QcomCamPipeline *p, uint32_t csid_region, uint
     return handled_any;
 }
 
-static uint32_t pipeline_pick_free_tp10_slot(const QcomCamStreamHwState *hw, uint32_t base_slot,
-                                             uint32_t extra_busy_mask)
+static uint32_t pipeline_ipe_inflight_tp10_mask(const QcomCamStreamHwState *hw)
 {
-    if (!hw || hw->bufs.tp10_slots <= 1U) return 0U;
-    uint32_t busy_mask = extra_busy_mask | (1U << base_slot);
+    uint32_t mask = 0U;
     for (uint32_t k = 0U; k < QCOM_CAM_IPE_INFLIGHT_SLOTS; k++) {
         if (__atomic_load_n(&hw->inflight_ipe_valid[k], __ATOMIC_ACQUIRE) != 0U &&
             hw->inflight_ipe_is_bps_still[k] == 0U) {
-            busy_mask |= (1U << hw->inflight_ipe_tp10_slot[k]);
+            mask |= (1U << hw->inflight_ipe_tp10_slot[k]);
         }
     }
-    uint32_t chosen = (base_slot + 1U) % hw->bufs.tp10_slots;
+    return mask;
+}
+
+/* A slot that neither the IFE nor the IPE uses, or QCOM_CAM_TP10_NONE. The IPE decompressor hangs on a UBWC
+ * image that changes while it is read. */
+static uint32_t pipeline_pick_free_tp10_slot(const QcomCamStreamHwState *hw, uint32_t busy_mask)
+{
+    busy_mask |= (1U << hw->tp10_hw_slot) | pipeline_ipe_inflight_tp10_mask(hw) |
+                 __atomic_load_n(&hw->tp10_submit_mask, __ATOMIC_ACQUIRE);
     for (uint32_t step = 1U; step < hw->bufs.tp10_slots; step++) {
-        const uint32_t cand = (base_slot + step) % hw->bufs.tp10_slots;
-        if ((busy_mask & (1U << cand)) == 0U) {
-            chosen = cand;
-            break;
-        }
+        const uint32_t cand = (hw->tp10_hw_slot + step) % hw->bufs.tp10_slots;
+        if ((busy_mask & (1U << cand)) == 0U) return cand;
     }
-    return chosen;
+    return QCOM_CAM_TP10_NONE;
 }
 
 int qcom_cam_pipeline_hw_vfe_isr(QcomCamPipeline *p, uint32_t vfe_region, uint32_t *out_stream_idx)
@@ -3912,6 +3967,7 @@ int qcom_cam_pipeline_hw_vfe_isr(QcomCamPipeline *p, uint32_t vfe_region, uint32
         }
 
         if (bev.comp_group_mask != 0U) {
+            s->hw.done_sof_qtimer = s->hw.last_sof_qtimer;
             (void)pipeline_dispatch_ife_comp_done(p, s, bev.comp_group_mask, 0);
         }
         if (out_stream_idx) *out_stream_idx = i;
@@ -3986,14 +4042,9 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
      *    latches a disjoint slot at next SOF and NEVER overwrites tp10[N] while IPE is reading it! */
     if ((ev & QCOM_CAM_HWEVT_CSID_SOF) != 0U && hw->exec_path == QCOM_CAM_HW_PATH_A_IFE_IPE &&
         hw->bufs.tp10_slots > 1U) {
-        if (__atomic_exchange_n(&hw->ife_rearm_needed, 0U, __ATOMIC_ACQ_REL) != 0U) {
-            (void)pipeline_emit_and_submit_ife_cdm(p, idx, 0, NULL, hw->tp10_hw_slot);
-            work_done = 1;
-        } else if (__atomic_load_n(&hw->tp10_next_armed, __ATOMIC_ACQUIRE) == 0U) {
-            const uint32_t ready_busy = ((ev & QCOM_CAM_HWEVT_IFE_VIDEO) != 0U)
-                                            ? (1U << hw->tp10_ready_slot)
-                                            : 0U;
-            const uint32_t next_slot = pipeline_pick_free_tp10_slot(hw, hw->tp10_hw_slot, ready_busy);
+        const uint32_t ready_busy = ((ev & QCOM_CAM_HWEVT_IFE_VIDEO) != 0U) ? (1U << hw->tp10_ready_slot) : 0U;
+        const uint32_t next_slot  = pipeline_pick_free_tp10_slot(hw, ready_busy);
+        if (__atomic_load_n(&hw->tp10_next_armed, __ATOMIC_ACQUIRE) == 0U && next_slot != QCOM_CAM_TP10_NONE) {
             hw->tp10_armed_slot = next_slot;
             __atomic_store_n(&hw->tp10_next_armed, 1U, __ATOMIC_RELEASE);
             (void)pipeline_emit_and_submit_ife_cdm(p, idx, 0, NULL, next_slot);
@@ -4018,24 +4069,33 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
 
     /* 4. Path A (IFE VIDEO_FULL UBWC TP10 BUF_DONE -> ICA411 + IPE 680 -> pinned IOSurface(s)) */
     if ((ev & QCOM_CAM_HWEVT_IFE_VIDEO) != 0U && hw->exec_path == QCOM_CAM_HW_PATH_A_IFE_IPE) {
-        QcomCamZeroCopyTarget tgt;
-        int is_scratch = 0;
-        if (!pipeline_pop_zc_target(hw, &tgt)) {
-            pipeline_make_scratch_target(hw, m, &tgt);
-            is_scratch = 1;
-            hw->scratch_drops++;
-        }
-        const int ipe_rc = pipeline_submit_ipe_frame(p, idx, hw->tp10_ready_slot, &tgt, is_scratch, QCOM_CAM_IPE_OP_RT, 0);
-        __atomic_store_n(&p->dbg_ipe_sub_rc, (int32_t)ipe_rc, __ATOMIC_RELAXED);
-        if (ipe_rc != 0) {
-            if (!is_scratch) {
+        /* Reserve the newest finished slot; the ISR may finish another one meanwhile. */
+        uint32_t slot;
+        do {
+            slot = __atomic_load_n(&hw->tp10_ready_slot, __ATOMIC_ACQUIRE);
+            __atomic_store_n(&hw->tp10_submit_mask, 1U << slot, __ATOMIC_SEQ_CST);
+        } while (slot != __atomic_load_n(&hw->tp10_ready_slot, __ATOMIC_SEQ_CST));
+
+        /* The IFE needs one slot to write and one armed, so the IPE gets the rest. A frame beyond that is
+         * dropped here and its target stays queued for the next one. */
+        const uint32_t ipe_max = (hw->bufs.tp10_slots > 3U) ? (hw->bufs.tp10_slots - 2U) : 1U;
+        if ((uint32_t)__builtin_popcount(pipeline_ipe_inflight_tp10_mask(hw)) >= ipe_max) {
+            hw->ipe_busy_drops++;
+        } else {
+            QcomCamZeroCopyTarget tgt;
+            int is_scratch = 0;
+            if (!pipeline_pop_zc_target(hw, &tgt)) {
+                pipeline_make_scratch_target(hw, m, &tgt);
+                is_scratch = 1;
+                hw->scratch_drops++;
+            }
+            const int ipe_rc = pipeline_submit_ipe_frame(p, idx, slot, &tgt, is_scratch, QCOM_CAM_IPE_OP_RT, 0);
+            __atomic_store_n(&p->dbg_ipe_sub_rc, (int32_t)ipe_rc, __ATOMIC_RELAXED);
+            if (ipe_rc != 0 && !is_scratch) {
                 (void)pipeline_done_push(p, idx, &tgt, -5);
             }
         }
-        /* Fallback re-arm ONLY if CSID_SOF did not pre-arm Frame N+1 before VFE_ISR. */
-        if (__atomic_exchange_n(&hw->ife_rearm_needed, 0U, __ATOMIC_ACQ_REL) != 0U) {
-            (void)pipeline_emit_and_submit_ife_cdm(p, idx, 0, NULL, hw->tp10_hw_slot);
-        }
+        __atomic_store_n(&hw->tp10_submit_mask, 0U, __ATOMIC_RELEASE);
         work_done = 1;
     }
 
@@ -4043,6 +4103,7 @@ int qcom_cam_pipeline_hw_worker_step(QcomCamPipeline *p, uint32_t idx)
     if ((ev & QCOM_CAM_HWEVT_IFE_DISP) != 0U && hw->exec_path == QCOM_CAM_HW_PATH_B_IFE_DIR) {
         if (!hw->active_ife_is_scratch) {
             __atomic_add_fetch(&hw->zero_copy_done, 1U, __ATOMIC_RELAXED);
+            hw->active_ife_target.sof_qtimer = hw->done_sof_qtimer;
             (void)pipeline_done_push(p, idx, &hw->active_ife_target, 0);
         }
         if (hw->ife_next_armed) {
@@ -4190,6 +4251,7 @@ void qcom_cam_pipeline_get_hw_telemetry(const QcomCamPipeline *p, QcomCamHwTelem
         out->bps_frames     += hw->bps_frames;
         out->zero_copy_done += hw->zero_copy_done;
         out->scratch_drops  += hw->scratch_drops;
+        out->ipe_busy_drops += hw->ipe_busy_drops;
         out->eis_samples    += hw->eis_samples;
         if (hw->afd_hz != 0U && out->afd_hz == 0U) {
             out->afd_hz = hw->afd_hz;
@@ -5364,16 +5426,48 @@ int qcom_cam_pipeline_set_ois_gyro_role(QcomCamPipeline *p, uint32_t idx, int is
     return (qcom_cam_ois_set_gyro_role(&p->ops, s->sensor_id, oi, is_master) == 0U) ? 0 : -4;
 }
 
-int qcom_cam_pipeline_read_ois_hall(QcomCamPipeline *p, uint32_t idx, uint64_t qtime_ns,
-                                    QcomCamOisHallBatch *out_samples)
+int qcom_cam_pipeline_read_motion(QcomCamPipeline *p, uint32_t idx, QcomCamMotionBatch *out)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || !out) return -1;
+    QcomCamStreamState *s = &p->streams[idx];
+    QcomCamStreamHwState *hw = &s->hw;
+    const QcomCamSensorModeDesc *m = qcom_cam_sensor_mode_desc(s->sensor_id, s->mode_id);
+    pipe_zero(out, sizeof(*out));
+    if (!m || (__atomic_load_n(&p->dbg_flags2, __ATOMIC_ACQUIRE) & QCOM_CAM_DBG2_NO_MOTION_META) != 0U) return -2;
+    const QcomCamEisState *eis = &hw->eis;
+    uint32_t first = 0U;
+    while (first < eis->hist_cnt && eis->hist_ts[first] <= hw->motion_meta_ts_ns) first++;
+    if (eis->hist_cnt - first > QCOM_CAM_MOTION_BATCH) first = eis->hist_cnt - QCOM_CAM_MOTION_BATCH;
+    /* An EIS frame shows the view of the virtual camera, so that is the orientation the client gets. */
+    out->stabilized = hw->eis_enabled ? 1U : 0U;
+    for (uint32_t i = first; i < eis->hist_cnt; i++) {
+        QcomCamMotionSample *o = &out->samples[out->count++];
+        o->timestamp_ns = eis->hist_ts[i];
+        o->q = qcom_cam_eis_quat_to_device(m->mount_roll_deg, out->stabilized ? eis->q_smooth : eis->hist_q[i]);
+        for (uint32_t a = 0U; a < 3U; a++) o->w_q16[a] = eis->hist_w_q16[i][a];
+    }
+    if (out->count != 0U) hw->motion_meta_ts_ns = eis->hist_ts[eis->hist_cnt - 1U];
+    return 0;
+}
+
+int qcom_cam_pipeline_read_ois_hall(QcomCamPipeline *p, uint32_t idx, QcomCamOisHallBatch *out_samples)
 {
     if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || !out_samples) return -1;
     QcomCamStreamState *s = &p->streams[idx];
     if (!qcom_cam_sensor_has_ois(s->sensor_id)) return -2;
-    const QcomCamOisInfo *oi = &p->ois[s->sensor_id];
-    if (oi->chip == QCOM_CAM_OIS_NONE) return -3;
-    return (qcom_cam_ois_read_hall_samples(&p->ops, s->sensor_id, oi->chip,
-                                           qtime_ns, out_samples) == 0U) ? 0 : -4;
+    if (p->ois[s->sensor_id].chip == QCOM_CAM_OIS_NONE) return -3;
+    pipeline_poll_hall(p, s);
+    QcomCamStreamHwState *hw = &s->hw;
+    pipe_zero(out_samples, sizeof(*out_samples));
+    uint32_t first = 0U;
+    while (first < hw->hall_cnt && hw->hall_hist[first].timestamp_ns <= hw->hall_meta_ts_ns) first++;
+    if (hw->hall_cnt - first > FUXI_OIS_HALL_BATCH_CAP) first = hw->hall_cnt - FUXI_OIS_HALL_BATCH_CAP;
+    for (uint32_t i = first; i < hw->hall_cnt; i++) out_samples->samples[out_samples->count++] = hw->hall_hist[i];
+    if (out_samples->count != 0U) {
+        hw->hall_meta_ts_ns       = hw->hall_hist[hw->hall_cnt - 1U].timestamp_ns;
+        out_samples->latest_ts_ns = hw->hall_meta_ts_ns;
+    }
+    return 0;
 }
 
 QcomCamIspConfig *qcom_cam_pipeline_isp_config(QcomCamPipeline *p, uint32_t idx)

@@ -154,7 +154,7 @@ int main(void)
     memset(&fc, 0, sizeof(fc));
     const QcomCamOps ops = {
         &fc, cci_rd, cci_wr, NULL, NULL, NULL, NULL, NULL, NULL,
-        cci_lock_cb, cci_unlock_cb, NULL, NULL
+        cci_lock_cb, cci_unlock_cb, NULL, NULL, NULL
     };
     assert(qcom_cam_cci_reset_init(&ops, QCOM_CAM_REG_CCI1, 1, QCOM_CAM_CCI_FAST) == 1);
     assert(fc.last_reset_cmd == CCI2_RESET_CMD_MASK);

@@ -1116,6 +1116,8 @@ int  qcom_cam_icp_boot(QcomCamIcpCtx *ctx, QcomCamClkCorner corner);
 int  qcom_cam_icp_shutdown(QcomCamIcpCtx *ctx, int send_pc_prep);
 
 /* GDSC HW control handover & CPAS_PWR_CTRL (+0x40 IPE0 / +0x48 BPS0) + HFI_PROPERTY_SYS_IPEBPS_PC (5) */
+/* Withdraw the collapse request left by qcom_cam_icp_core_reclaim_from_fw; both cores must be powered. */
+void qcom_cam_icp_cancel_core_collapse(const QcomCamOps *ops);
 int  qcom_cam_icp_core_handover_to_fw(QcomCamIcpCtx *ctx, uint32_t core_mask, int send_hfi_prop);
 int  qcom_cam_icp_core_reclaim_from_fw(QcomCamIcpCtx *ctx, uint32_t core_mask, int send_hfi_prop);
 

@@ -445,7 +445,8 @@ void qcom_cam_rcg2_set(const QcomCamOps *ops, uint32_t cmd_off, uint32_t src,
         if ((rd32(ops, QCOM_CAM_REG_CAMCC, cmd_off) & 0x80000000U) == 0U) break;
         uwait(ops, 5U);
     }
-    uint32_t cfg = (src << 8) | (hid & 0x1FU);
+    /* Every CAMCC RCG but the sleep clock is HW_CLK_CTRL_MODE in camcc-kalama.c (CFG bit 20). */
+    uint32_t cfg = (1U << 20) | (src << 8) | (hid & 0x1FU);
     if (n != 0U) {
         cfg |= (2U << 12);
         wr32(ops, QCOM_CAM_REG_CAMCC, cmd_off + 0x08U, m & 0xFFU);

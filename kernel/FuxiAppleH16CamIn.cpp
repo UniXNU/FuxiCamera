@@ -54,6 +54,7 @@ extern kmod_info_t g_kernel_kmod_info;
 void fuxi_apple_h16_camin_static_init(void) __asm__("__GLOBAL__sub_I_FuxiAppleH16CamIn.cpp");
 
 extern uint64_t mach_absolute_time(void);
+extern void nanoseconds_to_absolutetime(uint64_t nanoseconds, uint64_t *result);
 extern uint64_t mach_continuous_time(void);
 extern void     flush_dcache64(addr64_t addr, unsigned count, int phys);
 extern void     proc_selfname(char *buf, int size);
@@ -513,7 +514,8 @@ int opsSetWbAuto(void *, uint32_t st, int en)                        { return qc
 int opsSetManualAwb(void *, uint32_t st, uint32_t r, uint32_t g, uint32_t b) { return qcom_camera_set_manual_awb(st, r, g, b); }
 int opsSetOisMode(void *, uint32_t st, QcomCamOisMode m)             { return qcom_camera_set_ois_mode(st, m); }
 int opsSetOisGyroRole(void *, uint32_t st, int master)               { return qcom_camera_set_ois_gyro_role(st, master); }
-int opsReadOisHall(void *, uint32_t st, uint64_t t, QcomCamOisHallBatch *o) { return qcom_camera_read_ois_hall(st, t, o); }
+int opsReadOisHall(void *, uint32_t st, QcomCamOisHallBatch *o)     { return qcom_camera_read_ois_hall(st, o); }
+int opsReadMotion(void *, uint32_t st, QcomCamMotionBatch *o)       { return qcom_camera_read_motion(st, o); }
 int opsSetEisEnable(void *, uint32_t st, int en)                     { return qcom_camera_set_eis_enable(st, en); }
 int opsSetIspQuality(void *, uint32_t st, QcomCamIspQuality q)       { return qcom_camera_set_isp_quality(st, q); }
 int opsFlashAvail(void *)                                            { return qcom_camera_flash_available(); }
@@ -532,6 +534,19 @@ int opsGetPdafActive(void *, uint32_t st, uint8_t *out_active)
     return -1;
 }
 uint64_t opsNowAbs(void *)  { return mach_absolute_time(); }
+/* The system counter and mach time run at different rates, so convert the age of the event. */
+uint64_t opsQtimerNsToAbs(void *, uint64_t qtimer_ns)
+{
+    const uint64_t now_ns = qcom_cam_csid_qtimer_to_ns(qcom_camera_qtimer_ticks());
+    const uint64_t now    = mach_absolute_time();
+    uint64_t delta = 0ULL;
+    if (qtimer_ns <= now_ns) {
+        nanoseconds_to_absolutetime(now_ns - qtimer_ns, &delta);
+        return now - delta;
+    }
+    nanoseconds_to_absolutetime(qtimer_ns - now_ns, &delta);
+    return now + delta;
+}
 uint64_t opsNowCont(void *) { return mach_continuous_time(); }
 
 }  // namespace
@@ -1281,7 +1296,7 @@ class AppleH16CamIn : public IOService {
 
     /* Populate a small 79-slot V57AP META / STILL_META buffer on CPU & flush ONLY metadata bytes. */
     void fillMetaSurface(uint32_t ch, uint32_t frame_seq, bool is_still,
-                         uint16_t paired_w, uint16_t paired_h,
+                         uint16_t paired_w, uint16_t paired_h, uint64_t sof_qtimer,
                          OSObject *surf, uint8_t *va, IOByteCount len) {
         if (!surf) return;
         IOMemoryMap *tmp_map = nullptr;
@@ -1301,7 +1316,7 @@ class AppleH16CamIn : public IOService {
                 CtrlLockGuard cg(this);
                 wrote = fuxi_h16_ctrl_fill_meta(
                     fCtrl, ch, frame_seq, is_still ? 1U : 0U,
-                    paired_w, paired_h, va, static_cast<size_t>(len));
+                    paired_w, paired_h, sof_qtimer, va, static_cast<size_t>(len));
             }
             if (wrote > 0U) {
                 flushMetaForClient(va, static_cast<uint64_t>(wrote));
@@ -1400,7 +1415,7 @@ class AppleH16CamIn : public IOService {
         /* Fill paired 79-slot META/STILL_META (small CPU struct ONLY — ZERO pixel touches!). */
         if (job.has_meta && job.meta_surface) {
             if (status == 0) {
-                fillMetaSurface(job.channel, seq, job.is_still, job.px_w, job.px_h,
+                fillMetaSurface(job.channel, seq, job.is_still, job.px_w, job.px_h, target->sof_qtimer,
                                 job.meta_surface, job.meta_va, job.meta_len);
             }
             if (job.meta_map) job.meta_map->release();
@@ -1589,6 +1604,8 @@ public:
         ops.get_pdaf_telemetry = opsGetPdafActive;
         ops.now_abs_ns         = opsNowAbs;
         ops.now_cont_ns        = opsNowCont;
+        ops.qtimer_ns_to_abs   = opsQtimerNsToAbs;
+        ops.read_motion        = opsReadMotion;
 
         fuxi_h16_ctrl_init(fCtrl, plat_id, tele_override, &ops);
 

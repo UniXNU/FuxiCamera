@@ -170,7 +170,7 @@ int main(void)
     FakeCv f;
     memset(&f, 0, sizeof(f));
     const QcomCamOps ops = {
-        &f, cv_rd, cv_wr, NULL, NULL, NULL, NULL, fake_lock, fake_unlock, NULL, NULL, NULL, NULL
+        &f, cv_rd, cv_wr, NULL, NULL, NULL, NULL, fake_lock, fake_unlock, NULL, NULL, NULL, NULL, NULL
     };
 
     /* 1. CSID_LITE0 reset, stream config, RUP/AUP, ISR (backward compatibility) */

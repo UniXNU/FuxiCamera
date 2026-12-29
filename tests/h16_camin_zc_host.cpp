@@ -42,6 +42,7 @@ void fuxi_apple_h16_camin_static_init(void) {}
 static uint64_t gMachClockNs = 1000000000ULL;
 uint64_t mach_absolute_time(void)   { gMachClockNs += 1000000ULL; return gMachClockNs; }
 uint64_t mach_continuous_time(void) { return gMachClockNs + 50000ULL; }
+void nanoseconds_to_absolutetime(uint64_t ns, uint64_t *out) { *out = ns; }
 static uint32_t gMetaCacheFlushes = 0U;
 void flush_dcache64(addr64_t, unsigned, int) { gMetaCacheFlushes++; }
 void proc_selfname(char *buf, int size) { snprintf(buf, static_cast<size_t>(size), "cameracaptured"); }
@@ -401,6 +402,7 @@ int main()
     const uint64_t sofTicks = 19200000ULL;
     mockPopulateHwStats50Hz(QCOM_CAM_REAR_MAIN, QCOM_CAM_MODE_VIDEO_16_9_30, sofTicks);
     mockFireCsidSof(SM8550_CAM_SPI_CSID0, SM8550_CAM_PA_CSID0, sofTicks);
+    (void)qcom_camera_hw_process_pending();
     mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0,
                       (1U << IFE780_COMP_GRP_VIDEO_FULL) | (1U << IFE780_COMP_GRP_STATS_3A));
     (void)qcom_camera_hw_process_pending();
@@ -735,6 +737,8 @@ int main()
         assert(uc->externalMethod(6U, &pArgs, nullptr, nullptr, nullptr) == kIOReturnSuccess);
 
         mockFireCsidSof(SM8550_CAM_SPI_CSID0, SM8550_CAM_PA_CSID0, sofTicks + 640000ULL);
+
+        (void)qcom_camera_hw_process_pending();
         mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
         (void)qcom_camera_hw_process_pending();
         assert(waitForMockIcpPending(1U));
@@ -770,6 +774,8 @@ int main()
         assert(uc->externalMethod(6U, &sArgs, nullptr, nullptr, nullptr) == kIOReturnSuccess);
 
         mockFireCsidSof(SM8550_CAM_SPI_CSID0, SM8550_CAM_PA_CSID0, sofTicks + 1280000ULL);
+
+        (void)qcom_camera_hw_process_pending();
         mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
         (void)qcom_camera_hw_process_pending();
         assert(waitForMockIcpPending(1U));
@@ -833,6 +839,7 @@ int main()
         /* ch4 frame #1 (QCOM_CAM_REAR_ULTRA routes to IFE2 / CSID2 / VFE2!) */
         assert(uc->externalMethod(6U, &upArgs, nullptr, nullptr, nullptr) == kIOReturnSuccess);
         mockFireCsidSof(SM8550_CAM_SPI_CSID2, SM8550_CAM_PA_CSID2, sofTicks + 1920000ULL);
+        (void)qcom_camera_hw_process_pending();
         mockFireVfeBusIrq(SM8550_CAM_SPI_VFE2, SM8550_CAM_PA_VFE2, (1U << IFE780_COMP_GRP_VIDEO_FULL));
         (void)qcom_camera_hw_process_pending();
         assert(waitForMockIcpPending(1U));
@@ -848,6 +855,7 @@ int main()
         /* Interleaved ch0 frame #4 (VFE0!) */
         assert(uc->externalMethod(6U, &pArgs, nullptr, nullptr, nullptr) == kIOReturnSuccess);
         mockFireCsidSof(SM8550_CAM_SPI_CSID0, SM8550_CAM_PA_CSID0, sofTicks + 2560000ULL);
+        (void)qcom_camera_hw_process_pending();
         mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
         (void)qcom_camera_hw_process_pending();
         assert(waitForMockIcpPending(1U));
@@ -863,6 +871,7 @@ int main()
         /* Interleaved ch4 frame #2 (VFE2!) */
         assert(uc->externalMethod(6U, &upArgs, nullptr, nullptr, nullptr) == kIOReturnSuccess);
         mockFireCsidSof(SM8550_CAM_SPI_CSID2, SM8550_CAM_PA_CSID2, sofTicks + 3200000ULL);
+        (void)qcom_camera_hw_process_pending();
         mockFireVfeBusIrq(SM8550_CAM_SPI_VFE2, SM8550_CAM_PA_VFE2, (1U << IFE780_COMP_GRP_VIDEO_FULL));
         (void)qcom_camera_hw_process_pending();
         assert(waitForMockIcpPending(1U));

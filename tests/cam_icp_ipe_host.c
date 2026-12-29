@@ -24,6 +24,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 
 #include "QcomCamIcpHfi.h"
@@ -592,77 +593,86 @@ static void test_ica411_cooperative_ois_eis(void)
     get_grid_xy(even67, odd67, 35U, 33U, 1U, &ux, &uy);
     assert(ux == (4096 * 16) && uy == (-3072 * 16));
 
-    /* 6. Rolling-shutter 400 Hz QTimer gyro + 509.89 Hz BU24721 OIS Hall subtraction (ZERO double-correction!) */
+    /* 6. EIS: a camera shaking around all three axes looks at a fixed point. The point must stay in
+     * place in the output, also after the phone has been turned far from its starting attitude. */
     cfg.roll_deg      = 0U;
     cfg.h_mirror      = 0U;
-    cfg.eis_scale_q16 = 65536U;
-    cfg.f_vpx_q16     = 4096U << 16; /* f_vpx = 4096 */
-    cfg.inv_f_vpx_q24 = 4096U;       /* 1/4096 in Q24 */
-
+    cfg.eis_scale_q16 = 58982U;
+    cfg.f_vpx_q16     = 5430U << 16;
+    cfg.inv_f_vpx_q24 = (1U << 24) / 5430U;
+    cfg.fy_vpx_q16    = 0U;
+    cfg.in_w          = 4096U;
+    cfg.in_h          = 3072U;
     QcomCamEisState eis;
-    qcom_cam_eis_init(&eis, QCOM_CAM_REAR_MAIN, 0U, 66000000ULL);
-    eis.smooth_alpha_q16 = 0U; /* Keep q_smooth fixed at identity so R_corr == q_meas exactly */
-
-    /* Synthesize 16 gyro samples @ 400 Hz (2.5 ms = 48,000 QTimer ticks @ 19.2 MHz)
-     * with constant yaw rate wy = +0.5 rad/s (Q16 = +32768) across a 12 ms rolling shutter! */
-    QcomCamGyroSample gyro[16];
-    const uint64_t sof_ticks = 19200000ULL; /* t = 1.000 s */
-    for (uint32_t i = 0U; i < 16U; i++) {
-        gyro[i].timestamp_qtimer = sof_ticks - 96000ULL + (uint64_t)i * 48000ULL; /* 0.995s .. 1.0325s */
-        gyro[i].gx_q16           = 0;
-        gyro[i].gy_q16           = 32768; /* +0.5 rad/s yaw */
-        gyro[i].gz_q16           = 0;
-        gyro[i].status           = 3U;
+    qcom_cam_eis_init(&eis, QCOM_CAM_REAR_MAIN, 6554U, 66000000ULL);
+    double r[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }; /* camera to world */
+    double prev_raw[2] = { 0, 0 }, prev_out[2] = { 0, 0 }, sum_raw = 0.0, sum_out = 0.0;
+    double pt[3] = { 0.02, -0.03, 1.0 };         /* world direction of the point */
+    const double dt = 1.0 / 400.0;
+    uint32_t k = 0U;
+    for (uint32_t f = 0U; f < 150U; f++) {
+        QcomCamGyroSample gyro[32];
+        uint32_t n = 0U;
+        double r_mid[9];
+        const uint64_t sof_ticks = 19200000ULL + (uint64_t)f * 640000ULL; /* 30 fps */
+        const double t_sof = (double)sof_ticks / 19.2e6;
+        QcomCamEisFrameInput fin;
+        memset(&fin, 0, sizeof(fin));
+        fin.sof_qtimer_ticks = sof_ticks;
+        fin.exposure_ns      = 4000000ULL;
+        fin.line_time_ns     = 4917U;
+        fin.mount_roll_deg   = 90U;
+        const double t_mid = t_sof - 0.002 + (3072 / 2) * 4917e-9 - 122e-6;
+        memcpy(r_mid, r, sizeof(r));
+        for (double t = 0.9 + (double)k * dt; t < t_sof + 0.025 && n < 32U; t = 0.9 + (double)(++k) * dt) {
+            /* Shake of about half a degree at 3 to 7 Hz; frames 30 to 60 also turn by 90 degrees around x */
+            const double pan = (f >= 30U && f < 60U) ? 1.5708 : 0.0;
+            const double w[3] = { 0.20 * cos(40.0 * t) + pan, 0.25 * cos(26.0 * t), 0.10 * cos(20.0 * t) };
+            const double a[3] = { w[0] * dt, w[1] * dt, w[2] * dt };
+            const double d[9] = { 1, -a[2], a[1], a[2], 1, -a[0], -a[1], a[0], 1 };
+            double q[9];
+            for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++)
+                q[y * 3 + x] = r[y * 3] * d[x] + r[y * 3 + 1] * d[3 + x] + r[y * 3 + 2] * d[6 + x];
+            for (int y = 0; y < 3; y++) { /* renormalize the rows */
+                const double l = sqrt(q[y * 3] * q[y * 3] + q[y * 3 + 1] * q[y * 3 + 1] + q[y * 3 + 2] * q[y * 3 + 2]);
+                for (int x = 0; x < 3; x++) r[y * 3 + x] = q[y * 3 + x] / l;
+            }
+            if (t <= t_mid) memcpy(r_mid, r, sizeof(r));
+            gyro[n].timestamp_qtimer = (uint64_t)(t * 19.2e6);
+            gyro[n].gx_q16 = (int32_t)(-w[1] * 65536.0); /* rear mounting: cam = (-gy, -gx, -gz) */
+            gyro[n].gy_q16 = (int32_t)(-w[0] * 65536.0);
+            gyro[n].gz_q16 = (int32_t)(-w[2] * 65536.0);
+            gyro[n].status = 3U;
+            n++;
+        }
+        fin.gyro_samples = gyro;
+        fin.gyro_count   = n;
+        QcomCamIcaRowPose poses[51];
+        assert(qcom_cam_eis_solve_row_poses(&eis, &cfg, &fin, poses, 51U) == 0);
+        if (f == 60U) for (int x = 0; x < 3; x++) pt[x] = r_mid[x * 3 + 2]; /* look at what is ahead now */
+        double c[3];
+        for (int x = 0; x < 3; x++) c[x] = r_mid[x] * pt[0] + r_mid[3 + x] * pt[1] + r_mid[6 + x] * pt[2];
+        const double raw[2] = { 5430.0 * c[0] / c[2], 5430.0 * c[1] / c[2] };
+        const int32_t *R = poses[25].r_q15;
+        /* output ray = R^T * input ray */
+        const double o[3] = { R[0] * c[0] + R[3] * c[1] + R[6] * c[2], R[1] * c[0] + R[4] * c[1] + R[7] * c[2],
+                              R[2] * c[0] + R[5] * c[1] + R[8] * c[2] };
+        const double out[2] = { 5430.0 * o[0] / o[2], 5430.0 * o[1] / o[2] };
+        if (f > 75U) {
+            for (int x = 0; x < 2; x++) {
+                sum_raw += (raw[x] - prev_raw[x]) * (raw[x] - prev_raw[x]);
+                sum_out += (out[x] - prev_out[x]) * (out[x] - prev_out[x]);
+            }
+        }
+        memcpy(prev_raw, raw, sizeof(raw));
+        memcpy(prev_out, out, sizeof(out));
     }
-
-    QcomCamEisFrameInput fin;
-    memset(&fin, 0, sizeof(fin));
-    fin.sof_qtimer_ticks = sof_ticks;
-    fin.exposure_ns      = 4000000ULL; /* 4 ms */
-    fin.line_time_ns     = 4917U;      /* IMX800 4K60 line time (~12.1 ms readout) */
-    fin.ref_width_px     = 1420U;      /* Official IMX800 reference width for hall_x_scale */
-    fin.gyro_samples     = gyro;
-    fin.gyro_count       = 16U;
-
-    /* First solve WITHOUT OIS Hall (EIS-only): verify rolling-shutter varies monotonically across rows! */
-    QcomCamIcaRowPose poses_no_ois[27];
-    assert(qcom_cam_eis_solve_row_poses(&eis, &cfg, &fin, poses_no_ois, 27U) == 0);
-    assert(qcom_cam_ica411_build_grid(&cfg, poses_no_ois, 27U, even67, 1712U, odd67, 1712U, &ec, &oc) == 0);
-
-    int32_t x_top = 0, y_top = 0, x_mid = 0, y_mid = 0, x_bot = 0, y_bot = 0;
-    get_grid_xy(even67, odd67, 35U, 17U, 1U,  &x_top, &y_top);
-    get_grid_xy(even67, odd67, 35U, 17U, 13U, &x_mid, &y_mid);
-    get_grid_xy(even67, odd67, 35U, 17U, 25U, &x_bot, &y_bot);
-    /* Under constant +0.5 rad/s yaw across rolling shutter, bottom row rotated further than top row! */
-    assert(x_top > 0 && x_mid > x_top && x_bot > x_mid);
-
-    /* Now feed ideal 509.89 Hz BU24721 OIS Hall samples matching the exact gyro shift at center row! */
-    const QcomCamOisEisParams *ois_p = qcom_cam_ois_eis_params(QCOM_CAM_REAR_MAIN);
-    assert(ois_p != NULL && ois_p->hall_x_scale_q16 == -888);
-    /* Invert exact Hall count that produces ois_du_vpx_q4 == x_mid:
-     * x_mid = (hall_x * (-888) * 8192 * 16) / (1420 * 65536) -> hall_x = (x_mid * 1420 * 65536) / (-888 * 131072) */
-    const int16_t ideal_hall_x = (int16_t)(((int64_t)x_mid * 1420LL * 65536LL) / ((int64_t)ois_p->hall_x_scale_q16 * 131072LL));
-    QcomCamOisHallSample ois_s[12];
-    const uint64_t sof_ns = qcom_cam_csid_qtimer_to_ns(sof_ticks);
-    for (uint32_t i = 0U; i < 12U; i++) {
-        ois_s[i].hall_x       = ideal_hall_x;
-        ois_s[i].hall_y       = 0;
-        ois_s[i].timestamp_ns = sof_ns - 5000000ULL + (uint64_t)i * FUXI_OIS_SAMPLE_PERIOD_NS;
-    }
-
-    qcom_cam_eis_init(&eis, QCOM_CAM_REAR_MAIN, 0U, 66000000ULL);
-    eis.smooth_alpha_q16 = 0U;
-    fin.ois_samples      = ois_s;
-    fin.ois_count        = 12U;
-
-    QcomCamIcaRowPose poses_with_ois[27];
-    assert(qcom_cam_eis_solve_row_poses(&eis, &cfg, &fin, poses_with_ois, 27U) == 0);
-    assert(qcom_cam_ica411_build_grid(&cfg, poses_with_ois, 27U, even67, 1712U, odd67, 1712U, &ec, &oc) == 0);
-
-    int32_t x_mid_cancelled = 0, y_mid_cancelled = 0;
-    get_grid_xy(even67, odd67, 35U, 17U, 13U, &x_mid_cancelled, &y_mid_cancelled);
-    /* Cooperative OIS Hall subtraction MUST cancel the center optical shift to within <= 16 Q4 (<= 1 vpx)! */
-    assert(x_mid_cancelled >= -16 && x_mid_cancelled <= 16);
+    printf("EIS motion between frames, virtual px rms: raw %.1f, output %.1f\n",
+           sqrt(sum_raw / 74.0), sqrt(sum_out / 74.0));
+    assert(sum_out < sum_raw * 0.04);
+    cfg.eis_scale_q16 = 65536U;
+    cfg.f_vpx_q16     = 4096U << 16;
+    cfg.inv_f_vpx_q24 = 4096U;
 
     /* 7. Verify Brown-Conrady radial LDC k1 > 0 pushes corners outward symmetrically */
     cfg.ldc_k1_q20 = 104858; /* +0.10 in Q20 */

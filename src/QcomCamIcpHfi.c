@@ -299,6 +299,23 @@ int qcom_cam_icp_boot(QcomCamIcpCtx *ctx, QcomCamClkCorner corner)
     return QCOM_CAM_ICP_OK;
 }
 
+void qcom_cam_icp_cancel_core_collapse(const QcomCamOps *ops)
+{
+    static const uint32_t kPwr[2][2] QCOM_CAM_RO_DATA = {
+        { SM8550_CPAS_TOP_IPE0_PWR_CTRL, SM8550_CPAS_TOP_IPE0_PWR_STATUS },
+        { SM8550_CPAS_TOP_BPS_PWR_CTRL,  SM8550_CPAS_TOP_BPS_PWR_STATUS },
+    };
+    if (!ops) return;
+    for (uint32_t i = 0U; i < 2U; i++) {
+        if ((icp_rd32(ops, QCOM_CAM_REG_CPAS_TOP, kPwr[i][0]) & 1U) == 0U) continue;
+        icp_wr32(ops, QCOM_CAM_REG_CPAS_TOP, kPwr[i][0], 0U);
+        for (uint32_t t = 0U; t < 200U; t++) {
+            if ((icp_rd32(ops, QCOM_CAM_REG_CPAS_TOP, kPwr[i][1]) & 1U) != 0U) break;
+            if (ops->udelay) ops->udelay(ops->ctx, 25U);
+        }
+    }
+}
+
 int qcom_cam_icp_core_handover_to_fw(QcomCamIcpCtx *ctx, uint32_t core_mask, int send_hfi_prop)
 {
     if (!ctx || !ctx->ops) return QCOM_CAM_ICP_ERR_ARG;

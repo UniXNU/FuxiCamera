@@ -535,7 +535,7 @@ static void test_vcm_ak7314(void)
 {
     FocusMockBus *bus = (FocusMockBus *)calloc(1U, sizeof(*bus));
     assert(bus != NULL);
-    const QcomCamOps ops = { bus, bus_rd, bus_wr, mock_ud, mock_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+    const QcomCamOps ops = { bus, bus_rd, bus_wr, mock_ud, mock_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 
     assert(qcom_cam_sensor_has_vcm(QCOM_CAM_REAR_MAIN) == 1);
     assert(qcom_cam_sensor_has_vcm(QCOM_CAM_REAR_TELE) == 1);
@@ -576,7 +576,7 @@ static void test_ois_all_4_variants_and_eis(void)
 
     FocusMockBus *bus = (FocusMockBus *)calloc(1U, sizeof(*bus));
     assert(bus != NULL);
-    const QcomCamOps ops = { bus, bus_rd, bus_wr, mock_ud, mock_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+    const QcomCamOps ops = { bus, bus_rd, bus_wr, mock_ud, mock_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 
     const int16_t wide_dx[9] = { -120, -90, -60, -30,   0,  30,  60,  90, 120 };
     const int16_t wide_dy[9] = {   80,  60,  40,  20,   0, -20, -40, -60, -80 };
@@ -656,7 +656,7 @@ static void test_ois_all_4_variants_and_eis(void)
 
     QcomCamOisHallBatch hb;
     const uint64_t qtime0 = 1000000000ULL;
-    assert(qcom_cam_ois_read_hall_samples(&ops, QCOM_CAM_REAR_MAIN, info.chip, qtime0, &hb) == 0U);
+    assert(qcom_cam_ois_read_hall_samples(&ops, QCOM_CAM_REAR_MAIN, info.chip, qtime0, 0ULL, &hb) == 0U);
     assert(hb.count == 4U && hb.age_ticks == 40U);
     assert(hb.latest_ts_ns == qtime0 - 40ULL * FUXI_OIS_TICK_NS);
     assert(hb.samples[0].hall_x == -100 && hb.samples[0].hall_y == 200);
@@ -684,9 +684,6 @@ static void test_ois_all_4_variants_and_eis(void)
     assert(ep_w->hall_x_scale_q16 == -888 && ep_w->hall_y_scale_q16 == -909);
     assert(ep_t->ois_freq_hz == 509U && ep_t->ois_sof_offset_ns == -374000);
     assert(ep_t->hall_x_scale_q16 == 2544 && ep_t->hall_y_scale_q16 == -2666);
-    int32_t sx_q16 = 0, sy_q16 = 0;
-    qcom_cam_ois_hall_to_shift_q16(QCOM_CAM_REAR_MAIN, 100, -50, &sx_q16, &sy_q16);
-    assert(sx_q16 == -88800 && sy_q16 == 45450);
 
     /* Raw 8B gyro readback (0xF0E0) */
     put_be16(bus->raw_gyro[0] + 0U, (uint16_t)(int16_t)-321);
@@ -806,7 +803,7 @@ static void test_ois_all_4_variants_and_eis(void)
     put_be16(hf_t + 1U, 150U); put_be16(hf_t + 3U, (uint16_t)(int16_t)-250);
     put_be16(hf_t + 5U, 175U); put_be16(hf_t + 7U, (uint16_t)(int16_t)-225);
     put_be16(hf_t + 9U, 10U);
-    assert(qcom_cam_ois_read_hall_samples(&ops, QCOM_CAM_REAR_TELE, info.chip, 2000000000ULL, &hb) == 0U);
+    assert(qcom_cam_ois_read_hall_samples(&ops, QCOM_CAM_REAR_TELE, info.chip, 2000000000ULL, 0ULL, &hb) == 0U);
     assert(hb.count == 2U && hb.samples[0].hall_x == 150 && hb.samples[1].hall_y == -225);
     assert(hb.latest_ts_ns == 2000000000ULL - 10ULL * FUXI_OIS_TICK_NS);
 
@@ -825,7 +822,7 @@ static void test_eeprom_parse_and_read(void)
 {
     FocusMockBus *bus = (FocusMockBus *)calloc(1U, sizeof(*bus));
     assert(bus != NULL);
-    const QcomCamOps ops = { bus, bus_rd, bus_wr, mock_ud, mock_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+    const QcomCamOps ops = { bus, bus_rd, bus_wr, mock_ud, mock_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 
     fill_eeprom_valid(bus->eeprom_mem[QCOM_CAM_REAR_MAIN],  FUXI_MOD_ID_WIDE_SEMCO, 220U, 780U, 510U, 620U, 1020U);
     fill_eeprom_valid(bus->eeprom_mem[QCOM_CAM_REAR_TELE],  FUXI_MOD_ID_TELE_SEMCO, 260U, 840U, 540U, 640U, 1018U);
@@ -942,7 +939,7 @@ static void test_all_27_official_modes_and_fixes(void)
 
     FocusMockBus *bus = (FocusMockBus *)calloc(1U, sizeof(*bus));
     assert(bus != NULL);
-    const QcomCamOps ops = { bus, bus_rd, bus_wr, mock_ud, mock_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+    const QcomCamOps ops = { bus, bus_rd, bus_wr, mock_ud, mock_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 
     uint32_t total_official = 0U;
     for (uint32_t s = 0U; s < QCOM_CAM_SENSOR_COUNT; s++) {
@@ -1291,7 +1288,7 @@ static void test_ak7314_12bit_and_park_lens(void)
 {
     FocusMockBus *bus = (FocusMockBus *)calloc(1U, sizeof(*bus));
     assert(bus != NULL);
-    const QcomCamOps ops = { bus, bus_rd, bus_wr, mock_ud, mock_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+    const QcomCamOps ops = { bus, bus_rd, bus_wr, mock_ud, mock_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 
     /* 1. Sunny Wide II 12-bit detection via vendorId=0x01 + sensorId=0x6F & 12-bit AF DAC > 1023 */
     uint8_t hdr[FUXI_EEPROM_HDR_BYTES];
@@ -1362,7 +1359,7 @@ static void test_eeprom_pdaf_lrc_qsc_and_spc_guard(void)
 {
     FocusMockBus *bus = (FocusMockBus *)calloc(1U, sizeof(*bus));
     assert(bus != NULL);
-    const QcomCamOps ops = { bus, bus_rd, bus_wr, mock_ud, mock_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+    const QcomCamOps ops = { bus, bus_rd, bus_wr, mock_ud, mock_ms, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 
     /* 1. IMX800 (0x51): Primary (0x0E70) + Ext OTP (+0x3B61 = 0x49D1) + LRC (0x2572) + QSC (0x3C4C) */
     uint8_t *wmem = bus->eeprom_mem[QCOM_CAM_REAR_MAIN];

@@ -466,6 +466,7 @@ typedef struct QcomCamIcaWarpCfg {
     uint8_t  grid_geometry;   /* HW enum 0x4134: 0 = 35x27 (945 pts), 1 = 67x51 (3417 pts) */
     uint32_t f_vpx_q16;       /* Focal length in virtual px (f_px * 8192 / in_w), Q16 */
     uint32_t inv_f_vpx_q24;   /* Reciprocal (1 / f_vpx) in Q24 */
+    uint32_t fy_vpx_q16;      /* Vertical focal length in virtual px, Q16; 0 = f_vpx_q16 (4:3 input) */
     uint32_t eis_scale_q16;   /* Crop zoom factor: (1 - margin) in Q16 (65536 = 1.0x) */
     int32_t  ldc_k1_q20;      /* Brown-Conrady radial k1 (Q20) */
     int32_t  ldc_k2_q20;      /* Brown-Conrady radial k2 (Q20) */
@@ -475,8 +476,8 @@ typedef struct QcomCamIcaWarpCfg {
 
 typedef struct QcomCamIcaRowPose {
     int32_t r_q15[9];         /* 3x3 rotation matrix R_corr(row) in Q15 (32768 = 1.0) */
-    int32_t ois_du_vpx_q4;    /* OIS Hall optical shift X in virtual px S13.4 (subtracted!) */
-    int32_t ois_dv_vpx_q4;    /* OIS Hall optical shift Y in virtual px S13.4 (subtracted!) */
+    int32_t ois_du_vpx_q4;    /* OIS Hall optical shift X in virtual px S13.4 of the image */
+    int32_t ois_dv_vpx_q4;    /* OIS Hall optical shift Y in virtual px S13.4 of the image */
 } QcomCamIcaRowPose;
 
 typedef struct QcomCamEisQueryWindow {
@@ -494,6 +495,8 @@ typedef struct QcomCamQuatQ30 {
     int32_t z;
 } QcomCamQuatQ30;
 
+#define QCOM_CAM_EIS_HIST 64U /* 160 ms of 400 Hz samples */
+
 typedef struct QcomCamEisState {
     QcomCamSensorId sensor_id;
     uint8_t         initialized;
@@ -502,7 +505,12 @@ typedef struct QcomCamEisState {
     uint32_t        smooth_alpha_q16;    /* Virtual gimbal low-pass alpha (Q16, e.g. 6554 = 0.10) */
     uint64_t        ois_disable_exp_ns;  /* Freeze OIS subtraction above long low-light shutter */
     uint64_t        last_gyro_ts_ns;
-    QcomCamQuatQ30  q_curr;              /* Integrated camera orientation at latest gyro sample */
+    int32_t         last_w_q16[3];       /* Camera-frame rate of the latest sample (rad/s) */
+    uint32_t        hist_cnt;            /* Integrated samples, oldest first */
+    uint64_t        hist_ts[QCOM_CAM_EIS_HIST];
+    QcomCamQuatQ30  hist_q[QCOM_CAM_EIS_HIST];
+    int32_t         hist_w_q16[QCOM_CAM_EIS_HIST][3]; /* Device-frame rate */
+    QcomCamQuatQ30  q_curr;              /* Camera-to-world orientation at the latest gyro sample */
     QcomCamQuatQ30  q_smooth;            /* Low-pass virtual-gimbal target orientation */
 } QcomCamEisState;
 
@@ -510,7 +518,8 @@ typedef struct QcomCamEisFrameInput {
     uint64_t                    sof_qtimer_ticks; /* CSID 780 19.2 MHz QTimer SOF latch */
     uint64_t                    exposure_ns;      /* Realized sensor exposure duration (ns) */
     uint32_t                    line_time_ns;     /* Mode line time = LLP * 1e9 / op_pclk (ns) */
-    uint32_t                    ref_width_px;     /* Reference sensor width for Hall scale */
+    uint16_t                    mount_roll_deg;   /* Sensor mounting roll, maps the gyro axes to the sensor */
+    uint16_t                    pad0;
     const QcomCamGyroSample    *gyro_samples;     /* 400 Hz QcomQshSensors QTimer gyro window */
     uint32_t                    gyro_count;
     const QcomCamOisHallSample *ois_samples;      /* 509.89 Hz BU24721/BU24618 Hall FIFO window */
@@ -755,6 +764,27 @@ void     qcom_cam_eis_compute_query_windows(QcomCamSensorId sensor_id,
                                             uint64_t sof_ns, uint64_t exposure_ns,
                                             uint64_t readout_ns, uint64_t frame_period_ns,
                                             QcomCamEisQueryWindow *out_win);
+/* Motion samples for the client, oldest first: orientation in the device frame (x right, y up, z to the user). */
+#define QCOM_CAM_MOTION_BATCH 40U
+typedef struct QcomCamMotionSample {
+    uint64_t       timestamp_ns; /* QTimer */
+    QcomCamQuatQ30 q;
+    int32_t        w_q16[3];     /* Device-frame rate, rad/s */
+} QcomCamMotionSample;
+typedef struct QcomCamMotionBatch {
+    uint32_t            count;
+    uint32_t            stabilized; /* 1: the frame was warped to the orientation given here */
+    QcomCamMotionSample samples[QCOM_CAM_MOTION_BATCH];
+} QcomCamMotionBatch;
+
+QcomCamQuatQ30 qcom_cam_eis_quat_to_device(uint16_t mount_roll_deg, QcomCamQuatQ30 q);
+
+/* Integrate gyro samples newer than the last one seen; samples may repeat between calls. */
+void qcom_cam_eis_feed_gyro(QcomCamEisState *eis, uint16_t mount_roll_deg,
+                            const QcomCamGyroSample *samples, uint32_t count);
+/* Measured camera-to-world orientation at a QTimer time (ns), from the integrated history. */
+QcomCamQuatQ30 qcom_cam_eis_orientation_at(const QcomCamEisState *eis, uint64_t t_ns);
+
 int      qcom_cam_eis_solve_row_poses(QcomCamEisState *eis,
                                       const QcomCamIcaWarpCfg *warp_cfg,
                                       const QcomCamEisFrameInput *frame_in,

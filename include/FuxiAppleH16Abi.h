@@ -580,6 +580,7 @@ typedef struct __attribute__((packed)) FuxiH16CispMultiCamCreate {
 #define FUXI_H16_META_SZ_AWB               0x054CU /* 1,356 B */
 #define FUXI_H16_META_SZ_OIS               0xEE70U /* 61,040 B (510 x 0x5c Hall samples at +0x08) */
 #define FUXI_H16_META_SZ_MOTION            0x2B00U /* 11,008 B */
+#define FUXI_H16_META_MOTION_STRIDE        100U
 #define FUXI_H16_META_SZ_GDC               0x00A0U /* 160 B (optical centers through +0x97) */
 #define FUXI_H16_META_OIS_SAMPLE_STRIDE    0x5CU   /* 92 B */
 #define FUXI_H16_META_OIS_MAX_SAMPLES      510U
@@ -721,7 +722,8 @@ typedef struct FuxiH16MetaSnapshot {
     QcomCamera3ATelemetry t3a;
     QcomCamAfState        af;
     QcomCamEepromCal      eeprom;
-    QcomCamOisHallBatch   hall;
+    QcomCamOisHallBatch   hall;       /* timestamp_ns holds mach absolute ticks */
+    QcomCamMotionBatch    motion;     /* timestamp_ns holds mach absolute ticks */
 } FuxiH16MetaSnapshot;
 
 /* Backend callback table bridging pure-C FuxiH16Controller to QcomCameraDarwin / host mocks. */
@@ -756,7 +758,8 @@ typedef struct FuxiH16Ops {
 
     int      (*set_ois_mode)(void *ctx, uint32_t stream_idx, QcomCamOisMode mode);
     int      (*set_ois_gyro_role)(void *ctx, uint32_t stream_idx, int is_master);
-    int      (*read_ois_hall)(void *ctx, uint32_t stream_idx, uint64_t qtime_ns, QcomCamOisHallBatch *out);
+    int      (*read_ois_hall)(void *ctx, uint32_t stream_idx, QcomCamOisHallBatch *out);
+    int      (*read_motion)(void *ctx, uint32_t stream_idx, QcomCamMotionBatch *out);
     int      (*set_eis_enable)(void *ctx, uint32_t stream_idx, int enable);
 
     int      (*set_isp_quality)(void *ctx, uint32_t stream_idx, QcomCamIspQuality quality);
@@ -772,6 +775,7 @@ typedef struct FuxiH16Ops {
 
     uint64_t (*now_abs_ns)(void *ctx);
     uint64_t (*now_cont_ns)(void *ctx);
+    uint64_t (*qtimer_ns_to_abs)(void *ctx, uint64_t qtimer_ns); /* mach absolute ticks */
 } FuxiH16Ops;
 
 typedef struct FuxiH16PropEntry {
@@ -1079,7 +1083,7 @@ void     fuxi_h16_ctrl_record_still_result(FuxiH16Controller *ctrl, uint32_t ch,
                                            uint32_t flash_fired, uint32_t strobe_ma,
                                            uint32_t strobe_cct);
 size_t   fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t frame_seq,
-                                 uint8_t is_still, uint16_t out_w, uint16_t out_h,
+                                 uint8_t is_still, uint16_t out_w, uint16_t out_h, uint64_t sof_qtimer,
                                  uint8_t *meta_buf, size_t meta_len);
 
 #ifdef __cplusplus

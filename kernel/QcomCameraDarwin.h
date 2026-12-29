@@ -175,7 +175,9 @@ int      qcom_camera_trigger_af(uint32_t idx);
 int      qcom_camera_set_ois_mode(uint32_t idx, QcomCamOisMode mode);
 int      qcom_camera_set_ois_gyro_role(uint32_t idx, int is_master);
 int      qcom_camera_get_ois_info(QcomCamSensorId id, QcomCamOisInfo *out);
-int      qcom_camera_read_ois_hall(uint32_t idx, uint64_t qtime_ns, QcomCamOisHallBatch *out_samples);
+int      qcom_camera_read_ois_hall(uint32_t idx, QcomCamOisHallBatch *out_samples);
+int      qcom_camera_read_motion(uint32_t idx, QcomCamMotionBatch *out);
+uint64_t qcom_camera_qtimer_ticks(void); /* 19.2 MHz system counter */
 int      qcom_camera_get_eeprom(QcomCamSensorId id, QcomCamEepromCal *out);
 int      qcom_camera_get_lsc(QcomCamSensorId id, QcomCamLscTable *out);
 

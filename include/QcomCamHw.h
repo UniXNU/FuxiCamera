@@ -342,6 +342,7 @@ typedef struct QcomCamOps {
     void     (*cci_unlock)(void *ctx, uint32_t cci_idx);
     void     (*hw_lock)(void *ctx);
     void     (*hw_unlock)(void *ctx);
+    uint64_t (*qtimer_ticks)(void *ctx); /* 19.2 MHz system counter, the clock of the CSID SOF latch */
 } QcomCamOps;
 
 enum QcomCamRegion {

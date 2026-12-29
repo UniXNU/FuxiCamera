@@ -57,11 +57,11 @@ static int  mockSetOisMode(void *, uint32_t st, QcomCamOisMode m) {
     return qcom_camera_set_ois_mode(st, m);
 }
 static int  mockSetOisRole(void *, uint32_t st, int m)                    { return qcom_camera_set_ois_gyro_role(st, m); }
-static int  mockReadHall(void *, uint32_t, uint64_t t, QcomCamOisHallBatch *o) {
+static int  mockReadHall(void *, uint32_t, QcomCamOisHallBatch *o) {
     memset(o, 0, sizeof(*o));
     o->count = 2U;
-    o->samples[0] = { 120, -80, t };
-    o->samples[1] = { 140, -60, t + FUXI_OIS_SAMPLE_PERIOD_NS };
+    o->samples[0] = { 120, -80, 1000000000ULL };
+    o->samples[1] = { 140, -60, 1000000000ULL + FUXI_OIS_SAMPLE_PERIOD_NS };
     return 0;
 }
 static int  mockSetEisEn(void *, uint32_t st, int en) {
@@ -99,6 +99,16 @@ static int32_t sendCmd(FuxiH16Controller *ctrl, uint32_t cls, uint32_t epoch,
     if (sz >= 12U) mockPutLe32(buf + 8U, ch);
     uint16_t st = 0U;
     return fuxi_h16_ctrl_send_command(ctrl, cls, epoch, buf, sz, &st);
+}
+
+/* One IFE frame: the SOF worker pass arms the next TP10 slot, then the frame completes. */
+static void mockIfeFrame()
+{
+    static uint64_t ticks = 19200000ULL * 60ULL;
+    ticks += 640000ULL;
+    mockFireCsidSof(SM8550_CAM_SPI_CSID0, SM8550_CAM_PA_CSID0, ticks);
+    (void)qcom_camera_hw_process_pending();
+    mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
 }
 
 int main()
@@ -460,7 +470,7 @@ int main()
     assert(gStrobeEndCalls == 0U); /* Async strobe remains armed until still completes */
     /* No RAW10 ring attached -> routed cleanly via Full IFE Path A instead of feeding NV12 scratch to BPS */
     assert(mockIcpPendingCount() == 0U);
-    mockFireVfeBusIrq(SM8550_CAM_SPI_VFE0, SM8550_CAM_PA_VFE0, (1U << IFE780_COMP_GRP_VIDEO_FULL));
+    mockIfeFrame();
     (void)qcom_camera_hw_process_pending();
     assert(waitForMockIcpPending(1U));
     assert(mockIcpCompleteNextFrame(0U)); /* IPE done */
@@ -477,7 +487,7 @@ int main()
 
     auto *metaBuf = static_cast<uint8_t *>(calloc(1U, 128U * 1024U));
     assert(metaBuf != nullptr);
-    const size_t mw = fuxi_h16_ctrl_fill_meta(ctrl, 0U, 99U, 1U, 4096U, 3072U, metaBuf, 128U * 1024U);
+    const size_t mw = fuxi_h16_ctrl_fill_meta(ctrl, 0U, 99U, 1U, 4096U, 3072U, 0ULL, metaBuf, 128U * 1024U);
     assert(mw > 0x14000U);
     const uint32_t off0  = mockGetLe32(metaBuf + 0x14U + 0U * 4U);
     const uint32_t off1  = mockGetLe32(metaBuf + 0x14U + 1U * 4U);

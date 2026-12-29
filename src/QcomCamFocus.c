@@ -851,14 +851,49 @@ const QcomCamOisEisParams *qcom_cam_ois_eis_params(QcomCamSensorId id)
     return NULL;
 }
 
-void qcom_cam_ois_hall_to_shift_q16(QcomCamSensorId id, int16_t hall_x, int16_t hall_y,
-                                    int32_t *out_dx_q16, int32_t *out_dy_q16)
+uint32_t qcom_cam_lens_focal_um(QcomCamSensorId id)
+{
+    switch (id) {
+    case QCOM_CAM_REAR_MAIN:  return 5430U;
+    case QCOM_CAM_FRONT:      return 2830U;
+    case QCOM_CAM_REAR_ULTRA: return 1906U;
+    case QCOM_CAM_REAR_TELE:  return 7060U;
+    default:                  return 0U;
+    }
+}
+
+uint32_t qcom_cam_lens_pitch_nm(QcomCamSensorId id)
+{
+    switch (id) {
+    case QCOM_CAM_REAR_MAIN:  return 1000U;
+    case QCOM_CAM_FRONT:      return 702U;
+    case QCOM_CAM_REAR_ULTRA: return 1120U;
+    case QCOM_CAM_REAR_TELE:  return 1000U;
+    default:                  return 0U;
+    }
+}
+
+int32_t qcom_cam_gyro_sof_offset_ns(QcomCamSensorId id)
 {
     const QcomCamOisEisParams *ep = qcom_cam_ois_eis_params(id);
-    const int32_t dx = ep ? ((int32_t)hall_x * ep->hall_x_scale_q16) : 0;
-    const int32_t dy = ep ? ((int32_t)hall_y * ep->hall_y_scale_q16) : 0;
-    if (out_dx_q16) *out_dx_q16 = dx;
-    if (out_dy_q16) *out_dy_q16 = dy;
+    if (ep) return ep->gyro_sof_offset_ns;
+    return (id == QCOM_CAM_REAR_ULTRA) ? -678000 : 0;
+}
+
+void qcom_cam_ois_hall_to_um_q8(QcomCamSensorId id, int16_t hall_x, int16_t hall_y,
+                                int32_t *out_dx_q8, int32_t *out_dy_q8)
+{
+    /* hall * scale is a shift in px where the focal length is ref_focal_len_px, so the ratio of the
+     * two focal lengths converts it to um on the sensor. */
+    const QcomCamOisEisParams *ep = qcom_cam_ois_eis_params(id);
+    const int64_t f_um = (int64_t)qcom_cam_lens_focal_um(id);
+    int32_t dx = 0, dy = 0;
+    if (ep && ep->ref_focal_len_px != 0U) {
+        dx = (int32_t)((((int64_t)hall_x * ep->hall_x_scale_q16 * f_um) / (int64_t)ep->ref_focal_len_px) >> 8);
+        dy = (int32_t)((((int64_t)hall_y * ep->hall_y_scale_q16 * f_um) / (int64_t)ep->ref_focal_len_px) >> 8);
+    }
+    if (out_dx_q8) *out_dx_q8 = dx;
+    if (out_dy_q8) *out_dy_q8 = dy;
 }
 
 int qcom_cam_ois_parse_hall_packet(const uint8_t *buf, uint32_t len, uint64_t qtime_ns,
@@ -908,7 +943,7 @@ int qcom_cam_ois_parse_hall_packet(const uint8_t *buf, uint32_t len, uint64_t qt
 
 uint32_t qcom_cam_ois_read_hall_samples(const QcomCamOps *ops, QcomCamSensorId id,
                                         QcomCamOisChip chip, uint64_t qtime_ns,
-                                        QcomCamOisHallBatch *out_samples)
+                                        uint64_t prev_last_ts_ns, QcomCamOisHallBatch *out_samples)
 {
     if (!ops || !out_samples || !qcom_cam_sensor_has_ois(id) || chip == QCOM_CAM_OIS_NONE) {
         return CCI2_ERR_BAD_ARG;
@@ -924,7 +959,7 @@ uint32_t qcom_cam_ois_read_hall_samples(const QcomCamOps *ops, QcomCamSensorId i
                                                      FUXI_OIS_ROHM_ADDR7, fifo_reg, 2U,
                                                      buf, FUXI_OIS_HALL_BURST_BYTES);
     if (err != 0U) return err;
-    return (qcom_cam_ois_parse_hall_packet(buf, FUXI_OIS_HALL_BURST_BYTES, qtime_ns, 0ULL, out_samples) == 0)
+    return (qcom_cam_ois_parse_hall_packet(buf, FUXI_OIS_HALL_BURST_BYTES, qtime_ns, prev_last_ts_ns, out_samples) == 0)
                ? 0U : 0xDEAD2002U;
 }
 

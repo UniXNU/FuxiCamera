@@ -289,6 +289,22 @@ static void gyro_enu_to_cam(uint16_t roll_deg, int32_t gx, int32_t gy, int32_t g
     }
 }
 
+/* Same rotation with its axis expressed in the device frame: the inverse of gyro_enu_to_cam. */
+QcomCamQuatQ30 qcom_cam_eis_quat_to_device(uint16_t mount_roll_deg, QcomCamQuatQ30 q)
+{
+    QcomCamQuatQ30 d = q;
+    if (mount_roll_deg == 90U) {
+        d.x = -q.y;
+        d.y = -q.x;
+        d.z = -q.z;
+    } else if (mount_roll_deg == 270U) {
+        d.x =  q.y;
+        d.y = -q.x;
+        d.z =  q.z;
+    }
+    return d;
+}
+
 uint32_t qcom_cam_ica411_pack_fp18_6(int32_t value_q16)
 {
     /* Qualcomm ICA411 FP18.6: word = (mantissa_s18 & 0x3FFFF) | ((exp_s6 & 0x3F) << 18),
@@ -409,6 +425,72 @@ static void eis_interp_ois_hall(const QcomCamOisHallSample *samples, uint32_t co
     }
 }
 
+static uint32_t quat_vec_norm_q30(QcomCamQuatQ30 q)
+{
+    return (uint32_t)ipe_isqrt64((uint64_t)((int64_t)q.x * q.x + (int64_t)q.y * q.y + (int64_t)q.z * q.z));
+}
+
+void qcom_cam_eis_feed_gyro(QcomCamEisState *eis, uint16_t mount_roll_deg,
+                            const QcomCamGyroSample *samples, uint32_t count)
+{
+    if (!eis || !samples) return;
+    for (uint32_t i = 0U; i < count; i++) {
+        const uint64_t t_ns = qcom_cam_csid_qtimer_to_ns(samples[i].timestamp_qtimer);
+        if (t_ns <= eis->last_gyro_ts_ns) continue; /* Windows of neighbouring frames overlap */
+        int32_t w[3];
+        gyro_enu_to_cam(mount_roll_deg, samples[i].gx_q16, samples[i].gy_q16, samples[i].gz_q16,
+                        &w[0], &w[1], &w[2]);
+        if (eis->last_gyro_ts_ns != 0ULL) {
+            /* Trapezoidal rate over the interval: dtheta_q24 = mean_w_q16 * dt_ns * 2^8 / 1e9 */
+            const int64_t dt_ns = (int64_t)(t_ns - eis->last_gyro_ts_ns);
+            int32_t d[3];
+            for (uint32_t k = 0U; k < 3U; k++) {
+                d[k] = (int32_t)(((((int64_t)eis->last_w_q16[k] + (int64_t)w[k]) >> 1) * dt_ns * 256LL) / 1000000000LL);
+            }
+            eis->q_curr = quat_normalize(quat_mul(eis->q_curr, quat_from_dtheta_q24(d[0], d[1], d[2])));
+        }
+        for (uint32_t k = 0U; k < 3U; k++) eis->last_w_q16[k] = w[k];
+        eis->last_gyro_ts_ns = t_ns;
+
+        if (eis->hist_cnt == QCOM_CAM_EIS_HIST) {
+            for (uint32_t k = 1U; k < QCOM_CAM_EIS_HIST; k++) {
+                eis->hist_ts[k - 1U] = eis->hist_ts[k];
+                eis->hist_q[k - 1U]  = eis->hist_q[k];
+                for (uint32_t a = 0U; a < 3U; a++) eis->hist_w_q16[k - 1U][a] = eis->hist_w_q16[k][a];
+            }
+            eis->hist_cnt--;
+        }
+        eis->hist_ts[eis->hist_cnt] = t_ns;
+        eis->hist_q[eis->hist_cnt]  = eis->q_curr;
+        eis->hist_w_q16[eis->hist_cnt][0] = samples[i].gx_q16;
+        eis->hist_w_q16[eis->hist_cnt][1] = samples[i].gy_q16;
+        eis->hist_w_q16[eis->hist_cnt][2] = samples[i].gz_q16;
+        eis->hist_cnt++;
+    }
+}
+
+QcomCamQuatQ30 qcom_cam_eis_orientation_at(const QcomCamEisState *eis, uint64_t t_ns)
+{
+    if (!eis || eis->hist_cnt == 0U) return eis ? eis->q_curr : quat_identity();
+    if (t_ns <= eis->hist_ts[0]) return eis->hist_q[0];
+    for (uint32_t i = 0U; i + 1U < eis->hist_cnt; i++) {
+        if (t_ns <= eis->hist_ts[i + 1U]) {
+            const uint64_t span = eis->hist_ts[i + 1U] - eis->hist_ts[i];
+            const uint32_t frac = (uint32_t)(((t_ns - eis->hist_ts[i]) << 16) / span);
+            return quat_nlerp(eis->hist_q[i], eis->hist_q[i + 1U], frac);
+        }
+    }
+    return eis->hist_q[eis->hist_cnt - 1U];
+}
+
+/* OIS Hall counts (Q8) -> image shift in virtual px, S13.4. hall_scale gives px of the reference frame,
+ * in which the focal length is ref_focal_len_px. */
+static int32_t eis_hall_to_vpx_q4(int32_t hall_q8, int32_t scale_q16, uint32_t f_vpx_q16, uint32_t ref_f_px)
+{
+    const int64_t shift_ref_q16 = ((int64_t)hall_q8 * (int64_t)scale_q16) >> 8;
+    return (int32_t)(((shift_ref_q16 * (int64_t)(f_vpx_q16 >> 12)) / (int64_t)ref_f_px) >> 16);
+}
+
 int qcom_cam_eis_solve_row_poses(QcomCamEisState *eis,
                                  const QcomCamIcaWarpCfg *warp_cfg,
                                  const QcomCamEisFrameInput *frame_in,
@@ -417,141 +499,75 @@ int qcom_cam_eis_solve_row_poses(QcomCamEisState *eis,
     if (!eis || !warp_cfg || !frame_in || !out_poses || num_rows == 0U || num_rows > 67U) {
         return -1;
     }
-
-    /* Integrate up to 64 gyro samples in this frame window into timestamped Q30 quaternions. */
-    uint64_t       g_ts[64];
-    QcomCamQuatQ30 g_q[64];
-    uint32_t       g_cnt = 0U;
+    qcom_cam_eis_feed_gyro(eis, frame_in->mount_roll_deg, frame_in->gyro_samples, frame_in->gyro_count);
 
     const uint64_t sof_ns = qcom_cam_csid_qtimer_to_ns(frame_in->sof_qtimer_ticks);
     const QcomCamOisEisParams *ois_p = qcom_cam_ois_eis_params(eis->sensor_id);
-    const int64_t gyro_sof_off = ois_p ? (int64_t)ois_p->gyro_sof_offset_ns : 0LL;
+    const int64_t gyro_sof_off = (int64_t)qcom_cam_gyro_sof_offset_ns(eis->sensor_id);
     const int64_t ois_sof_off  = ois_p ? (int64_t)ois_p->ois_sof_offset_ns  : 0LL;
+    const uint32_t fx_q16 = (warp_cfg->f_vpx_q16 != 0U) ? warp_cfg->f_vpx_q16 : (4096U << 16);
+    const uint32_t fy_q16 = (warp_cfg->fy_vpx_q16 != 0U) ? warp_cfg->fy_vpx_q16 : fx_q16;
 
-    if (frame_in->gyro_samples && frame_in->gyro_count > 0U) {
-        const uint32_t n = (frame_in->gyro_count <= 64U) ? frame_in->gyro_count : 64U;
-        QcomCamQuatQ30 q_run = eis->q_curr;
-        int32_t prev_wx = 0, prev_wy = 0, prev_wz = 0;
-        uint64_t prev_t = 0ULL;
-
-        for (uint32_t i = 0U; i < n; i++) {
-            const uint64_t t_ns = qcom_cam_csid_qtimer_to_ns(frame_in->gyro_samples[i].timestamp_qtimer);
-            int32_t wx = 0, wy = 0, wz = 0;
-            gyro_enu_to_cam(warp_cfg->roll_deg,
-                            frame_in->gyro_samples[i].gx_q16,
-                            frame_in->gyro_samples[i].gy_q16,
-                            frame_in->gyro_samples[i].gz_q16,
-                            &wx, &wy, &wz);
-            if (i > 0U && t_ns > prev_t) {
-                const uint64_t dt_ns = t_ns - prev_t;
-                /* Midpoint trapezoidal integration: dtheta_q24 = ((w0+w1)/2)_q16 * (dt_ns * 2^8 / 1e9) */
-                const int64_t avg_wx = ((int64_t)prev_wx + (int64_t)wx) >> 1;
-                const int64_t avg_wy = ((int64_t)prev_wy + (int64_t)wy) >> 1;
-                const int64_t avg_wz = ((int64_t)prev_wz + (int64_t)wz) >> 1;
-                const int32_t dx_q24 = (int32_t)((avg_wx * (int64_t)dt_ns * 256LL) / 1000000000LL);
-                const int32_t dy_q24 = (int32_t)((avg_wy * (int64_t)dt_ns * 256LL) / 1000000000LL);
-                const int32_t dz_q24 = (int32_t)((avg_wz * (int64_t)dt_ns * 256LL) / 1000000000LL);
-                const QcomCamQuatQ30 dq = quat_from_dtheta_q24(dx_q24, dy_q24, dz_q24);
-                q_run = quat_normalize(quat_mul(q_run, dq));
-            }
-            g_ts[g_cnt] = t_ns;
-            g_q[g_cnt]  = q_run;
-            g_cnt++;
-            prev_t  = t_ns;
-            prev_wx = wx;
-            prev_wy = wy;
-            prev_wz = wz;
-        }
-        eis->q_curr          = q_run;
-        eis->last_gyro_ts_ns = prev_t;
-    }
-
-    /* Helper lambda-equivalent lookup: interpolate q_meas at center row to update q_smooth. */
-    const uint64_t mid_y   = (uint64_t)warp_cfg->in_h >> 1;
-    const int64_t  t_mid_s = (int64_t)sof_ns - (int64_t)(frame_in->exposure_ns >> 1)
-                             + (int64_t)(mid_y * (uint64_t)frame_in->line_time_ns) + gyro_sof_off;
-    const uint64_t t_mid_g = (t_mid_s > 0) ? (uint64_t)t_mid_s : 0ULL;
-
-    QcomCamQuatQ30 q_center = eis->q_curr;
-    if (g_cnt > 0U) {
-        if (t_mid_g <= g_ts[0]) {
-            q_center = g_q[0];
-        } else if (t_mid_g >= g_ts[g_cnt - 1U]) {
-            q_center = g_q[g_cnt - 1U];
-        } else {
-            for (uint32_t i = 0U; i + 1U < g_cnt; i++) {
-                if (t_mid_g >= g_ts[i] && t_mid_g <= g_ts[i + 1U]) {
-                    const uint64_t span = g_ts[i + 1U] - g_ts[i];
-                    const uint32_t frac = (span > 0ULL) ? (uint32_t)(((t_mid_g - g_ts[i]) << 16) / span) : 0U;
-                    q_center = quat_nlerp(g_q[i], g_q[i + 1U], frac);
-                    break;
-                }
-            }
-        }
-    }
-
-    if (eis->smooth_alpha_q16 > 0U) {
-        eis->q_smooth = quat_nlerp(eis->q_smooth, q_center, eis->smooth_alpha_q16);
-    }
-    const QcomCamQuatQ30 q_smooth_inv = quat_conj(eis->q_smooth);
-
-    /* Determine whether cooperative OIS Hall subtraction is active for this frame. */
     const int ois_active = (eis->ois_coop_enabled && ois_p != NULL &&
                             frame_in->ois_samples != NULL && frame_in->ois_count > 0U &&
                             frame_in->exposure_ns <= eis->ois_disable_exp_ns) ? 1 : 0;
-    const uint32_t ref_w = (frame_in->ref_width_px > 0U) ? frame_in->ref_width_px : (uint32_t)warp_cfg->in_w;
 
-    for (uint32_t r = 0U; r < num_rows; r++) {
-        /* Map grid row index [0..num_rows-1] to sensor scanline y in [0..in_h-1]. */
-        const uint32_t sensor_y = (num_rows > 1U)
-                                      ? ((r * (uint32_t)(warp_cfg->in_h - 1U)) / (num_rows - 1U))
-                                      : 0U;
-        const int64_t t_row_base = (int64_t)sof_ns - (int64_t)(frame_in->exposure_ns >> 1)
-                                   + (int64_t)((uint64_t)sensor_y * (uint64_t)frame_in->line_time_ns);
-        const uint64_t t_g = (t_row_base + gyro_sof_off > 0) ? (uint64_t)(t_row_base + gyro_sof_off) : 0ULL;
-        const uint64_t t_o = (t_row_base + ois_sof_off  > 0) ? (uint64_t)(t_row_base + ois_sof_off)  : 0ULL;
+    /* Mid-exposure time of a sensor line, in the sensor clock */
+    const int64_t t_line0 = (int64_t)sof_ns - (int64_t)(frame_in->exposure_ns >> 1);
+    const int64_t t_mid   = t_line0 + (int64_t)((uint64_t)(warp_cfg->in_h >> 1) * (uint64_t)frame_in->line_time_ns);
 
-        QcomCamQuatQ30 q_row = q_center;
-        if (g_cnt > 0U) {
-            if (t_g <= g_ts[0]) {
-                q_row = g_q[0];
-            } else if (t_g >= g_ts[g_cnt - 1U]) {
-                q_row = g_q[g_cnt - 1U];
-            } else {
-                for (uint32_t i = 0U; i + 1U < g_cnt; i++) {
-                    if (t_g >= g_ts[i] && t_g <= g_ts[i + 1U]) {
-                        const uint64_t span = g_ts[i + 1U] - g_ts[i];
-                        const uint32_t frac = (span > 0ULL) ? (uint32_t)(((t_g - g_ts[i]) << 16) / span) : 0U;
-                        q_row = quat_nlerp(g_q[i], g_q[i + 1U], frac);
-                        break;
-                    }
-                }
-            }
-        }
+    /* Virtual camera: low-pass of the measured orientation at the frame center. */
+    const QcomCamQuatQ30 q_center = qcom_cam_eis_orientation_at(eis, (uint64_t)(t_mid + gyro_sof_off));
+    if (eis->smooth_alpha_q16 > 0U) {
+        eis->q_smooth = quat_nlerp(eis->q_smooth, q_center, eis->smooth_alpha_q16);
+    }
 
-        /* Residual body rotation to undo: q_corr(row) = q_meas(row) * conj(q_smooth). */
-        const QcomCamQuatQ30 q_corr = quat_normalize(quat_mul(q_row, q_smooth_inv));
-        quat_to_rot_q15(q_corr, out_poses[r].r_q15);
+    int32_t mid_du = 0, mid_dv = 0;
+    if (ois_active) {
+        int32_t hx_q8 = 0, hy_q8 = 0;
+        eis_interp_ois_hall(frame_in->ois_samples, frame_in->ois_count, (uint64_t)(t_mid + ois_sof_off), &hx_q8, &hy_q8);
+        mid_du = eis_hall_to_vpx_q4(hx_q8, ois_p->hall_x_scale_q16, fx_q16, ois_p->ref_focal_len_px);
+        mid_dv = eis_hall_to_vpx_q4(hy_q8, ois_p->hall_y_scale_q16, fy_q16, ois_p->ref_focal_len_px);
+    }
 
-        /* Cooperative BU24721 / BU24618 OIS Hall shift converted to virtual S13.4 px. */
-        out_poses[r].ois_du_vpx_q4 = 0;
-        out_poses[r].ois_dv_vpx_q4 = 0;
-        if (ois_active && warp_cfg->in_w > 0U && warp_cfg->in_h > 0U && ref_w > 0U) {
-            int32_t hx_q8 = 0, hy_q8 = 0;
-            eis_interp_ois_hall(frame_in->ois_samples, frame_in->ois_count, t_o, &hx_q8, &hy_q8);
-            /* shift_ref_px_q24 = hall_q8 * hall_scale_q16; virtual_px_q4 = shift_ref_px * (8192 / ref_w) * 16 */
-            const int64_t du_ref_q24 = (int64_t)hx_q8 * (int64_t)ois_p->hall_x_scale_q16;
-            const int64_t dv_ref_q24 = (int64_t)hy_q8 * (int64_t)ois_p->hall_y_scale_q16;
-            const int64_t num_u = (du_ref_q24 >> 8) * (int64_t)(QCOM_CAM_ICA_VIRT_W * 16U); /* Q16 * 131072 */
-            const int64_t num_v = (dv_ref_q24 >> 8) * (int64_t)(QCOM_CAM_ICA_VIRT_H * 16U);
-            const int64_t den_u = (int64_t)ref_w << 16;
-            const int64_t ref_h = ((int64_t)ref_w * (int64_t)warp_cfg->in_h) / (int64_t)warp_cfg->in_w;
-            const int64_t den_v = ((ref_h > 0) ? ref_h : (int64_t)warp_cfg->in_h) << 16;
-            out_poses[r].ois_du_vpx_q4 = (int32_t)(num_u / den_u);
-            out_poses[r].ois_dv_vpx_q4 = (int32_t)(num_v / den_v);
+    /* The correction may not move the output window past the input frame. The crop leaves
+     * (1 - scale) / 2 of each dimension per side; beyond that the virtual camera follows. */
+    const uint32_t scale_q16 = (warp_cfg->eis_scale_q16 == 0U) ? 65536U : warp_cfg->eis_scale_q16;
+    if (scale_q16 < 65536U) {
+        const int64_t mx_q4 = (((int64_t)(65536U - scale_q16) * 4096LL) >> 12) - (int64_t)((mid_du < 0) ? -mid_du : mid_du);
+        const int64_t my_q4 = (((int64_t)(65536U - scale_q16) * 3072LL) >> 12) - (int64_t)((mid_dv < 0) ? -mid_dv : mid_dv);
+        const uint32_t fx = ((fx_q16 >> 16) > 4096U) ? (fx_q16 >> 16) : 4096U;
+        const uint32_t fy = ((fy_q16 >> 16) > 4096U) ? (fy_q16 >> 16) : 4096U;
+        const int64_t lx = (mx_q4 > 0) ? ((mx_q4 << 25) / (int64_t)fx) : 0LL; /* sin(theta / 2) in Q30 */
+        const int64_t ly = (my_q4 > 0) ? ((my_q4 << 25) / (int64_t)fy) : 0LL;
+        const uint32_t lim = (uint32_t)((lx < ly) ? lx : ly);
+        const QcomCamQuatQ30 q_c = quat_normalize(quat_mul(quat_conj(q_center), eis->q_smooth));
+        const uint32_t mag = quat_vec_norm_q30(q_c);
+        if (mag > lim) {
+            const uint32_t t_q16 = (uint32_t)(((uint64_t)lim << 16) / (uint64_t)mag);
+            eis->q_smooth = quat_normalize(quat_mul(q_center, quat_nlerp(quat_identity(), q_c, t_q16)));
         }
     }
 
+    for (uint32_t r = 0U; r < num_rows; r++) {
+        const uint32_t sensor_y = (num_rows > 1U)
+                                      ? ((r * (uint32_t)(warp_cfg->in_h - 1U)) / (num_rows - 1U))
+                                      : 0U;
+        const int64_t t_row = t_line0 + (int64_t)((uint64_t)sensor_y * (uint64_t)frame_in->line_time_ns);
+
+        /* Output ray -> world by the virtual camera -> ray of the real camera at this line. */
+        const QcomCamQuatQ30 q_row = qcom_cam_eis_orientation_at(eis, (uint64_t)(t_row + gyro_sof_off));
+        quat_to_rot_q15(quat_normalize(quat_mul(quat_conj(q_row), eis->q_smooth)), out_poses[r].r_q15);
+
+        out_poses[r].ois_du_vpx_q4 = 0;
+        out_poses[r].ois_dv_vpx_q4 = 0;
+        if (ois_active) {
+            int32_t hx_q8 = 0, hy_q8 = 0;
+            eis_interp_ois_hall(frame_in->ois_samples, frame_in->ois_count, (uint64_t)(t_row + ois_sof_off), &hx_q8, &hy_q8);
+            out_poses[r].ois_du_vpx_q4 = eis_hall_to_vpx_q4(hx_q8, ois_p->hall_x_scale_q16, fx_q16, ois_p->ref_focal_len_px);
+            out_poses[r].ois_dv_vpx_q4 = eis_hall_to_vpx_q4(hy_q8, ois_p->hall_y_scale_q16, fy_q16, ois_p->ref_focal_len_px);
+        }
+    }
     return 0;
 }
 
@@ -605,6 +621,10 @@ int qcom_cam_ica411_build_grid(const QcomCamIcaWarpCfg *cfg,
     const uint32_t inv_f_q24 = (cfg->inv_f_vpx_q24 == 0U)
                                    ? (uint32_t)((1ULL << 40) / (uint64_t)f_vpx_q16)
                                    : cfg->inv_f_vpx_q24;
+    const uint32_t fy_vpx_q16 = (cfg->fy_vpx_q16 != 0U) ? cfg->fy_vpx_q16 : f_vpx_q16;
+    const uint32_t inv_fy_q24 = (cfg->fy_vpx_q16 != 0U)
+                                    ? (uint32_t)((1ULL << 40) / (uint64_t)fy_vpx_q16)
+                                    : inv_f_q24;
     const int scanline_is_x = (cfg->roll_deg == 90U || cfg->roll_deg == 270U) ? 1 : 0;
 
     uint32_t idx = 0U;
@@ -655,14 +675,14 @@ int qcom_cam_ica411_build_grid(const QcomCamIcaWarpCfg *cfg,
             int32_t vx_q4, vy_q4;
             if (!has_ldc && pose_is_identity(pose)) {
                 /* Exact integer identity / rotation / mirror + OIS subtraction (0 LSB drift). */
-                vx_q4 = (sx * 16) - pose->ois_du_vpx_q4;
-                vy_q4 = (sy * 16) - pose->ois_dv_vpx_q4;
+                vx_q4 = (sx * 16) + pose->ois_du_vpx_q4;
+                vy_q4 = (sy * 16) + pose->ois_dv_vpx_q4;
             } else {
                 const int32_t *R = pose->r_q15;
 
                 /* Step 2: Back-project to normalized ray (xn, yn, 1) in Q16 */
                 const int32_t xn_q16 = ipe_rshift_round((int64_t)sx * (int64_t)inv_f_q24, 8U);
-                const int32_t yn_q16 = ipe_rshift_round((int64_t)sy * (int64_t)inv_f_q24, 8U);
+                const int32_t yn_q16 = ipe_rshift_round((int64_t)sy * (int64_t)inv_fy_q24, 8U);
 
                 /* Step 3: 3D Rolling-Shutter Homography: p' = R_corr * (xn, yn, 1)^T */
                 const int64_t rx = ((int64_t)R[0] * xn_q16 + (int64_t)R[1] * yn_q16 + ((int64_t)R[2] * 65536LL)) >> 15;
@@ -693,9 +713,9 @@ int qcom_cam_ica411_build_grid(const QcomCamIcaWarpCfg *cfg,
                                        + (int64_t)cfg->ldc_p1_q20 * (r2_q16 + 2LL * y2_q16)) >> 20));
                 }
 
-                /* Step 5: Re-project to virtual S13.4 px & subtract OIS Hall shift (zero double-comp!) */
-                vx_q4 = ipe_rshift_round((int64_t)dx_q16 * (int64_t)f_vpx_q16, 28U) - pose->ois_du_vpx_q4;
-                vy_q4 = ipe_rshift_round((int64_t)dy_q16 * (int64_t)f_vpx_q16, 28U) - pose->ois_dv_vpx_q4;
+                /* Step 5: Re-project to virtual S13.4 px; the lens shift displaces the image by the same amount. */
+                vx_q4 = ipe_rshift_round((int64_t)dx_q16 * (int64_t)f_vpx_q16, 28U) + pose->ois_du_vpx_q4;
+                vy_q4 = ipe_rshift_round((int64_t)dy_q16 * (int64_t)fy_vpx_q16, 28U) + pose->ois_dv_vpx_q4;
             }
 
             /* Clamp to signed 18-bit range [-131072, +131071] */

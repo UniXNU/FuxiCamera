@@ -242,7 +242,7 @@ static void test_smmu_4cb_driver(void)
     FakeSmmuHw hw;
     const QcomCamOps ops = {
         &hw, smmu_mock_rd, smmu_mock_wr, smmu_mock_udelay, NULL, NULL, NULL,
-        smmu_mock_lock, smmu_mock_unlock, NULL, NULL, NULL, NULL
+        smmu_mock_lock, smmu_mock_unlock, NULL, NULL, NULL, NULL, NULL
     };
     const QcomCamSmmuMemOps mem = {
         &hw, smmu_mock_alloc_pt, smmu_mock_free_pt, smmu_mock_clean_pt
@@ -562,7 +562,7 @@ static void test_cdm21_engine_and_builder(void)
     memset(&hw, 0, sizeof(hw));
     const QcomCamOps ops = {
         &hw, cdm_mock_rd, cdm_mock_wr, smmu_mock_udelay, NULL, NULL, NULL,
-        NULL, NULL, NULL, NULL, NULL, NULL
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL
     };
 
     QcomCamCdmEngine eng;
@@ -882,7 +882,7 @@ static void test_camnoc_qos_clocks_and_mm0(void)
     hw->camcc_regs[CAMCC_SFE_1_GDSCR / 4U] = 1U;
     const QcomCamOps ops = {
         hw, camnoc_mock_rd, camnoc_mock_wr, smmu_mock_udelay, NULL, NULL, camnoc_mock_rpmh,
-        NULL, NULL, NULL, NULL, NULL, NULL
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL
     };
 
     /* 0. Cold-block guard: disabling unenabled IFE/IPE0/BPS/ICP/SFE MUST perform ZERO CAMCC writes! */
@@ -1008,7 +1008,7 @@ static void test_camnoc_qos_clocks_and_mm0(void)
     assert(qcom_cam_hw_enable_ife_at_corner(&ops, 2U, QCOM_CAM_CLK_NOMINAL, NULL, &gdscr, NULL) == 0);
     assert(hw->camcc_regs[(CAMCC_PLL5_BASE + CAMCC_PLL_L_VAL) / 4U] == 0x51U);
     assert(hw->camcc_regs[(CAMCC_PLL5_BASE + CAMCC_PLL_ALPHA_VAL) / 4U] == 0xC555U);
-    assert((hw->camcc_regs[(CAMCC_IFE_2_CLK_SRC + 4U) / 4U] >> 8) == 6U); /* src=6 PLL5_OUT_EVEN */
+    assert(((hw->camcc_regs[(CAMCC_IFE_2_CLK_SRC + 4U) / 4U] >> 8) & 7U) == 6U); /* src=6 PLL5_OUT_EVEN */
 
     assert(qcom_cam_hw_set_ife_rate(&ops, 2U, QCOM_CAM_CLK_SVS, &mhz) == 0 && mhz == 594U);
     assert(hw->camcc_regs[(CAMCC_PLL5_BASE + CAMCC_PLL_L_VAL) / 4U] == 0x3DU);
@@ -1017,17 +1017,17 @@ static void test_camnoc_qos_clocks_and_mm0(void)
 
     assert(qcom_cam_hw_enable_ipe0(&ops, QCOM_CAM_CLK_NOMINAL, &gdscr, &mhz) == 0 && mhz == 825U);
     assert(hw->camcc_regs[(CAMCC_PLL1_BASE + CAMCC_PLL_L_VAL) / 4U] == 0x55U);
-    assert((hw->camcc_regs[(CAMCC_IPE_NPS_CLK_SRC + 4U) / 4U] >> 8) == 4U); /* CRITICAL: parent_map_9 src=4! */
+    assert(((hw->camcc_regs[(CAMCC_IPE_NPS_CLK_SRC + 4U) / 4U] >> 8) & 7U) == 4U); /* CRITICAL: parent_map_9 src=4! */
 
     assert(qcom_cam_hw_enable_bps(&ops, QCOM_CAM_CLK_NOMINAL, &gdscr, &mhz) == 0 && mhz == 785U);
     assert(hw->camcc_regs[(CAMCC_PLL8_BASE + CAMCC_PLL_L_VAL) / 4U] == 0x51U);
-    assert((hw->camcc_regs[(CAMCC_BPS_CLK_SRC + 4U) / 4U] >> 8) == 6U);
+    assert(((hw->camcc_regs[(CAMCC_BPS_CLK_SRC + 4U) / 4U] >> 8) & 7U) == 6U);
 
     assert(qcom_cam_hw_enable_icp(&ops, QCOM_CAM_CLK_SVS, &mhz) == 0 && mhz == 480U);
     assert(hw->camcc_regs[(CAMCC_PLL9_BASE + CAMCC_PLL_L_VAL) / 4U] == 0x32U);
-    assert((hw->camcc_regs[(CAMCC_ICP_CLK_SRC + 4U) / 4U] >> 8) == 5U);
+    assert(((hw->camcc_regs[(CAMCC_ICP_CLK_SRC + 4U) / 4U] >> 8) & 7U) == 5U);
     assert(qcom_cam_hw_enable_icp(&ops, QCOM_CAM_CLK_NOMINAL, &mhz) == 0 && mhz == 600U);
-    assert(hw->camcc_regs[(CAMCC_ICP_CLK_SRC + 4U) / 4U] == ((1U << 8) | 3U));
+    assert(hw->camcc_regs[(CAMCC_ICP_CLK_SRC + 4U) / 4U] == ((1U << 20) | (1U << 8) | 3U));
 
     assert(qcom_cam_hw_enable_sfe(&ops, 0U, QCOM_CAM_CLK_SVS_L1, &gdscr, &mhz) == 0 && mhz == 675U);
     assert(hw->camcc_regs[(CAMCC_PLL6_BASE + CAMCC_PLL_L_VAL) / 4U] == 0x46U);
@@ -1042,18 +1042,18 @@ static void test_camnoc_qos_clocks_and_mm0(void)
     assert(req_hz == 337500000ULL);
 
     assert(qcom_cam_hw_set_bus_clocks(&ops, QCOM_CAM_CLK_LOWSVS) == 0);
-    assert(hw->camcc_regs[(CAMCC_CAMNOC_AXI_RCGR + 4U) / 4U] == ((2U << 8) | 3U)); /* 300 MHz */
+    assert(hw->camcc_regs[(CAMCC_CAMNOC_AXI_RCGR + 4U) / 4U] == ((1U << 20) | (2U << 8) | 3U)); /* 300 MHz */
     assert(qcom_cam_hw_set_bus_clocks(&ops, QCOM_CAM_CLK_NOMINAL) == 0);
-    assert(hw->camcc_regs[(CAMCC_CAMNOC_AXI_RCGR + 4U) / 4U] == ((3U << 8) | 1U)); /* 400 MHz */
-    assert(hw->camcc_regs[(CAMCC_CSID_RCGR + 4U) / 4U]       == ((1U << 8) | 4U)); /* 480 MHz */
-    assert(hw->camcc_regs[(CAMCC_FAST_AHB_RCGR + 4U) / 4U]   == ((1U << 8) | 5U)); /* 400 MHz */
+    assert(hw->camcc_regs[(CAMCC_CAMNOC_AXI_RCGR + 4U) / 4U] == ((1U << 20) | (3U << 8) | 1U)); /* 400 MHz */
+    assert(hw->camcc_regs[(CAMCC_CSID_RCGR + 4U) / 4U]       == ((1U << 20) | (1U << 8) | 4U)); /* 480 MHz */
+    assert(hw->camcc_regs[(CAMCC_FAST_AHB_RCGR + 4U) / 4U]   == ((1U << 20) | (1U << 8) | 5U)); /* 400 MHz */
 
     /* Teardown safety: disabling child blocks powers down PLLs & child GDSCs, NEVER touches TITAN_TOP_GDSCR! */
     qcom_cam_hw_disable_ife(&ops, 2U);
     assert(hw->camcc_regs[(CAMCC_PLL5_BASE + CAMCC_PLL_OPMODE) / 4U] == 0U);
     assert((hw->camcc_regs[(CAMCC_PLL5_BASE + CAMCC_PLL_MODE) / 4U] & 0x05U) == 0U);
     assert((hw->camcc_regs[(CAMCC_PLL5_BASE + CAMCC_PLL_USER_CTL) / 4U] & 0x07U) == 0U);
-    assert((hw->camcc_regs[(CAMCC_IFE_2_CLK_SRC + 4U) / 4U] >> 8) == 0U); /* Parked on XO */
+    assert(((hw->camcc_regs[(CAMCC_IFE_2_CLK_SRC + 4U) / 4U] >> 8) & 7U) == 0U); /* Parked on XO */
     assert((hw->camcc_regs[CAMCC_IFE_2_GDSCR / 4U] & 1U) == 1U);
 
     qcom_cam_hw_disable_ipe0(&ops);
@@ -1258,7 +1258,7 @@ static void test_csid2_ipp_ppp_and_qtimer(void)
     memset(&hw, 0, sizeof(hw));
     const QcomCamOps ops = {
         &hw, csid2_mock_rd, csid2_mock_wr, smmu_mock_udelay, NULL, NULL, NULL,
-        NULL, NULL, NULL, NULL, NULL, NULL
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL
     };
 
     uint32_t ver = 0U;
