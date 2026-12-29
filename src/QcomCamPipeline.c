@@ -6621,6 +6621,9 @@ int qcom_cam_pipeline_get_3a_telemetry(const QcomCamPipeline *p, uint32_t idx,
     out->ae_manual        = s->ae.manual_mode;
     out->antibanding_mode = (uint8_t)s->ae.antiband;
     out->avg_luma10       = s->last_metrics.avg_luma10;
+    if ((uint32_t)s->sensor_id < (uint32_t)QCOM_CAM_SENSOR_COUNT) {
+        memcpy(out->noise_q16, p->noise_q16[s->sensor_id], sizeof(out->noise_q16));
+    }
     out->target_luma8     = s->ae.target_luma8;
 
     out->cct_kelvin       = s->awb.cct_k ? s->awb.cct_k : s->last_metrics.est_cct_k;

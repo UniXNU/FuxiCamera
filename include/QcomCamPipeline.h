@@ -977,6 +977,7 @@ typedef struct QcomCamera3ATelemetry {
     uint8_t  ae_manual;
     uint8_t  antibanding_mode;
     uint32_t avg_luma10;
+    uint32_t noise_q16[3];     /* noise_q16 of the pipeline for this sensor */
     uint32_t target_luma8;
     uint32_t cct_kelvin;
     uint32_t wb_gains_q12[3];
@@ -1065,6 +1066,9 @@ typedef struct QcomCamPipeline {
     uint32_t               dbg_flags2;
     uint32_t               dbg_iq;
     uint32_t               flash_limit_ma;    /* Main flash per LED at most, 0 = no flash */
+    /* By QcomCamSensorId, Q16, 0 = not known: level (0..1023) per electron at gain 1, read noise in electrons at gain 1 and
+     * at gain 8 */
+    uint32_t               noise_q16[QCOM_CAM_SENSOR_COUNT][3];
     /* Rear LEDs at ma each for ms at most, a limit the LED controller keeps itself; ma 0 turns them off */
     int                  (*flash_led)(uint32_t stream, uint32_t ma, uint32_t ms);
     uint32_t               dbg_ife_ov_cnt;                         /* camdbg ifeov: pixel path registers of one stream */

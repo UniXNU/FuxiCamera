@@ -1460,6 +1460,9 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u8(s0,  0x0153U, snap->sync_is_primary ? 1U : 0U);
         /* ISOBase (0x24ebd91ac). ISOSpeedRating is this times AGC, sensorDGain and ispDGain (0x24ebd5de4, 0x24ebffe6c). */
         wr_u32(s0, 0x0168U, FUXI_H16_ISO_BASE);
+        /* NormalizedSNR (0x24ebffd74), which decides about the automatic flash (0x1b0899390, V57: below 16 on the main
+         * camera): conversion gain, read noise at gain 1 and at gain 8. With 0 the result is NaN, which means no flash. */
+        for (uint32_t k = 0U; k < 3U; k++) wr_u32(s0, 0x015CU + k * 4U, snap->t3a.noise_q16[k]);
         wr_u32(s0, 0x0178U, snap->black_level10);
         wr_u16(s0, 0x017CU, 800U); /* strobeCurrentMax (mA) */
         wr_u16(s0, 0x017EU, snap->flash_fired ? snap->strobe_current_ma : 0U);

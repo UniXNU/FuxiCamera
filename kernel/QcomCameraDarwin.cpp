@@ -3465,6 +3465,28 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
+    /* noise [<sensor> <level per electron> <read noise at gain 1> <at gain 8>], Q16: measured with noise_ptc.py */
+    if (strcmp(tok[0], "noise") == 0) {
+        if (nt >= 5) {
+            uint32_t v[4] = {};
+            for (uint32_t k = 0u; k < 4u; k++) {
+                bool ok = false;
+                v[k] = dbgParseU32(tok[k + 1u], &ok);
+                if (!ok || v[0] >= QCOM_CAM_SENSOR_COUNT) {
+                    snprintf(out, cap, "usage: noise <sensor> <Q16> <Q16> <Q16>\n");
+                    return 0;
+                }
+            }
+            for (uint32_t k = 0u; k < 3u; k++) gCam.pipe.noise_q16[v[0]][k] = v[k + 1u];
+        }
+        uint32_t pos = 0u;
+        for (uint32_t i = 0u; i < QCOM_CAM_SENSOR_COUNT && pos + 64u < cap; i++) {
+            const uint32_t *q = gCam.pipe.noise_q16[i];
+            pos += static_cast<uint32_t>(snprintf(out + pos, cap - pos, "sensor %u: %#x %#x %#x\n", i, q[0], q[1], q[2]));
+        }
+        return 0;
+    }
+
     if (strcmp(tok[0], "cfg2") == 0) {
         if (nt >= 2) {
             bool ok = false;
