@@ -28,6 +28,7 @@ CORE_SRCS=(
   "$ROOT/src/QcomCamIsp.c"
   "$ROOT/src/QcomCamIspWorkers.c"
   "$ROOT/src/QcomCamPipeline.c"
+  "$ROOT/src/QcomCamJpeg.c"
   "$ROOT/src/FuxiAppleH16Abi.c"
 )
 
@@ -51,25 +52,26 @@ done
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamFocus.c" -o "$BUILD/focus.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamIsp.c" -o "$BUILD/isp.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamPipeline.c" -o "$BUILD/pipeline.o"
+"$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/QcomCamJpeg.c" -o "$BUILD/jpeg.o"
 "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I"$ROOT/include" $SAN_FLAGS -c "$ROOT/src/FuxiAppleH16Abi.c" -o "$BUILD/h16abi.o"
 "$CXX" $CXXFLAGS \
   "$BUILD/hw.o" "$BUILD/smmu.o" "$BUILD/cdm.o" "$BUILD/icp_hfi.o" "$BUILD/ipe_bps.o" \
   "$BUILD/cci.o" "$BUILD/csiphy.o" "$BUILD/csid.o" "$BUILD/vfe.o" "$BUILD/ife780.o" \
-  "$BUILD/sensor.o" "$BUILD/focus.o" "$BUILD/isp.o" "$BUILD/pipeline.o" \
+  "$BUILD/sensor.o" "$BUILD/focus.o" "$BUILD/isp.o" "$BUILD/pipeline.o" "$BUILD/jpeg.o" \
   "$ROOT/kernel/QcomCameraDarwin.cpp" "$ROOT/tests/cam_darwin_host.cpp" \
   -o "$BUILD/cam_darwin_host"
 "$BUILD/cam_darwin_host"
 "$CXX" $CXXFLAGS \
   "$BUILD/hw.o" "$BUILD/smmu.o" "$BUILD/cdm.o" "$BUILD/icp_hfi.o" "$BUILD/ipe_bps.o" \
   "$BUILD/cci.o" "$BUILD/csiphy.o" "$BUILD/csid.o" "$BUILD/vfe.o" "$BUILD/ife780.o" \
-  "$BUILD/sensor.o" "$BUILD/focus.o" "$BUILD/isp.o" "$BUILD/pipeline.o" "$BUILD/h16abi.o" \
+  "$BUILD/sensor.o" "$BUILD/focus.o" "$BUILD/isp.o" "$BUILD/pipeline.o" "$BUILD/jpeg.o" "$BUILD/h16abi.o" \
   "$ROOT/kernel/QcomCameraDarwin.cpp" "$ROOT/tests/h16_protocol_host.cpp" \
   -o "$BUILD/h16_protocol_host"
 "$BUILD/h16_protocol_host"
 "$CXX" $CXXFLAGS \
   "$BUILD/hw.o" "$BUILD/smmu.o" "$BUILD/cdm.o" "$BUILD/icp_hfi.o" "$BUILD/ipe_bps.o" \
   "$BUILD/cci.o" "$BUILD/csiphy.o" "$BUILD/csid.o" "$BUILD/vfe.o" "$BUILD/ife780.o" \
-  "$BUILD/sensor.o" "$BUILD/focus.o" "$BUILD/isp.o" "$BUILD/pipeline.o" "$BUILD/h16abi.o" \
+  "$BUILD/sensor.o" "$BUILD/focus.o" "$BUILD/isp.o" "$BUILD/pipeline.o" "$BUILD/jpeg.o" "$BUILD/h16abi.o" \
   "$ROOT/kernel/QcomCameraDarwin.cpp" "$ROOT/tests/h16_camin_zc_host.cpp" \
   -o "$BUILD/h16_camin_zc_host"
 "$BUILD/h16_camin_zc_host"
@@ -93,13 +95,14 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamVfe.c" -o "$BUILD/k_vfe.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamIfe780.c" -o "$BUILD/k_ife780.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamPipeline.c" -o "$BUILD/k_pipeline.o"
+  xcrun clang $KCFLAGS -c "$ROOT/src/QcomCamJpeg.c" -o "$BUILD/k_jpeg.o"
   xcrun clang $KCFLAGS -c "$ROOT/src/FuxiAppleH16Abi.c" -o "$BUILD/k_h16abi.o"
   xcrun clang++ $KCXXFLAGS -c "$ROOT/kernel/QcomCameraDarwin.cpp" -o "$BUILD/k_darwin.o"
   xcrun clang++ $KCXXFLAGS -c "$ROOT/kernel/FuxiAppleH16CamIn.cpp" -o "$BUILD/k_h16camin.o"
 
   echo "--- Section sizes (must keep large tables in __DATA,__firmware, 0 B in __TEXT,__const, <=4 KiB __DATA_CONST on iOS KERNEL) ---"
   TOTAL_DC=0
-  for obj in k_sensor.o k_csiphy.o k_smmu.o k_ife780.o k_icp_hfi.o k_ipe_bps.o k_isp.o k_focus.o k_hw.o k_cci.o k_vfe.o k_h16abi.o k_darwin.o; do
+  for obj in k_sensor.o k_csiphy.o k_smmu.o k_ife780.o k_icp_hfi.o k_ipe_bps.o k_isp.o k_focus.o k_hw.o k_cci.o k_vfe.o k_jpeg.o k_h16abi.o k_darwin.o; do
     xcrun size -m "$BUILD/$obj"
     TEXT_CONST=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__TEXT, __const\):/{print $4; exit}')
     FW_DATA=$(xcrun size -m "$BUILD/$obj" | awk '/Section \(__DATA, __firmware\):/{print $4; exit}')
@@ -124,7 +127,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
       exit 1
     fi
   done
-  echo "Total (__DATA_CONST, __const) across all 18 iOS KERNEL objects: ${TOTAL_DC} B"
+  echo "Total (__DATA_CONST, __const) across all 19 iOS KERNEL objects: ${TOTAL_DC} B"
   if [[ "$TOTAL_DC" -gt 4096 ]]; then
     echo "ERROR: total (__DATA_CONST, __const) = ${TOTAL_DC} B exceeds 4096 B budget (risks __LASTDATA_CONST overlap in V57AP fileset)" >&2
     exit 1
