@@ -198,42 +198,46 @@ const uint8_t *qcom_cam_isp_sensor_gamma_lut(QcomCamSensorId id)
     return kChromatixGamma[sensor_idx(id)];
 }
 
+uint32_t qcom_cam_isp_bls12_threshold14(QcomCamSensorId id)
+{
+    return kChromatixBls[sensor_idx(id)].bls12_ceiling_14b;
+}
+
+/* Demux141Setting::CalculateHWSetting (camera.qcom.so 0x1020650..0x10206cc): offset = tuned value + bls12
+ * threshold / 16, in 14-bit units. demuxblklevel14 is the part above that threshold (64..71 on the three rear
+ * sensors with 15360, 2 on OV32C with 16352), so every sensor ends near 1024 = 64 in 10-bit units. */
+void qcom_cam_isp_black_level14(QcomCamSensorId id, uint32_t analog_gain_q8, uint16_t out_ch14[4])
+{
+    if (!out_ch14) return;
+    const QcomCamChromatixBlsTable *tbl = &kChromatixBls[sensor_idx(id)];
+    uint32_t i0 = 0U, i1 = 0U, num = 0U, den = 1U;
+    for (uint32_t i = 0U; i < tbl->tier_count; i++) {
+        i0 = i1 = i;
+        if (analog_gain_q8 <= tbl->tiers[i].gain_q8) {
+            if (i > 0U) {
+                i0  = i - 1U;
+                num = analog_gain_q8 - tbl->tiers[i0].gain_q8;
+                den = tbl->tiers[i].gain_q8 - tbl->tiers[i0].gain_q8;
+            }
+            break;
+        }
+    }
+    for (uint32_t c = 0U; c < 4U; c++) {
+        const uint32_t v0 = tbl->tiers[i0].ch14[c];
+        const uint32_t v1 = tbl->tiers[i1].ch14[c];
+        const uint32_t v  = (v0 * (den - num) + v1 * num + (den >> 1)) / den;
+        out_ch14[c] = (uint16_t)(v + (uint32_t)tbl->bls12_ceiling_14b / 16U);
+    }
+}
+
+/* Sensor black level in 10-bit units, R, Gr, Gb, B. */
 void qcom_cam_isp_black_level_for_gain(QcomCamSensorId id, uint32_t analog_gain_q8,
                                        uint16_t out_ch10[4])
 {
     if (!out_ch10) return;
-    const QcomCamChromatixBlsTable *tbl = &kChromatixBls[sensor_idx(id)];
-    const uint32_t n = tbl->tier_count;
-    if (n == 0U) {
-        out_ch10[0] = out_ch10[1] = out_ch10[2] = out_ch10[3] = 64U;
-        return;
-    }
-    if (analog_gain_q8 <= tbl->tiers[0].gain_q8 || n == 1U) {
-        for (uint32_t c = 0U; c < 4U; c++) out_ch10[c] = tbl->tiers[0].ch10[c];
-        return;
-    }
-    if (analog_gain_q8 >= tbl->tiers[n - 1U].gain_q8) {
-        for (uint32_t c = 0U; c < 4U; c++) out_ch10[c] = tbl->tiers[n - 1U].ch10[c];
-        return;
-    }
-    for (uint32_t i = 0U; i + 1U < n; i++) {
-        const uint32_t g0 = tbl->tiers[i].gain_q8;
-        const uint32_t g1 = tbl->tiers[i + 1U].gain_q8;
-        if (analog_gain_q8 >= g0 && analog_gain_q8 <= g1 && g1 > g0) {
-            const uint32_t num = analog_gain_q8 - g0;
-            const uint32_t den = g1 - g0;
-            for (uint32_t c = 0U; c < 4U; c++) {
-                const int32_t v0 = (int32_t)tbl->tiers[i].ch10[c];
-                const int32_t v1 = (int32_t)tbl->tiers[i + 1U].ch10[c];
-                const int32_t delta = (v1 - v0) * (int32_t)num;
-                const int32_t rnd = (delta >= 0) ? ((delta + (int32_t)(den >> 1)) / (int32_t)den)
-                                                 : ((delta - (int32_t)(den >> 1)) / (int32_t)den);
-                out_ch10[c] = (uint16_t)clamp_i32(v0 + rnd, 0, 255);
-            }
-            return;
-        }
-    }
-    for (uint32_t c = 0U; c < 4U; c++) out_ch10[c] = tbl->tiers[0].ch10[c];
+    uint16_t ch14[4];
+    qcom_cam_isp_black_level14(id, analog_gain_q8, ch14);
+    for (uint32_t c = 0U; c < 4U; c++) out_ch10[c] = (uint16_t)(((uint32_t)ch14[c] + 8U) >> 4);
 }
 
 uint16_t qcom_cam_isp_black_level10(QcomCamSensorId id)

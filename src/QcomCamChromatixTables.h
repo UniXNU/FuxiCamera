@@ -34,7 +34,7 @@
 
 typedef struct QcomCamChromatixBlsTier {
     uint32_t gain_q8;
-    uint16_t ch10[4]; /* R, Gr, Gb, B in 10-bit ADU */
+    uint16_t ch14[4]; /* R, Gr, Gb, B, 14-bit units above bls12_ceiling_14b / 16 */
 } QcomCamChromatixBlsTier;
 
 typedef struct QcomCamChromatixBlsTable {

@@ -254,6 +254,8 @@ void qcom_cam_raw10_pack4(uint8_t out[5], uint16_t p0, uint16_t p1, uint16_t p2,
 
 /* Pure Chromatix color-science & tuning helpers (grounded in com.qti.tuned.fuxi_*.bin) */
 uint16_t            qcom_cam_isp_black_level10(QcomCamSensorId id);
+uint32_t            qcom_cam_isp_bls12_threshold14(QcomCamSensorId id);
+void                qcom_cam_isp_black_level14(QcomCamSensorId id, uint32_t analog_gain_q8, uint16_t out_ch14[4]);
 void                qcom_cam_isp_black_level_for_gain(QcomCamSensorId id, uint32_t analog_gain_q8,
                                                       uint16_t out_ch10[4]);
 void                qcom_cam_isp_bpc_params_for_gain(QcomCamSensorId id, uint32_t analog_gain_q8,

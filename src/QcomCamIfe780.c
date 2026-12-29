@@ -890,35 +890,14 @@ void qcom_cam_ife780_compile_bls12(QcomCamSensorId sensor_id, uint32_t analog_ga
 {
     if (!out) return;
     ife780_zero_mem(out, sizeof(*out));
-    const uint32_t again = analog_gain_q8 ? analog_gain_q8 : 256U;
-    qcom_cam_isp_black_level_for_gain(sensor_id, again, out->bl10);
+    qcom_cam_isp_black_level14(sensor_id, analog_gain_q8 ? analog_gain_q8 : 256U, out->bl14);
 
-    /* Exact live Xiaomi 13 SM8550 BLS121 (0x4B68..0x4B7C) & DemuxBLS141 clamp:
-     *   - 14-bit threshold_max = (0x4000 - (max_bl10 << 4)) << 14
-     *       BL10=64 (IMX800/OV13B10/S5K3K1) -> 0x3C00 << 14 = 0x0F000000
-     *       BL10=2  (OV32C)                 -> 0x3FE0 << 14 = 0x0FF80000
-     *   - scale_q11 = floor(2048 * 16384 / (16384 - max_bl14))
-     *   - 0x4B70..0x4B7C offsets = 0 because IFEDemuxBLS141 (0x3B78..0x3B84) already subtracts BL! */
-    uint32_t max_bl10  = 0U;
-    uint32_t max_off18 = 0U;
-    for (uint32_t c = 0U; c < 4U; c++) {
-        out->off18[c] = ((uint32_t)out->bl10[c] << 8) & 0x3FFFFU;
-        if (out->off18[c] > max_off18) max_off18 = out->off18[c];
-        if ((uint32_t)out->bl10[c] > max_bl10) max_bl10 = (uint32_t)out->bl10[c];
-    }
-    const uint32_t max_bl14  = (max_bl10 << 4) & 0x3FFFU;
-    const uint32_t thresh14  = (0x4000U > max_bl14) ? (0x4000U - max_bl14) : 0x3FFFU;
-    const uint32_t denom     = (max_off18 < 262144U) ? (262144U - max_off18) : 1U;
-    uint32_t scale_q11 = (uint32_t)((2048ULL * 262144ULL) / (uint64_t)denom);
-    scale_q11 = ife780_clamp_u32(scale_q11, 2048U, 0x1FFFEU);
-    out->scale_q11 = scale_q11;
-
-    out->regs[0] = (thresh14 & 0x3FFFFU) << 14;         /* 0x4B68 THRESHOLD_MAX (0x0F000000 / 0x0FF80000) */
-    out->regs[1] = scale_q11 & 0x1FFFFU;                /* 0x4B6C SCALE_FACTOR */
-    out->regs[2] = 0U;                                  /* 0x4B70 R offset (0: DemuxBLS141 already subtracted) */
-    out->regs[3] = 0U;                                  /* 0x4B74 Gr offset */
-    out->regs[4] = 0U;                                  /* 0x4B78 Gb offset */
-    out->regs[5] = 0U;                                  /* 0x4B7C B offset */
+    /* Captured packets of all 14 modes: threshold 15360 (rear) / 16352 (OV32C) in bits [31:14], scale =
+     * 2048 * 16383 / (16383 - threshold / 16) = 0x087F / 0x0888, offsets 0 (IFEDemuxBLS141 subtracts them). */
+    const uint32_t thresh14 = qcom_cam_isp_bls12_threshold14(sensor_id);
+    out->scale_q11 = (2048U * 16383U) / (16383U - thresh14 / 16U);
+    out->regs[0] = (thresh14 & 0x3FFFFU) << 14;         /* 0x4B68 THRESHOLD_MAX */
+    out->regs[1] = out->scale_q11 & 0x1FFFFU;           /* 0x4B6C SCALE_FACTOR */
 }
 
 void qcom_cam_ife780_compile_wb211(uint32_t g_q10, uint32_t b_q10, uint32_t r_q10,
@@ -1920,9 +1899,10 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
 
             /* Exact live Xiaomi 13 SM8550 IFEDemuxBLS141 (0x3B60..0x3B94) across all 4 cameras:
              *   0x3B60 = 0x00100001 (fixed; NEVER shift bayer_hw into bits[22:20]!)
-             *   0x3B68 = 0x000000CA, 0x3B6C = 0x0000009C
+             *   0x3B68/0x3B6C = 0xCA/0x9C on the BGGR sensors, 0x9C/0xCA on S5K3K1 (GBRG)
              *   0x3B70..0x3B74 = 0x04040404 (0x04000400 on OV32C)
-             *   0x3B78..0x3B84 = (bl10 << 4) << 18 (14-bit BL offset)
+             *   0x3B78..0x3B84 = 14-bit black level << 18. Channel order Gb, Gr, B, R on BGGR and Gr, Gb, B, R
+             *     on GBRG (Demux141Setting 0x10204a4 / 0x102059c, matched on the captures of OV13B10, S5K3K1)
              *   0x3B88..0x3B94 = bls.regs[0] (0x0F000000 / 0x0FF80000 — 14-bit clamp max; 0 clamps all pixels to black!) */
             uint32_t dbls_cfg = 0x00100001U;
             rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_DEMUXBLS14_CFG, &dbls_cfg, 1U);
@@ -1930,14 +1910,15 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
 
             const uint32_t dbls_gain = (cfg->sensor_id == QCOM_CAM_FRONT) ? 0x04000400U : 0x04040404U;
             uint32_t dbls_regs[12];
-            dbls_regs[0]  = 0x000000CAU;
-            dbls_regs[1]  = 0x0000009CU;
+            const int is_gbrg = (cfg->bayer_fmt == QCOM_CAM_BAYER_GBRG) ? 1 : 0;
+            dbls_regs[0]  = is_gbrg ? 0x0000009CU : 0x000000CAU;
+            dbls_regs[1]  = is_gbrg ? 0x000000CAU : 0x0000009CU;
             dbls_regs[2]  = dbls_gain;
             dbls_regs[3]  = dbls_gain;
-            dbls_regs[4]  = (((uint32_t)bls.bl10[0] << 4) & 0x3FFFU) << 18;
-            dbls_regs[5]  = (((uint32_t)bls.bl10[1] << 4) & 0x3FFFU) << 18;
-            dbls_regs[6]  = (((uint32_t)bls.bl10[2] << 4) & 0x3FFFU) << 18;
-            dbls_regs[7]  = (((uint32_t)bls.bl10[3] << 4) & 0x3FFFU) << 18;
+            dbls_regs[4]  = ((uint32_t)bls.bl14[is_gbrg ? 1 : 2] & 0x3FFFU) << 18;
+            dbls_regs[5]  = ((uint32_t)bls.bl14[is_gbrg ? 2 : 1] & 0x3FFFU) << 18;
+            dbls_regs[6]  = ((uint32_t)bls.bl14[3] & 0x3FFFU) << 18;
+            dbls_regs[7]  = ((uint32_t)bls.bl14[0] & 0x3FFFU) << 18;
             dbls_regs[8]  = bls.regs[0];
             dbls_regs[9]  = bls.regs[0];
             dbls_regs[10] = bls.regs[0];
@@ -2030,10 +2011,19 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
             lsc_geom[14] = 0x03000555U;                                            /* 0x43A0 */
             lsc_geom[15] = 0x03000555U;                                            /* 0x43A4 */
             lsc_geom[16] = 0x03000555U;                                            /* 0x43A8 */
-            lsc_geom[17] = 0x01900000U;                                            /* 0x43AC */
-            lsc_geom[18] = 0x01900000U;                                            /* 0x43B0 */
-            lsc_geom[19] = 0x30003400U;                                            /* 0x43B4 */
-            lsc_geom[20] = 0x000C0028U;                                            /* 0x43B8 */
+            /* Radial geometry 0x43AC..0x43B8, one set per sensor in the captures of all its modes. */
+            static const uint32_t kLscRadial[QCOM_CAM_SENSOR_COUNT][3] QCOM_CAM_RO_DATA = {
+                { 0x01900000U, 0x30003400U, 0x000C0028U }, /* IMX800 */
+                { 0x00FE0100U, 0x33403670U, 0x000B0020U }, /* OV32C */
+                { 0x005F5E10U, 0x38303A24U, 0x000A002AU }, /* OV13B10 */
+                { 0x004F5240U, 0x38E03AA8U, 0x000A0033U }, /* S5K3K1 */
+            };
+            const uint32_t *radial = kLscRadial[((uint32_t)cfg->sensor_id < QCOM_CAM_SENSOR_COUNT)
+                                                    ? (uint32_t)cfg->sensor_id : 0U];
+            lsc_geom[17] = radial[0];
+            lsc_geom[18] = radial[0];
+            lsc_geom[19] = radial[1];
+            lsc_geom[20] = radial[2];
             rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_LSC421_BASE + 0x68U, lsc_geom, 21U);
             if (rc != 0) return rc;
         } else {
@@ -2055,6 +2045,11 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
                                               cfg->wb_b_q10, cfg->wb_r_q10, &wb);
             } else {
                 qcom_cam_ife780_compile_wb211_d50(cfg->sensor_id, &wb);
+            }
+            if (cfg->sensor_id == QCOM_CAM_FRONT) {
+                /* ov32c captures: highlight ceilings 0x0FF80000 (16352), 0x4594 = 0x30A */
+                for (uint32_t k = 3U; k <= 8U; k++) wb.regs[k] = 0x0FF80000U;
+                wb.regs[11] = 0x0000030AU;
             }
             uint32_t wb_en = 1U;
             rc = qcom_cam_cdm_emit_reg_cont(buf, IFE780_MOD_WB211_CFG, &wb_en, 1U);

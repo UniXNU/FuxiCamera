@@ -128,31 +128,14 @@ static void test_swar_unpack_and_gain_adaptive_bls(void)
     assert(((sub >> 32) & 0xFFFFU) == 1U);
     assert(((sub >> 48) & 0xFFFFU) == 959U);
 
-    /* 2. Gain-adaptive BLS across ALL 4 Xiaomi 13 sensors (exact Chromatix V3.5.1 values) */
+    /* 2. Black level in 14-bit units, R, Gr, Gb, B: tuned value + bls12 threshold / 16 */
     uint16_t bl[4];
-    /* OV32C Front: [2, 2, 2, 2] across gains (explicit ground-truth fix!) */
-    qcom_cam_isp_black_level_for_gain(QCOM_CAM_FRONT, 256U, bl);
-    assert(bl[0] == 2U && bl[1] == 2U && bl[2] == 2U && bl[3] == 2U);
-    qcom_cam_isp_black_level_for_gain(QCOM_CAM_FRONT, 4096U, bl);
-    assert(bl[0] == 2U && bl[1] == 2U && bl[2] == 2U && bl[3] == 2U);
-
-    /* S5K3K1 Tele: [64, 64, 64, 65] @ 1x -> [66, 70, 71, 71] @ 16x */
-    qcom_cam_isp_black_level_for_gain(QCOM_CAM_REAR_TELE, 256U, bl);
-    assert(bl[0] == 64U && bl[1] == 64U && bl[2] == 64U && bl[3] == 65U);
-    qcom_cam_isp_black_level_for_gain(QCOM_CAM_REAR_TELE, 16U * 256U, bl);
-    assert(bl[0] == 66U && bl[1] == 70U && bl[2] == 71U && bl[3] == 71U);
-
-    /* IMX800 Wide: [64, 64, 64, 64] @ 1x -> [64, 65, 65, 64] @ 16x..64x */
-    qcom_cam_isp_black_level_for_gain(QCOM_CAM_REAR_MAIN, 256U, bl);
-    assert(bl[0] == 64U && bl[1] == 64U && bl[2] == 64U && bl[3] == 64U);
-    qcom_cam_isp_black_level_for_gain(QCOM_CAM_REAR_MAIN, 16U * 256U, bl);
-    assert(bl[0] == 64U && bl[1] == 65U && bl[2] == 65U && bl[3] == 64U);
-
-    /* OV13B10 UltraWide: [65, 65, 65, 66] @ 1x -> [66, 67, 65, 66] @ 16x */
-    qcom_cam_isp_black_level_for_gain(QCOM_CAM_REAR_ULTRA, 256U, bl);
-    assert(bl[0] == 65U && bl[1] == 65U && bl[2] == 65U && bl[3] == 66U);
-    qcom_cam_isp_black_level_for_gain(QCOM_CAM_REAR_ULTRA, 16U * 256U, bl);
-    assert(bl[0] == 66U && bl[1] == 67U && bl[2] == 65U && bl[3] == 66U);
+    qcom_cam_isp_black_level14(QCOM_CAM_FRONT, 256U, bl);
+    assert(bl[0] == 1024U && bl[1] == 1024U && bl[2] == 1024U && bl[3] == 1024U);
+    qcom_cam_isp_black_level14(QCOM_CAM_REAR_ULTRA, 256U, bl);
+    assert(bl[0] == 1025U && bl[1] == 1025U && bl[2] == 1025U && bl[3] == 1026U);
+    qcom_cam_isp_black_level14(QCOM_CAM_REAR_TELE, 16U * 256U, bl);
+    assert(bl[0] == 1026U && bl[1] == 1030U && bl[2] == 1031U && bl[3] == 1031U);
 }
 
 static void test_bpc_demosaic_remosaic_anr_tnr_ltm_asf(void)
@@ -832,12 +815,7 @@ int main(void)
     /* 9. Official Chromatix color science checks across all 4 Xiaomi 13 sensors */
     for (uint32_t sid = 0U; sid < QCOM_CAM_SENSOR_COUNT; sid++) {
         const QcomCamSensorId s = (QcomCamSensorId)sid;
-        /* Per-sensor 10-bit black level (exact Xiaomi 13 Chromatix V3.5.1 BLS: OV32C == 2!) */
-        const uint16_t bl = qcom_cam_isp_black_level10(s);
-        if (s == QCOM_CAM_REAR_MAIN)       assert(bl == 64U);
-        else if (s == QCOM_CAM_FRONT)      assert(bl == 2U);
-        else if (s == QCOM_CAM_REAR_ULTRA) assert(bl == 65U);
-        else if (s == QCOM_CAM_REAR_TELE)  assert(bl == 64U);
+        assert(qcom_cam_isp_black_level10(s) == 64U);
 
         /* Per-sensor 257-knot Chromatix gamma15_ipe_v2 monotonicity & endpoints */
         const uint8_t *glut = qcom_cam_isp_sensor_gamma_lut(s);

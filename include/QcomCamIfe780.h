@@ -491,11 +491,10 @@ typedef struct QcomCamIfe780WbCompiled {
     uint32_t regs[12];       /* Exact 12 regs for IFE 0x4568..0x4594 */
 } QcomCamIfe780WbCompiled;
 
-/* Compiled BLS 1.2 hardware register set (18-bit domain + Q11 reciprocal scale) */
+/* Compiled BLS 1.2.1 and DemuxBLS 1.4.1 black level */
 typedef struct QcomCamIfe780BlsCompiled {
-    uint16_t bl10[4];        /* [R, Gr, Gb, B] in 10-bit ADU (OV32C=2, others=64..71) */
-    uint32_t off18[4];       /* 18-bit MSB-aligned offsets */
-    uint32_t scale_q11;      /* Q11 reciprocal scale (OV32C=0x0804, IMX800=0x0888) */
+    uint16_t bl14[4];        /* [R, Gr, Gb, B] in 14-bit units */
+    uint32_t scale_q11;      /* 0x4B6C: 0x087F on the rear sensors, 0x0888 on OV32C */
     uint32_t regs[6];        /* Exact 6 regs for IFE 0x4B68..0x4B7C */
 } QcomCamIfe780BlsCompiled;
 
