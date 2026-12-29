@@ -728,7 +728,14 @@ typedef struct FuxiH16MetaSnapshot {
     uint16_t              bin_v;
     uint16_t              out_width;
     uint16_t              out_height;
-    uint16_t              crop[4];          /* x, y, w, h */
+    uint16_t              frame_width;      /* sensor output size of the selected format; 0 = raw_width x raw_height */
+    uint16_t              frame_height;
+    uint32_t              frame_w_q16;      /* part of the raw image that is the frame of the format, centred */
+    uint32_t              frame_h_q16;
+    uint16_t              crop[4];          /* part of the frame in the output: x, y, w, h */
+    uint16_t              sec_width;        /* second scaler output, 0 = none */
+    uint16_t              sec_height;
+    uint16_t              sec_crop[4];
     uint16_t              zoom_q8;
     uint16_t              strobe_current_ma;
     uint16_t              strobe_cct_k;
@@ -1139,8 +1146,8 @@ void     fuxi_h16_ctrl_record_still_result(FuxiH16Controller *ctrl, uint32_t ch,
                                            uint32_t flash_fired, uint32_t strobe_ma,
                                            uint32_t strobe_cct);
 size_t   fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t frame_seq,
-                                 uint8_t is_still, uint16_t out_w, uint16_t out_h, uint64_t sof_qtimer,
-                                 uint8_t *meta_buf, size_t meta_len);
+                                 uint8_t is_still, uint16_t out_w, uint16_t out_h, uint16_t sec_w, uint16_t sec_h,
+                                 uint64_t sof_qtimer, uint8_t *meta_buf, size_t meta_len);
 
 #ifdef __cplusplus
 }

@@ -1239,14 +1239,26 @@ static uint16_t write_motion_samples(uint8_t *dst, size_t bytes, const QcomCamMo
     return (uint16_t)cnt;
 }
 
+/* Position (or, with size set, length) on the raw image as a position on the frame of the format, in pixels. */
+static uint16_t raw_q16_to_frame(uint32_t v_q16, uint32_t part_q16, uint16_t frame, int size)
+{
+    const uint32_t part = part_q16 ? part_q16 : 65536U;
+    const uint32_t off  = size ? 0U : ((65536U - part) / 2U);
+    const uint64_t v    = (v_q16 > off) ? (((uint64_t)(v_q16 - off) * frame) / part) : 0ULL;
+    return (uint16_t)((v < frame) ? v : frame);
+}
+
 /* Sharpness sum of a client window: the cells of the focus region, by the share of each inside the window. */
 static uint64_t af_window_sum(const FuxiH16MetaSnapshot *snap, uint32_t win)
 {
     const uint32_t n  = QCOM_CAM_AF_CELL_GRID;
     const uint32_t cw = snap->af.roi.w_q16 / n, ch = snap->af.roi.h_q16 / n;
     if (cw == 0U || ch == 0U) return 0ULL;
-    const uint32_t x0 = ((uint32_t)snap->af_win[win][0] << 16) / 1000U, x1 = x0 + ((uint32_t)snap->af_win[win][2] << 16) / 1000U;
-    const uint32_t y0 = ((uint32_t)snap->af_win[win][1] << 16) / 1000U, y1 = y0 + ((uint32_t)snap->af_win[win][3] << 16) / 1000U;
+    const uint32_t fw = snap->frame_w_q16 ? snap->frame_w_q16 : 65536U, fh = snap->frame_h_q16 ? snap->frame_h_q16 : 65536U;
+    const uint32_t x0 = (65536U - fw) / 2U + (uint32_t)((uint64_t)snap->af_win[win][0] * fw / 1000U);
+    const uint32_t y0 = (65536U - fh) / 2U + (uint32_t)((uint64_t)snap->af_win[win][1] * fh / 1000U);
+    const uint32_t x1 = x0 + (uint32_t)((uint64_t)snap->af_win[win][2] * fw / 1000U);
+    const uint32_t y1 = y0 + (uint32_t)((uint64_t)snap->af_win[win][3] * fh / 1000U);
     uint64_t sum = 0ULL;
     for (uint32_t r = 0U; r < n; r++) {
         const uint32_t cy0 = snap->af.roi.y_q16 + r * ch, cy1 = cy0 + ch;
@@ -1283,6 +1295,14 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
 
     const uint16_t raw_w  = snap->raw_width ? snap->raw_width : 1920U;
     const uint16_t raw_h  = snap->raw_height ? snap->raw_height : 1080U;
+    /* Rectangles on the sensor count in the pixels of the selected format: CMCapture 0x1b04e8178 divides
+     * SensorRawValidBufferRect or TotalSensorCropRect by RawSensorWidth x RawSensorHeight. */
+    const uint16_t frame_w = snap->frame_width ? snap->frame_width : raw_w;
+    const uint16_t frame_h = snap->frame_height ? snap->frame_height : raw_h;
+    const uint16_t cx = snap->crop[2] ? snap->crop[0] : 0U;
+    const uint16_t cy = snap->crop[3] ? snap->crop[1] : 0U;
+    const uint16_t cw = snap->crop[2] ? snap->crop[2] : frame_w;
+    const uint16_t ch = snap->crop[3] ? snap->crop[3] : frame_h;
     const uint16_t out_w  = snap->out_width ? snap->out_width : raw_w;
     const uint16_t out_h  = snap->out_height ? snap->out_height : raw_h;
     const uint16_t full_w = snap->full_width ? snap->full_width : raw_w;
@@ -1319,15 +1339,11 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u32(s0, 0x000CU, snap->flash_available ? 1U : 0U);
         wr_u32(s0, 0x0010U, (uint32_t)snap->bayer_phase);
         wr_u32(s0, 0x0014U, snap->readout_time_us ? snap->readout_time_us : 16000U);
-        wr_u16(s0, 0x0018U, raw_w);
-        wr_u16(s0, 0x001AU, raw_h);
+        wr_u16(s0, 0x0018U, frame_w);
+        wr_u16(s0, 0x001AU, frame_h);
         wr_u16(s0, 0x001CU, (snap->bin_h > 1U) ? 1U : 0U);
         wr_u16(s0, 0x001EU, (snap->bin_v > 1U) ? 1U : 0U);
 
-        const uint16_t cx = snap->crop[2] ? snap->crop[0] : 0U;
-        const uint16_t cy = snap->crop[3] ? snap->crop[1] : 0U;
-        const uint16_t cw = snap->crop[2] ? snap->crop[2] : raw_w;
-        const uint16_t ch = snap->crop[3] ? snap->crop[3] : raw_h;
         wr_u16(s0, 0x0020U, cx);
         wr_u16(s0, 0x0022U, cy);
         wr_u16(s0, 0x0024U, cw);
@@ -1406,10 +1422,13 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
         wr_u16(s0, 0x028EU, cy);
         wr_u16(s0, 0x0290U, cw);
         wr_u16(s0, 0x0292U, ch);
+        if (snap->sec_width != 0U && snap->sec_height != 0U) { /* SecondaryScalerTotalSensorCropRect, 0x24ebd8efc */
+            for (uint32_t i = 0U; i < 4U; i++) wr_u16(s0, 0x02A4U + i * 2U, snap->sec_crop[i]);
+        }
         wr_u16(s0, 0x02B8U, 0U);
         wr_u16(s0, 0x02BAU, 0U);
-        wr_u16(s0, 0x02BCU, raw_w);
-        wr_u16(s0, 0x02BEU, raw_h);
+        wr_u16(s0, 0x02BCU, frame_w); /* RawSensorWidth, 0x24ebd9430 */
+        wr_u16(s0, 0x02BEU, frame_h); /* RawSensorHeight, 0x24ebd93ac */
         if ((snap->sync_word & 0x80000000U) != 0U) {
             /* Synchronized group primary PortType fields gated by Slot 0 +0x1F8 bit 31 */
             wr_u8(s0,  0x0390U, 1U);
@@ -1441,16 +1460,18 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
          * tag 0xEE (+0x103c) emits SecondaryScalerValidBufferRect. Zero w/h breaks VTRotationCeleste (-12914)! */
         wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_55_FB + 8U,  (uint32_t)out_w);
         wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_55_FB + 12U, (uint32_t)out_h);
-        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_EE + 8U,     (uint32_t)out_w);
-        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_EE + 12U,    (uint32_t)out_h);
+        const int has_sec = (snap->sec_width != 0U && snap->sec_height != 0U) ? 1 : 0;
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_EE + 8U,     has_sec ? snap->sec_width : (uint32_t)out_w);
+        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_EE + 12U,    has_sec ? snap->sec_height : (uint32_t)out_h);
         wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_55_PRI + 8U,  (uint32_t)out_w);
         wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_55_PRI + 12U, (uint32_t)out_h);
-        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_F9 + 8U,  (uint32_t)out_w);
-        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_F9 + 12U, (uint32_t)out_h);
-        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_FA + 8U,  (uint32_t)out_w);
-        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_FA + 12U, (uint32_t)out_h);
-        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_FB + 8U,  (uint32_t)out_w);
-        wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_FB + 12U, (uint32_t)out_h);
+        /* The part of the sensor frame inside the valid rectangles above */
+        const uint16_t pri[4] = { cx, cy, cw, ch };
+        for (uint32_t i = 0U; i < 4U; i++) {
+            wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_F9 + i * 4U, pri[i]);
+            wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_FA + i * 4U, has_sec ? snap->sec_crop[i] : pri[i]);
+            wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_FB + i * 4U, pri[i]);
+        }
         wr_u8(s1,  FUXI_H16_META_OUT_OFF_RECT_16CD_EN, 0U);
         wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_16C + 8U,  (uint32_t)out_w);
         wr_u32(s1, FUXI_H16_META_OUT_OFF_RECT_16C + 12U, (uint32_t)out_h);
@@ -1533,10 +1554,10 @@ size_t fuxi_h16_write_meta_buffer(uint8_t *buf, size_t buf_len, const FuxiH16Met
          * them, or when all are 0. */
         for (uint32_t i = 0U; i < 16U; i++) wr_u64(s3, 0x001CU + i * 8U, (i < snap->af_win_cnt) ? af_window_sum(snap, i) : 0ULL);
         wr_i32(s3, 0x009CU, (int32_t)snap->af.roi.face_id);
-        wr_u16(s3, 0x00A0U, (uint16_t)((snap->af.roi.x_q16 * raw_w) >> 16));
-        wr_u16(s3, 0x00A2U, (uint16_t)((snap->af.roi.y_q16 * raw_h) >> 16));
-        wr_u16(s3, 0x00A4U, (uint16_t)((snap->af.roi.w_q16 * raw_w) >> 16));
-        wr_u16(s3, 0x00A6U, (uint16_t)((snap->af.roi.h_q16 * raw_h) >> 16));
+        wr_u16(s3, 0x00A0U, raw_q16_to_frame(snap->af.roi.x_q16, snap->frame_w_q16, frame_w, 0));
+        wr_u16(s3, 0x00A2U, raw_q16_to_frame(snap->af.roi.y_q16, snap->frame_h_q16, frame_h, 0));
+        wr_u16(s3, 0x00A4U, raw_q16_to_frame(snap->af.roi.w_q16, snap->frame_w_q16, frame_w, 1));
+        wr_u16(s3, 0x00A6U, raw_q16_to_frame(snap->af.roi.h_q16, snap->frame_h_q16, frame_h, 1));
         wr_u16(s3, 0x01A8U, af_moving);
         wr_u16(s3, 0x01ACU, snap->af_mode);
         wr_u16(s3, 0x0AA0U, snap->pdaf_active ? 1U : 0U);
@@ -2242,15 +2263,70 @@ static uint32_t permille_to_q16(uint16_t val)
     return (val >= 1000U) ? 65536U : (((uint32_t)val << 16) / 1000U);
 }
 
+/* The frame of the selected format is the centred part of the raw image with its aspect ratio: iOS chooses scaler
+ * outputs of the shape of the format, and the IPE cuts every output out of the middle of its input. */
+static void ctrl_frame_part_q16(const FuxiH16ChState *cs, uint32_t ch, uint16_t frame[2], uint32_t part_q16[2])
+{
+    QcomCamSensorId sid = QCOM_CAM_REAR_MAIN;
+    uint32_t cnt = 0U;
+    const QcomCamSensorId phys = (cs->backing_stream < QCOM_CAM_ACTIVE_STREAMS) ? (QcomCamSensorId)cs->backing_stream
+                                                                                : QCOM_CAM_REAR_MAIN;
+    const QcomCamSensorModeDesc *md = qcom_cam_sensor_mode_desc(phys, cs->active_mode);
+    const FuxiH16V57CfgSpec *tbl = fuxi_h16_channel_to_sensor(ch, &sid, NULL) ? v57_cfg_table(sid, &cnt) : NULL;
+    frame[0] = 0U; frame[1] = 0U;
+    part_q16[0] = 65536U; part_q16[1] = 65536U;
+    if (tbl == NULL || cs->selected_cfg >= cnt || md == NULL || md->raw_width == 0U || md->raw_height == 0U) return;
+    frame[0] = tbl[cs->selected_cfg].width;
+    frame[1] = tbl[cs->selected_cfg].height;
+    const uint64_t a = (uint64_t)md->raw_height * frame[0], b = (uint64_t)md->raw_width * frame[1];
+    if (a < b) part_q16[0] = (uint32_t)((a << 16) / b);
+    if (a > b) part_q16[1] = (uint32_t)((b << 16) / a);
+}
+
+static uint32_t frame_q16_to_raw(uint32_t v_q16, uint32_t part_q16, int size)
+{
+    const uint32_t v = (uint32_t)(((uint64_t)v_q16 * part_q16) >> 16);
+    return size ? v : (v + (65536U - part_q16) / 2U);
+}
+
+/* The part of the frame inside an output: the centred part of the raw image with the aspect ratio of the output. */
+static void ctrl_output_rect(const uint16_t frame[2], const uint32_t part_q16[2], uint32_t out_w, uint32_t out_h,
+                             uint16_t rect[4])
+{
+    /* raw image in pixels of the frame, Q8 */
+    const uint64_t rw = ((uint64_t)frame[0] << 24) / part_q16[0], rh = ((uint64_t)frame[1] << 24) / part_q16[1];
+    uint64_t w = rw, h = rh;
+    if (out_w == 0U || out_h == 0U) return;
+    if (rh * out_w < rw * out_h) w = rh * out_w / out_h;
+    else                         h = rw * out_h / out_w;
+    uint32_t v[2] = { (uint32_t)((w + 128U) >> 8), (uint32_t)((h + 128U) >> 8) };
+    for (uint32_t k = 0U; k < 2U; k++) {
+        if (v[k] > frame[k]) v[k] = frame[k];
+        rect[k]      = (uint16_t)((frame[k] - v[k]) / 2U);
+        rect[k + 2U] = (uint16_t)v[k];
+    }
+}
+
 /* AF window record shared by 0x841b and 0x841c (H16ISP 0x24ec04e10..0x24ec04f08, 0x24ed12758..0x24ed12798):
  * +0x00 u32 channel, +0x04 u16 index of the window with TrackLargestFace (0xffff = none): the largest face of the
  * frame replaces it, +0x06 u16 FaceTrackingScale Q12 (0x24ec04ed0..0x24ec04f08),
  * +0x08 16 x {hStart, vStart, width, height} u16, +0x88 u16 window count, +0x8a 16 x u8 weight, +0x9a u16 mask. */
 #define FUXI_H16_AF_WINDOW_REC_BYTES 0x9CU
 
+static void ctrl_set_af_roi(FuxiH16Controller *ctrl, const FuxiH16ChState *cs, QcomCamAfRoi *roi)
+{
+    uint16_t frame[2];
+    uint32_t part[2];
+    ctrl_frame_part_q16(cs, (uint32_t)(cs - ctrl->ch), frame, part);
+    roi->x_q16 = frame_q16_to_raw(roi->x_q16, part[0], 0);
+    roi->y_q16 = frame_q16_to_raw(roi->y_q16, part[1], 0);
+    roi->w_q16 = frame_q16_to_raw(roi->w_q16, part[0], 1);
+    roi->h_q16 = frame_q16_to_raw(roi->h_q16, part[1], 1);
+    if (ctrl->ops.set_af_roi != NULL) (void)ctrl->ops.set_af_roi(ctrl->ops.ctx, cs->backing_stream, roi);
+}
+
 static void ctrl_apply_af_windows(FuxiH16Controller *ctrl, FuxiH16ChState *cs, const uint8_t *rec)
 {
-    const uint32_t st       = cs->backing_stream;
     const uint16_t count    = rd_u16(rec, 0x88U);
     if (count == 0U || count > 16U) return;
     for (uint32_t i = 0U; i < count; i++) {
@@ -2285,9 +2361,7 @@ static void ctrl_apply_af_windows(FuxiH16Controller *ctrl, FuxiH16ChState *cs, c
     roi.h_q16   = permille_to_q16((uint16_t)(y1 - y0));
     roi.weight  = 1000U;
     if (roi.w_q16 == 0U || roi.h_q16 == 0U) return;
-    if (ctrl->ops.set_af_roi != NULL) {
-        (void)ctrl->ops.set_af_roi(ctrl->ops.ctx, st, &roi);
-    }
+    ctrl_set_af_roi(ctrl, cs, &roi);
 }
 
 /* Frame record of the unified capture command, written by H16ISP 0x24ec32b64 (0x44 B): +0x00 s16 exposure bias
@@ -3127,7 +3201,7 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
                         roi.w_q16  = ((val >> 8)  & 0xFFU) << 8;
                         roi.h_q16  = (val & 0xFFU) << 8;
                         roi.weight = 1000U;
-                        (void)ctrl->ops.set_af_roi(ctrl->ops.ctx, st, &roi);
+                        ctrl_set_af_roi(ctrl, cs, &roi);
                     }
                 }
                 break;
@@ -3347,10 +3421,13 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
                 }
             } else {
                 QcomCamAeRoi roi;
-                roi.x_q16  = permille_to_q16(hs);
-                roi.y_q16  = permille_to_q16(vs);
-                roi.w_q16  = permille_to_q16(rw_in);
-                roi.h_q16  = permille_to_q16(rh_in);
+                uint16_t frame[2];
+                uint32_t part[2];
+                ctrl_frame_part_q16(cs, (uint32_t)(cs - ctrl->ch), frame, part);
+                roi.x_q16  = frame_q16_to_raw(permille_to_q16(hs), part[0], 0);
+                roi.y_q16  = frame_q16_to_raw(permille_to_q16(vs), part[1], 0);
+                roi.w_q16  = frame_q16_to_raw(permille_to_q16(rw_in), part[0], 1);
+                roi.h_q16  = frame_q16_to_raw(permille_to_q16(rh_in), part[1], 1);
                 roi.weight = 1000U;
                 if (ctrl->ops.set_ae_roi != NULL) {
                     (void)ctrl->ops.set_ae_roi(ctrl->ops.ctx, st, &roi);
@@ -4303,8 +4380,8 @@ int32_t fuxi_h16_ctrl_send_command(FuxiH16Controller *ctrl, uint32_t client_type
 }
 
 size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t frame_seq,
-                               uint8_t is_still, uint16_t out_w, uint16_t out_h, uint64_t sof_qtimer,
-                               uint8_t *meta_buf, size_t meta_len)
+                               uint8_t is_still, uint16_t out_w, uint16_t out_h, uint16_t sec_w, uint16_t sec_h,
+                               uint64_t sof_qtimer, uint8_t *meta_buf, size_t meta_len)
 {
     if (ctrl == NULL || meta_buf == NULL || ch >= FUXI_H16_MAX_CHANNELS) {
         return 0U;
@@ -4339,10 +4416,19 @@ size_t fuxi_h16_ctrl_fill_meta(FuxiH16Controller *ctrl, uint32_t ch, uint32_t fr
     snap.bin_v             = (md && md->binning_v) ? (uint16_t)md->binning_v : 1U;
     snap.out_width         = out_w ? out_w : (uint16_t)cs->out_w;
     snap.out_height        = out_h ? out_h : (uint16_t)cs->out_h;
-    snap.crop[0]           = cs->crop[0];
-    snap.crop[1]           = cs->crop[1];
-    snap.crop[2]           = cs->crop[2];
-    snap.crop[3]           = cs->crop[3];
+    snap.sec_width         = sec_w;
+    snap.sec_height        = sec_h;
+    uint16_t frame[2];
+    uint32_t part[2];
+    ctrl_frame_part_q16(cs, ch, frame, part);
+    snap.frame_width       = frame[0];
+    snap.frame_height      = frame[1];
+    snap.frame_w_q16       = part[0];
+    snap.frame_h_q16       = part[1];
+    if (frame[0] != 0U && frame[1] != 0U) {
+        ctrl_output_rect(frame, part, snap.out_width, snap.out_height, snap.crop);
+        ctrl_output_rect(frame, part, sec_w, sec_h, snap.sec_crop);
+    }
     snap.zoom_q8           = cs->zoom_q8;
     snap.af_mode           = cs->af_mode;
     snap.ae_metering_mode  = (uint16_t)cs->ae_metering_mode;

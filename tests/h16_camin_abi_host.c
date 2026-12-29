@@ -1279,8 +1279,8 @@ static void test_multicam_sync_meta_and_0x3406(void)
     assert(m0 != NULL && m4 != NULL);
 
     for (uint32_t f = 1U; f <= 3U; ++f) {
-        assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_REAR_WIDE, f, 0U, 2304U, 1650U, 0ULL, m0, FUXI_H16_META_BUF_SIZE) > 0U);
-        assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_REAR_ULTRAWIDE, f, 0U, 2304U, 1650U, 0ULL, m4, FUXI_H16_META_BUF_SIZE) > 0U);
+        assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_REAR_WIDE, f, 0U, 2304U, 1650U, 0U, 0U, 0ULL, m0, FUXI_H16_META_BUF_SIZE) > 0U);
+        assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_REAR_ULTRAWIDE, f, 0U, 2304U, 1650U, 0U, 0U, 0ULL, m4, FUXI_H16_META_BUF_SIZE) > 0U);
         const uint8_t *s0_w = m0 + rd32(m0, 0x14U);
         const uint8_t *s0_u = m4 + rd32(m4, 0x14U);
         const uint32_t sw_w = rd32(s0_w, 0x01F8U);
@@ -1294,7 +1294,7 @@ static void test_multicam_sync_meta_and_0x3406(void)
     }
 
     /* Standalone front camera (ch2) outside sync group leaves Slot 0 +0x1F8 == 0 */
-    assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_FRONT, 1U, 0U, 1920U, 1440U, 0ULL, m0, FUXI_H16_META_BUF_SIZE) > 0U);
+    assert(fuxi_h16_ctrl_fill_meta(ctrl, FUXI_H16_CH_FRONT, 1U, 0U, 1920U, 1440U, 0U, 0U, 0ULL, m0, FUXI_H16_META_BUF_SIZE) > 0U);
     assert(rd32(m0 + rd32(m0, 0x14U), 0x01F8U) == 0U);
 
     free(m0);

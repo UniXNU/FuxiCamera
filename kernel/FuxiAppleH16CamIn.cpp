@@ -1313,7 +1313,7 @@ class AppleH16CamIn : public IOService {
 
     /* Populate a small 79-slot V57AP META / STILL_META buffer on CPU & flush ONLY metadata bytes. */
     void fillMetaSurface(uint32_t ch, uint32_t frame_seq, bool is_still,
-                         uint16_t paired_w, uint16_t paired_h, uint64_t sof_qtimer,
+                         uint16_t paired_w, uint16_t paired_h, uint16_t sec_w, uint16_t sec_h, uint64_t sof_qtimer,
                          OSObject *surf, uint8_t *va, IOByteCount len) {
         if (!surf) return;
         IOMemoryMap *tmp_map = nullptr;
@@ -1333,7 +1333,7 @@ class AppleH16CamIn : public IOService {
                 CtrlLockGuard cg(this);
                 wrote = fuxi_h16_ctrl_fill_meta(
                     fCtrl, ch, frame_seq, is_still ? 1U : 0U,
-                    paired_w, paired_h, sof_qtimer, va, static_cast<size_t>(len));
+                    paired_w, paired_h, sec_w, sec_h, sof_qtimer, va, static_cast<size_t>(len));
             }
             if (wrote > 0U) {
                 flushMetaForClient(va, static_cast<uint64_t>(wrote));
@@ -1432,7 +1432,8 @@ class AppleH16CamIn : public IOService {
         /* Fill paired 79-slot META/STILL_META (small CPU struct ONLY — ZERO pixel touches!). */
         if (job.has_meta && job.meta_surface) {
             if (status == 0) {
-                fillMetaSurface(job.channel, seq, job.is_still, job.px_w, job.px_h, target->sof_qtimer,
+                fillMetaSurface(job.channel, seq, job.is_still, job.px_w, job.px_h,
+                                job.has_sec ? job.sec_w : uint16_t{0}, job.has_sec ? job.sec_h : uint16_t{0}, target->sof_qtimer,
                                 job.meta_surface, job.meta_va, job.meta_len);
             }
             if (job.meta_map) job.meta_map->release();
@@ -1742,6 +1743,8 @@ public:
         char ops[4][kShortBuf];
         char cmd_errs[208];
         char sel_errs[160];
+        char crops[208];
+        crops[0] = '\0';
 
         uint32_t pwr = 0U, smask = 0U;
         {
@@ -1759,9 +1762,23 @@ public:
             }
             (void)fuxi_h16_format_cmd_errs(fCtrl, cmd_errs, sizeof(cmd_errs));
             (void)fuxi_h16_format_sel_errs(fCtrl, sel_errs, sizeof(sel_errs));
+            size_t cp = 0U;
+            for (uint32_t c = 0U; c < FUXI_H16_MAX_CHANNELS; ++c) { /* format, 0x0801 crop and output size per channel */
+                const FuxiH16ChState &cs = fCtrl->ch[c];
+                if (cs.crop[2] == 0U) continue;
+                const uint32_t v[7] = { cs.selected_cfg, cs.crop[0], cs.crop[1], cs.crop[2], cs.crop[3], cs.out_w, cs.out_h };
+                cp = appendStr(crops, sizeof(crops), cp, "ch");
+                cp = appendU32(crops, sizeof(crops), cp, c);
+                for (uint32_t k = 0U; k < 7U; ++k) {
+                    cp = appendStr(crops, sizeof(crops), cp, (k == 0U) ? " cfg=" : ((k == 1U) ? " crop=" : ((k == 5U) ? " out=" : ",")));
+                    cp = appendU32(crops, sizeof(crops), cp, v[k]);
+                }
+                cp = appendStr(crops, sizeof(crops), cp, "; ");
+            }
             IOLockUnlock(fCtrlLock);
         }
         setProperty("H16DiagSummary", buf);
+        setProperty("H16Crops", crops);
         setProperty("H16Ops0", ops[0]);
         setProperty("H16Ops1", ops[1]);
         setProperty("H16Ops2", ops[2]);
