@@ -1241,7 +1241,8 @@ static uint16_t raw_q16_to_frame(uint32_t v_q16, uint32_t part_q16, uint16_t fra
 static uint64_t af_window_sum(const FuxiH16MetaSnapshot *snap, uint32_t win)
 {
     const uint32_t n  = QCOM_CAM_AF_CELL_GRID;
-    const uint32_t cw = snap->af.roi.w_q16 / n, ch = snap->af.roi.h_q16 / n;
+    const uint32_t gx = snap->af.grid_w_q16 ? snap->af.grid_x_q16 : snap->af.roi.x_q16;
+    const uint32_t cw = (snap->af.grid_w_q16 ? snap->af.grid_w_q16 : snap->af.roi.w_q16) / n, ch = snap->af.roi.h_q16 / n;
     if (cw == 0U || ch == 0U) return 0ULL;
     const uint32_t fw = snap->frame_w_q16 ? snap->frame_w_q16 : 65536U, fh = snap->frame_h_q16 ? snap->frame_h_q16 : 65536U;
     const uint32_t x0 = (65536U - fw) / 2U + (uint32_t)((uint64_t)snap->af_win[win][0] * fw / 1000U);
@@ -1254,7 +1255,7 @@ static uint64_t af_window_sum(const FuxiH16MetaSnapshot *snap, uint32_t win)
         const uint32_t top = (cy0 > y0) ? cy0 : y0, bottom = (cy1 < y1) ? cy1 : y1;
         if (bottom <= top) continue;
         for (uint32_t c = 0U; c < n; c++) {
-            const uint32_t cx0 = snap->af.roi.x_q16 + c * cw, cx1 = cx0 + cw;
+            const uint32_t cx0 = gx + c * cw, cx1 = cx0 + cw;
             const uint32_t left = (cx0 > x0) ? cx0 : x0, right = (cx1 < x1) ? cx1 : x1;
             if (right <= left) continue;
             sum += snap->af.cell_sum[r * n + c] * (((uint64_t)(right - left) << 8) / cw) * (((uint64_t)(bottom - top) << 8) / ch) >> 16;

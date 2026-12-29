@@ -1338,6 +1338,8 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             const uint32_t caf_lut  = caf_bank ? QCOM_CAM_LUT_OFF_CAF_GRID1 : QCOM_CAM_LUT_OFF_CAF_GRID0;
             QcomCamIfe780Caf10Cfg caf_cfg;
             if (hw->caf_active && qcom_cam_ife780_caf10_layout(in_w, in_h, &s->af.roi, &caf_cfg) == 0) {
+                s->af.grid_x_q16 = (uint32_t)(((uint64_t)caf_cfg.h_offset << 16) / in_w);
+                s->af.grid_w_q16 = (uint32_t)(((uint64_t)caf_cfg.h_num * caf_cfg.rgn_width << 16) / in_w);
                 qcom_cam_ife780_pack_caf10_grid(&caf_cfg, hw->bufs.lut_va + (caf_lut / 4U));
                 caf_cfg.lut_bank      = caf_bank;
                 caf_cfg.grid_dmi_iova = hw->bufs.lut_iova + caf_lut;
