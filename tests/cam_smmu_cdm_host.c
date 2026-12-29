@@ -748,13 +748,13 @@ static void test_cdm21_engine_and_builder(void)
     assert((hw.regs[QCOM_CAM_CDM_IRQ_MASK(0U) / 4U] & QCOM_CAM_CDM_IRQ_BL_DONE) == 0U); /* Re-masked! */
     assert(hw.regs[QCOM_CAM_CDM_IRQ_STATUS(0U) / 4U] == 0U && hw.regs[QCOM_CAM_CDM_IRQ_STATUS(2U) / 4U] == 0U);
 
-    /* Pause & recover captures diagnostic snapshot and issues 0x7F reset */
+    /* Pause & recover captures diagnostic snapshot and resets the core and its four FIFOs (cam_hw_cdm_deinit) */
     hw.regs[QCOM_CAM_CDM_LAST_BAD_AHB_ADDR / 4U] = 0x00062040U;
     hw.regs[QCOM_CAM_CDM_ICL_STATUS / 4U]        = 0x00000001U;
     QcomCamCdmDiag diag;
     assert(qcom_cam_cdm_pause_and_recover(&eng, &diag) == 0);
     assert(diag.last_bad_ahb_addr == 0x00062040U && diag.icl_status == 1U);
-    assert(hw.last_rst == QCOM_CAM_CDM_RST_ALL);
+    assert(hw.last_rst == 0x79U);
     assert(hw.regs[QCOM_CAM_CDM_CORE_EN / 4U] == 1U);
 }
 

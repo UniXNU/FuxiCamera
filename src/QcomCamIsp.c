@@ -471,80 +471,6 @@ uint16_t qcom_cam_chromatix_ae_center_weight_q8(uint32_t row, uint32_t col)
     return kChromatixAeCenter16x16[row][col];
 }
 
-uint8_t qcom_cam_chromatix_ae_target_luma8(QcomCamSensorId id, uint32_t lux_idx, int high_contrast)
-{
-    const QcomCamAeFrameSaTable *tbl = &kChromatixAeFrameSa[sensor_idx(id)];
-    if (tbl->count == 0U) return 48U;
-    const uint32_t n = tbl->count;
-    if (lux_idx <= tbl->pts[0].lux_hi || n == 1U) {
-        return high_contrast ? tbl->pts[0].target_contrast : tbl->pts[0].target_flat;
-    }
-    if (lux_idx >= tbl->pts[n - 1U].lux_lo) {
-        return high_contrast ? tbl->pts[n - 1U].target_contrast : tbl->pts[n - 1U].target_flat;
-    }
-    for (uint32_t i = 0U; i < n; i++) {
-        const uint8_t vi = high_contrast ? tbl->pts[i].target_contrast : tbl->pts[i].target_flat;
-        if (lux_idx >= tbl->pts[i].lux_lo && lux_idx <= tbl->pts[i].lux_hi) {
-            return vi;
-        }
-        if (i + 1U < n && lux_idx > tbl->pts[i].lux_hi && lux_idx < tbl->pts[i + 1U].lux_lo) {
-            const uint8_t vn = high_contrast ? tbl->pts[i + 1U].target_contrast : tbl->pts[i + 1U].target_flat;
-            const uint32_t num = lux_idx - tbl->pts[i].lux_hi;
-            const uint32_t den = tbl->pts[i + 1U].lux_lo - tbl->pts[i].lux_hi;
-            const int32_t v = (int32_t)vi + (((int32_t)vn - (int32_t)vi) * (int32_t)num) / (int32_t)den;
-            return clamp_u8(v);
-        }
-    }
-    return tbl->pts[0].target_flat;
-}
-
-uint8_t qcom_cam_chromatix_ae_sat_upper8(QcomCamSensorId id, uint32_t lux_idx, uint32_t sat_ratio_q10)
-{
-    const QcomCamAeSatPrevTable *tbl = &kChromatixAeSatPrev[sensor_idx(id)];
-    if (tbl->count == 0U) return 180U;
-    uint32_t best = 0U;
-    uint32_t best_d = 0xFFFFFFFFU;
-    for (uint32_t i = 0U; i < tbl->count; i++) {
-        uint32_t d = 0U;
-        if (lux_idx < tbl->pts[i].lux_lo) d = tbl->pts[i].lux_lo - lux_idx;
-        else if (lux_idx > tbl->pts[i].lux_hi) d = lux_idx - tbl->pts[i].lux_hi;
-        if (d < best_d) {
-            best_d = d;
-            best = i;
-        }
-    }
-    const uint32_t ulo = tbl->pts[best].upper_lo;
-    const uint32_t uhi = tbl->pts[best].upper_hi;
-    /* Higher sat_ratio pulls bound from upper_hi down toward upper_lo (tighter highlight clamp) */
-    const uint32_t t = (sat_ratio_q10 > 256U) ? 256U : sat_ratio_q10;
-    const uint32_t ub = uhi - (((uhi - ulo) * t) >> 8);
-    return (uint8_t)clamp_u32(ub, 80U, 240U);
-}
-
-void qcom_cam_chromatix_ae_dark_floor(QcomCamSensorId id, uint32_t lux_idx,
-                                      uint16_t *out_floor_q4, uint8_t *out_ceil)
-{
-    const QcomCamAeDarkPrevTable *tbl = &kChromatixAeDarkPrev[sensor_idx(id)];
-    if (tbl->count == 0U) {
-        if (out_floor_q4) *out_floor_q4 = 104U;
-        if (out_ceil)     *out_ceil     = 70U;
-        return;
-    }
-    uint32_t best = 0U;
-    uint32_t best_d = 0xFFFFFFFFU;
-    for (uint32_t i = 0U; i < tbl->count; i++) {
-        uint32_t d = 0U;
-        if (lux_idx < tbl->pts[i].lux_lo) d = tbl->pts[i].lux_lo - lux_idx;
-        else if (lux_idx > tbl->pts[i].lux_hi) d = lux_idx - tbl->pts[i].lux_hi;
-        if (d < best_d) {
-            best_d = d;
-            best = i;
-        }
-    }
-    if (out_floor_q4) *out_floor_q4 = tbl->pts[best].dark_floor_q4;
-    if (out_ceil)     *out_ceil     = tbl->pts[best].target_ceil;
-}
-
 uint32_t qcom_cam_chromatix_ae_exp_knee_count(QcomCamSensorId id)
 {
     return kChromatixAeExpTable[sensor_idx(id)].count;
@@ -678,6 +604,46 @@ static TrigSel trig_select(const void *nodes, size_t stride, uint32_t count, int
 static inline uint32_t trig_lerp_u32(uint32_t a, uint32_t b, uint32_t w1_q16)
 {
     return (uint32_t)(((uint64_t)a * (65536U - w1_q16) + (uint64_t)b * w1_q16 + 32768ULL) >> 16);
+}
+
+/* ---- Exposure targets (aecxmeteringsceneanalyzer) ---- */
+
+/* Targets of the scene analyzers: the ranges of the tables apply alone, between two of them the value is interpolated. */
+
+uint8_t qcom_cam_chromatix_ae_target_luma8(QcomCamSensorId id, uint32_t lux_idx, int readout_2x)
+{
+    const QcomCamAeFrameSaTable *tbl = (readout_2x && id == QCOM_CAM_REAR_MAIN) ? &kChromatixAeFrameSa2x
+                                                                                : &kChromatixAeFrameSa[sensor_idx(id)];
+    const TrigSel t = trig_select(tbl->pts, sizeof(tbl->pts[0]), tbl->count, (int32_t)lux_idx, 0);
+    return (uint8_t)trig_lerp_u32(tbl->pts[t.i0].target, tbl->pts[t.i1].target, t.w1_q16);
+}
+
+uint8_t qcom_cam_chromatix_ae_sat_upper8(QcomCamSensorId id, uint32_t lux_idx, uint32_t sat_ratio_q10)
+{
+    const QcomCamAeSatPrevTable *tbl = &kChromatixAeSatPrev[sensor_idx(id)];
+    const TrigSel t = trig_select(tbl->pts, sizeof(tbl->pts[0]), tbl->count, (int32_t)lux_idx, 0);
+    const uint32_t ulo = trig_lerp_u32(tbl->pts[t.i0].upper_lo, tbl->pts[t.i1].upper_lo, t.w1_q16);
+    const uint32_t uhi = trig_lerp_u32(tbl->pts[t.i0].upper_hi, tbl->pts[t.i1].upper_hi, t.w1_q16);
+    /* Higher sat_ratio pulls bound from upper_hi down toward upper_lo (tighter highlight clamp) */
+    const uint32_t s = (sat_ratio_q10 > 256U) ? 256U : sat_ratio_q10;
+    return (uint8_t)clamp_u32(uhi - (((uhi - ulo) * s) >> 8), 80U, 240U);
+}
+
+uint32_t qcom_cam_chromatix_ae_sat_min_q8(QcomCamSensorId id, uint32_t lux_idx)
+{
+    const QcomCamAeSatMinPt *p = kChromatixAeSatMin[sensor_idx(id)];
+    const TrigSel t = trig_select(p, sizeof(p[0]), 4U, (int32_t)lux_idx, 0);
+    return trig_lerp_u32(p[t.i0].min_q8, p[t.i1].min_q8, t.w1_q16);
+}
+
+void qcom_cam_chromatix_ae_dark_floor(QcomCamSensorId id, uint32_t lux_idx,
+                                      uint16_t *out_floor_q4, uint8_t *out_ceil)
+{
+    const QcomCamAeDarkPrevTable *tbl = &kChromatixAeDarkPrev[sensor_idx(id)];
+    const TrigSel t = trig_select(tbl->pts, sizeof(tbl->pts[0]), tbl->count, (int32_t)lux_idx, 0);
+    const QcomCamAeDarkPrevPt *a = &tbl->pts[t.i0], *b = &tbl->pts[t.i1];
+    if (out_floor_q4) *out_floor_q4 = (uint16_t)trig_lerp_u32(a->dark_floor_q4, b->dark_floor_q4, t.w1_q16);
+    if (out_ceil)     *out_ceil     = (uint8_t)trig_lerp_u32(a->target_ceil, b->target_ceil, t.w1_q16);
 }
 
 /* ---- LSC 4.2.1: tuned mesh x golden module / this module ---- */
@@ -902,13 +868,12 @@ void qcom_cam_isp_ccm_q13(QcomCamSensorId id, QcomCamGamut gamut, uint32_t lux_i
 
 /* ---- Tone mapping of the automatic exposure (TMC141 of camera.qcom.so) ---- */
 
-/* Limit of the ADRC gain, the ratio of the safe to the short exposure (ShortAggSA). */
+/* Limit of the ADRC gain, the ratio of the safe to the short exposure. */
 uint32_t qcom_cam_isp_adrc_max_q8(QcomCamSensorId id, uint32_t lux_idx)
 {
-    const uint16_t *l = kToneAdrcLux[sensor_idx(id)];
-    if (lux_idx <= l[0]) return 1024U;
-    if (lux_idx >= l[1]) return 256U;
-    return 1024U - (768U * (lux_idx - l[0])) / ((uint32_t)l[1] - l[0]);
+    const QcomCamToneAdrcPt *p = kToneAdrcMax[sensor_idx(id)];
+    const TrigSel t = trig_select(p, sizeof(p[0]), 4U, (int32_t)lux_idx, 0);
+    return trig_lerp_u32(p[t.i0].max_q8, p[t.i1].max_q8, t.w1_q16);
 }
 
 /* Slope of the piecewise cubic at a knot between two segments (TMC141Interpolation::CalculatePCHIPCoefficient 0x14d0590),

@@ -24,8 +24,8 @@
 #define CHROMATIX_LTM_MAX_ENTRIES   12U
 #define CHROMATIX_TMC_MAX_ENTRIES   12U
 #define CHROMATIX_AE_FRAME_MAX_PTS   9U
-#define CHROMATIX_AE_SAT_MAX_PTS     6U
-#define CHROMATIX_AE_DARK_MAX_PTS    6U
+#define CHROMATIX_AE_SAT_MAX_PTS     10U
+#define CHROMATIX_AE_DARK_MAX_PTS    10U
 #define CHROMATIX_AE_EXP_MAX_KNEES   9U
 #define CHROMATIX_EV_TABLE_LEN      73U /* -6.0 .. +6.0 EV in 1/6-EV steps */
 
@@ -184,8 +184,7 @@ typedef struct QcomCamCcmAnchor {
 typedef struct QcomCamAeFrameSaPt {
     uint16_t lux_lo;
     uint16_t lux_hi;
-    uint8_t  target_flat;
-    uint8_t  target_contrast;
+    uint16_t target;
 } QcomCamAeFrameSaPt;
 
 typedef struct QcomCamAeFrameSaTable {
@@ -821,65 +820,84 @@ static const uint16_t kChromatixAeCenter16x16[16][16] QCOM_CAM_RO_DATA = {
     {  26U,  26U,  28U,  29U,  32U,  34U,  35U,  36U,  36U,  35U,  34U,  32U,  29U,  28U,  26U,  26U },
 };
 
-/* 20. Lux-adaptive AE target luma (FrameSA*, 0..255 linear Bayer luma) */
+/* 20. Target of the frame luma by illumination (FrameSA_Target of aecxmeteringsceneanalyzer, 0..255 linear). The second
+ * trigger of the rear cameras is the zoom ratio (QCZoomRatioSA); the ranges are those of the zoom at which the camera reads
+ * its whole field. On the front camera it is a statistic the driver does not have; the values are those of its range at 0. */
 static const QcomCamAeFrameSaTable kChromatixAeFrameSa[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
-    /* QCOM_CAM_REAR_MAIN: IMX800 (FrameSA_WideDefault1124) */
+    /* QCOM_CAM_REAR_MAIN: IMX800 (FrameSA_WideDefault1124, zoom up to 1.5) */
     { 9U, {
-        {    0U,   70U,  54U,  46U },
-        {   80U,  125U,  50U,  40U },
-        {  180U,  250U,  49U,  36U },
-        {  255U,  290U,  49U,  34U },
-        {  315U,  343U,  45U,  34U },
-        {  345U,  355U,  42U,  33U },
-        {  375U,  415U,  38U,  32U },
-        {  455U,  495U,  32U,  31U },
-        {  525U, 1000U,  20U,  20U },
+        {    0U,   70U,  54U },
+        {   80U,  125U,  50U },
+        {  180U,  250U,  49U },
+        {  255U,  290U,  49U },
+        {  315U,  343U,  45U },
+        {  345U,  355U,  42U },
+        {  375U,  415U,  38U },
+        {  455U,  495U,  32U },
+        {  525U, 1000U,  20U },
     } },
     /* QCOM_CAM_FRONT: OV32C (FrameSA) */
     { 7U, {
-        {    0U,  140U,  75U,  55U },
-        {  160U,  240U,  73U,  53U },
-        {  260U,  320U,  66U,  45U },
-        {  340U,  360U,  60U,  45U },
-        {  380U,  415U,  53U,  40U },
-        {  430U,  450U,  50U,  40U },
-        {  460U,  900U,  40U,  35U },
+        {    0U,  140U,  75U },
+        {  160U,  240U,  73U },
+        {  260U,  320U,  66U },
+        {  340U,  360U,  60U },
+        {  380U,  415U,  53U },
+        {  430U,  450U,  50U },
+        {  460U,  900U,  40U },
     } },
     /* QCOM_CAM_REAR_ULTRA: OV13B10 (FrameSA_DC_221117_1441) */
     { 8U, {
-        {    0U,   70U,  60U,  60U },
-        {   80U,  175U,  59U,  59U },
-        {  180U,  230U,  58U,  58U },
-        {  260U,  310U,  53U,  53U },
-        {  320U,  370U,  48U,  48U },
-        {  380U,  430U,  45U,  45U },
-        {  440U,  530U,  42U,  42U },
-        {  580U, 1000U,  35U,  35U },
+        {    0U,   70U,  60U },
+        {   80U,  175U,  59U },
+        {  180U,  230U,  58U },
+        {  260U,  310U,  53U },
+        {  320U,  370U,  48U },
+        {  380U,  430U,  45U },
+        {  440U,  530U,  42U },
+        {  580U, 1000U,  35U },
     } },
-    /* QCOM_CAM_REAR_TELE: S5K3K1 (FrameSA_PDM0_1111OTA1) */
+    /* QCOM_CAM_REAR_TELE: S5K3K1 (FrameSA_PDM0_1111OTA1, zoom up to 4.9) */
     { 9U, {
-        {    0U,   93U,  50U,  40U },
-        {  103U,  133U,  50U,  40U },
-        {  188U,  258U,  52U,  43U },
-        {  263U,  293U,  52U,  40U },
-        {  323U,  351U,  50U,  33U },
-        {  353U,  363U,  50U,  25U },
-        {  383U,  423U,  48U,  20U },
-        {  463U,  503U,  35U,  15U },
-        {  533U, 1000U,  25U,  15U },
+        {    0U,   93U,  50U },
+        {  103U,  133U,  50U },
+        {  188U,  258U,  52U },
+        {  263U,  293U,  52U },
+        {  323U,  351U,  50U },
+        {  353U,  363U,  50U },
+        {  383U,  423U,  48U },
+        {  463U,  503U,  35U },
+        {  533U, 1000U,  25U },
     } },
 };
+
+/* The same for the 2x readout of IMX800 (zoom 2 to 3.5) */
+static const QcomCamAeFrameSaTable kChromatixAeFrameSa2x QCOM_CAM_RO_DATA = { 9U, {
+    {    0U,   85U,  53U },
+    {   95U,  125U,  48U },
+    {  180U,  250U,  48U },
+    {  255U,  290U,  49U },
+    {  315U,  343U,  45U },
+    {  345U,  355U,  44U },
+    {  375U,  415U,  40U },
+    {  455U,  495U,  30U },
+    {  525U, 1000U,  20U },
+} };
 
 /* 21. Highlight-protection upper luma bounds (SatPrevSA, 0..255 linear scale) */
 static const QcomCamAeSatPrevTable kChromatixAeSatPrev[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
     /* QCOM_CAM_REAR_MAIN: IMX800 */
-    { 6U, {
+    { 10U, {
         {    0U,   80U, 150U, 185U },
         {   90U,  100U, 120U, 185U },
         {  110U,  153U, 130U, 185U },
         {  170U,  195U, 130U, 190U },
         {  220U,  235U, 120U, 190U },
         {  245U,  260U, 130U, 210U },
+        {  270U,  300U, 150U, 180U },
+        {  315U,  330U, 155U, 160U },
+        {  370U,  435U, 160U, 160U },
+        {  525U, 1000U, 150U, 150U },
     } },
     /* QCOM_CAM_FRONT: OV32C */
     { 6U, {
@@ -891,35 +909,61 @@ static const QcomCamAeSatPrevTable kChromatixAeSatPrev[QCOM_CAM_SENSOR_COUNT] QC
         {  415U,  455U, 105U, 105U },
     } },
     /* QCOM_CAM_REAR_ULTRA: OV13B10 */
-    { 6U, {
+    { 10U, {
         {    0U,   85U, 150U, 180U },
         {   95U,  105U, 110U, 180U },
         {  115U,  160U, 100U, 170U },
         {  180U,  200U, 120U, 180U },
         {  230U,  240U, 120U, 180U },
         {  250U,  265U, 126U, 200U },
+        {  280U,  290U, 165U, 180U },
+        {  320U,  340U, 160U, 160U },
+        {  395U,  440U, 160U, 160U },
+        {  530U, 1000U, 150U, 150U },
     } },
     /* QCOM_CAM_REAR_TELE: S5K3K1 */
-    { 6U, {
+    { 10U, {
         {    0U,   88U, 160U, 180U },
         {   98U,  108U, 125U, 180U },
         {  118U,  163U, 118U, 170U },
         {  183U,  203U, 120U, 195U },
         {  233U,  243U, 120U, 180U },
         {  253U,  268U, 126U, 200U },
+        {  283U,  293U, 165U, 180U },
+        {  323U,  398U, 160U, 160U },
+        {  418U,  443U, 130U, 130U },
+        {  533U, 1000U, 120U, 120U },
     } },
+};
+
+/* Smallest highlight ratio to the frame target (AdjRatioStart of SatPrevSA) */
+typedef struct QcomCamAeSatMinPt {
+    uint16_t lux_lo;
+    uint16_t lux_hi;
+    uint16_t min_q8;
+} QcomCamAeSatMinPt;
+
+static const QcomCamAeSatMinPt kChromatixAeSatMin[QCOM_CAM_SENSOR_COUNT][4] QCOM_CAM_RO_DATA = {
+    [QCOM_CAM_REAR_MAIN]  = { { 0U, 75U, 77U }, { 85U, 415U, 77U }, { 435U, 515U, 141U }, { 535U, 1000U, 115U } },
+    [QCOM_CAM_FRONT]      = { { 0U, 220U, 205U }, { 240U, 460U, 166U }, { 480U, 560U, 141U }, { 580U, 1000U, 115U } },
+    [QCOM_CAM_REAR_ULTRA] = { { 0U, 80U, 77U }, { 90U, 420U, 77U }, { 440U, 520U, 141U }, { 540U, 1000U, 115U } },
+    [QCOM_CAM_REAR_TELE]  = { { 0U, 83U, 77U }, { 93U, 423U, 77U }, { 443U, 523U, 141U }, { 543U, 1000U, 115U } },
 };
 
 /* 22. Dark-region shadow floor guard (DarkPrevSA, floor in Q4 linear 0..255) */
 static const QcomCamAeDarkPrevTable kChromatixAeDarkPrev[QCOM_CAM_SENSOR_COUNT] QCOM_CAM_RO_DATA = {
     /* QCOM_CAM_REAR_MAIN: IMX800 */
-    { 6U, {
+    { 10U, {
         {    0U,   70U, 115U,  70U, 0U },
         {   85U,  130U, 104U,  70U, 0U },
         {  145U,  165U, 104U,  70U, 0U },
         {  183U,  195U,  99U,  70U, 0U },
         {  215U,  240U,  96U,  70U, 0U },
         {  255U,  265U,  96U,  70U, 0U },
+        {  285U,  320U,  88U,  70U, 0U },
+        {  360U,  405U,  56U,  70U, 0U },
+        {  425U,  455U,  48U,  70U, 0U },
+        {  485U, 1000U,  48U,  70U, 0U },
     } },
     /* QCOM_CAM_FRONT: OV32C */
     { 6U, {
@@ -931,22 +975,30 @@ static const QcomCamAeDarkPrevTable kChromatixAeDarkPrev[QCOM_CAM_SENSOR_COUNT] 
         {  475U,  505U,  48U,  27U, 0U },
     } },
     /* QCOM_CAM_REAR_ULTRA: OV13B10 */
-    { 6U, {
+    { 10U, {
         {    0U,   80U, 120U,  70U, 0U },
         {   90U,  130U, 128U,  70U, 0U },
         {  150U,  170U, 115U,  70U, 0U },
         {  188U,  200U, 112U,  70U, 0U },
         {  220U,  240U,  96U,  70U, 0U },
         {  260U,  270U, 104U,  70U, 0U },
+        {  290U,  350U,  80U,  70U, 0U },
+        {  380U,  410U,  56U,  70U, 0U },
+        {  430U,  460U,  48U,  70U, 0U },
+        {  490U, 1000U,  48U,  70U, 0U },
     } },
     /* QCOM_CAM_REAR_TELE: S5K3K1 */
-    { 6U, {
+    { 10U, {
         {    0U,   83U, 112U,  70U, 0U },
         {   93U,  133U, 112U,  70U, 0U },
         {  153U,  173U, 104U,  70U, 0U },
         {  191U,  203U,  96U,  70U, 0U },
         {  223U,  243U,  96U,  70U, 0U },
         {  263U,  273U, 104U,  70U, 0U },
+        {  293U,  353U,  88U,  70U, 0U },
+        {  383U,  413U,  56U,  70U, 0U },
+        {  433U,  463U,  48U,  70U, 0U },
+        {  493U, 1000U,  48U,  70U, 0U },
     } },
 };
 

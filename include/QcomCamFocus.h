@@ -368,6 +368,9 @@ typedef struct QcomCamAeDecision {
     uint32_t measured_luma8;   /* Weighted measured linear luma (0..255) */
 } QcomCamAeDecision;
 
+/* Luma at which the exposure gives the illumination index (LuxSA_Target) */
+#define QCOM_CAM_AE_LUX_TARGET  50U
+
 /* Unified single-master N+2 hardware AE + Chromatix anti-banding controller */
 typedef struct QcomCamAeState {
     QcomCamSensorId        sensor_id;
