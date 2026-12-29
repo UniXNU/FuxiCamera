@@ -243,7 +243,7 @@ typedef struct QcomCamEepromCal {
     uint16_t      af_macro_dac;      /* Calibrated macro DAC (0..vcm_dac_max) */
     uint8_t       af_point_cnt;      /* Distance points of the module, 0 when the block does not hold them */
     uint8_t       af_pad;
-    uint16_t      af_point_dist[FUXI_EEPROM_AF_POINTS]; /* BE16 @ 0x2B + 4n, in the unit of the module maker */
+    uint16_t      af_point_dist[FUXI_EEPROM_AF_POINTS]; /* BE16 @ 0x2B + 4n, cm */
     uint16_t      af_point_dac[FUXI_EEPROM_AF_POINTS];  /* BE16 @ 0x2D + 4n */
     uint16_t      awb_rg_q10;        /* Module D50 R/G * 1024 (BE16 @ 0x4B) */
     uint16_t      awb_bg_q10;        /* Module D50 B/G * 1024 (BE16 @ 0x4D) */
@@ -486,6 +486,8 @@ typedef struct QcomCamAfState {
     uint16_t          max_dac;             /* Honoring macroMargin */
     uint16_t          inf_dac;
     uint16_t          macro_dac;
+    uint16_t          inf_cm;              /* Distance in focus at inf_dac and macro_dac, 0 without factory points */
+    uint16_t          macro_cm;
     uint16_t          cur_dac;
     uint16_t          best_dac;
     uint16_t          sweep_start;
@@ -508,6 +510,9 @@ typedef struct QcomCamAfState {
     QcomCamPdafResult last_pdaf;
     uint64_t          cell_sum[QCOM_CAM_AF_CELL_GRID * QCOM_CAM_AF_CELL_GRID]; /* Sharpness sum per cell of the region */
 } QcomCamAfState;
+
+/* Distance in focus at a lens position in cm Q8, 0 when the module has no factory points */
+uint32_t qcom_cam_af_distance_cm_q8(const QcomCamAfState *af, uint16_t dac);
 
 /* ---- AK7314 Closed-Loop Hall VCM API (Wide IMX800 & Tele S5K3K1) ---- */
 int      qcom_cam_sensor_has_vcm(QcomCamSensorId id);

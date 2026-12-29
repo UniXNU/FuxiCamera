@@ -95,9 +95,9 @@ extern "C" {
 #define IFE780_CORE_CFG0_NON_R2PD_MASK     0x00000000U   /* Verified 0x00000000 on live Xiaomi 13 SM8550 */
 #define IFE780_CORE_CFG1_LIVE_DEF          0x00000011U   /* Verified 0x00000011 on live Xiaomi 13 SM8550 */
 #define IFE780_BAYER_HW_RGGB               0U
-#define IFE780_BAYER_HW_GRBG               1U
+#define IFE780_BAYER_HW_GRBG               1U      /* S5K3K1 */
 #define IFE780_BAYER_HW_BGGR               2U      /* IMX800, OV13B10, OV32C */
-#define IFE780_BAYER_HW_GBRG               3U      /* S5K3K1 */
+#define IFE780_BAYER_HW_GBRG               3U
 
 /* =========================================================================
  * 3. Full IFE 780 BUS_WR (+0x0C00) & ALL 27 Write Masters (WM[0..26])

@@ -3140,6 +3140,17 @@ static uint16_t af_clamp_dac(const QcomCamAfState *af, int32_t v)
     return (uint16_t)v;
 }
 
+uint32_t qcom_cam_af_distance_cm_q8(const QcomCamAfState *af, uint16_t dac)
+{
+    if (!af || af->macro_cm == 0U || af->inf_cm <= af->macro_cm || af->macro_dac <= af->inf_dac) return 0U;
+    /* The lens travel is proportional to 1 / distance. Reciprocals in Q24 per cm. */
+    const int64_t far_q24  = (1 << 24) / (int64_t)af->inf_cm;
+    const int64_t near_q24 = (1 << 24) / (int64_t)af->macro_cm;
+    int64_t r = far_q24 + (near_q24 - far_q24) * ((int64_t)dac - af->inf_dac) / ((int64_t)af->macro_dac - af->inf_dac);
+    if (r < far_q24) r = far_q24;
+    return (uint32_t)(((int64_t)256 << 24) / r);
+}
+
 void qcom_cam_af_init(QcomCamAfState *af, QcomCamSensorId id, const QcomCamEepromCal *cal)
 {
     if (!af) return;
@@ -3157,6 +3168,10 @@ void qcom_cam_af_init(QcomCamAfState *af, QcomCamSensorId id, const QcomCamEepro
     if (cal && cal->af_valid && cal->af_macro_dac > cal->af_inf_dac) {
         af->inf_dac   = cal->af_inf_dac;
         af->macro_dac = cal->af_macro_dac;
+        for (uint32_t i = 0U; i < cal->af_point_cnt && i < FUXI_EEPROM_AF_POINTS; i++) {
+            if (cal->af_point_dac[i] == af->inf_dac)   af->inf_cm   = cal->af_point_dist[i];
+            if (cal->af_point_dac[i] == af->macro_dac) af->macro_cm = cal->af_point_dist[i];
+        }
     } else {
         const uint16_t scale = (af->vcm_data_bits == 12U) ? 4U : 1U;
         af->inf_dac   = (uint16_t)(FUXI_VCM_DEFAULT_INF_DAC * scale);

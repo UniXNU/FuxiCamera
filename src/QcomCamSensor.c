@@ -158,7 +158,9 @@ static const QcomCamSensorDesc kFuxiSensors[QCOM_CAM_SENSOR_COUNT] = {
         .raw_height        = S5K3K1_RAW_HEIGHT,
         .raw_stride        = S5K3K1_RAW_STRIDE,
         .raw_bytes         = S5K3K1_RAW_BYTES,
-        .bayer_fmt         = QCOM_CAM_BAYER_GBRG,
+        /* colorFilterArrangement 2 in all modes of com.qti.sensormodule.fuxi_semco_s5k3k1_tele, 0 (BGGR) for the
+         * IMX800 and OV13B10; camera.qcom.so 0x815150 maps 2 to IFE pattern 1 */
+        .bayer_fmt         = QCOM_CAM_BAYER_GRBG,
         .chip_id_reg       = 0x0000U,
         .chip_id_reg_bytes = 2U,
         .chip_id_val_bytes = 2U,
