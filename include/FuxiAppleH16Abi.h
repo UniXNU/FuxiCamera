@@ -120,7 +120,9 @@ extern "C" {
 #define FUXI_H16_F32_2_83                0x40351EB8U /* 2.83f  Front focal length, mm */
 #define FUXI_H16_F32_1_906               0x3FF3F7CFU /* 1.906f Ultrawide focal length, mm */
 #define FUXI_H16_F32_7_06                0x40E1EB85U /* 7.06f  Tele focal length, mm */
-#define FUXI_H16_F32_1_12                0x3F8F5C29U /* 1.12f  OV13B10 pixel pitch, um */
+#define FUXI_H16_F32_PIXEL_WIDE          0x3FF83E10U /* 8192 pixels of 1.0 um on 4224 */
+#define FUXI_H16_F32_PIXEL_ULTRA         0x3F87C1F0U /* 4000 pixels of 1.12 um on 4224 */
+#define FUXI_H16_F32_PIXEL_TELE          0x3F5D1746U /* 3648 pixels of 1.0 um on 4224 */
 #define FUXI_H16_F32_0_702               0x3F33B646U /* 0.702f OV32C pixel pitch, um */
 
 /* Exact V57AP ANST / SemanticMask version word at 0x010d +0x13c:
@@ -758,6 +760,7 @@ typedef struct FuxiH16MetaSnapshot {
     uint16_t              frame_height;
     uint32_t              frame_w_q16;      /* part of the raw image that is the frame of the format, centred */
     uint32_t              frame_h_q16;
+    int32_t               pinhole_f_q16;    /* focal length of this readout in mm Q16.16 at the reported pixel size */
     uint16_t              crop[4];          /* part of the frame in the output: x, y, w, h */
     uint16_t              sec_width;        /* second scaler output, 0 = none */
     uint16_t              sec_height;
