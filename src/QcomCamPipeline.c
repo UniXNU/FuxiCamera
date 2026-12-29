@@ -737,12 +737,12 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
 
     uint32_t vid_w = ((dbgf & QCOM_CAM_DBG_VID_1080P) != 0U && in_w >= 1920U) ? 1920U : in_w;
     uint32_t vid_h = ((dbgf & QCOM_CAM_DBG_VID_1080P) != 0U && in_h >= 1080U) ? 1080U : in_h;
-    /* Official Xiaomi 13 R33 Path A (IFE -> UBWC TP10 -> IPE 3-pass) uses 4000x3000 (DS4=1000x750,
-     * DS16=250x188, UBWC split_out=1920 tile-aligned) for IMX800 4096x3072 full-res Dual-IFE so IPE
-     * matches official R33 striping 1:1 while cleanly exceeding iOS 27's 2304x1650 viewfinder. */
-    if (is_path_a && (dbgf & QCOM_CAM_DBG_VID_1080P) == 0U && in_w == 4096U && in_h == 3072U) {
-        vid_w = 4000U;
-        vid_h = 3000U;
+    /* The IPE reads DS16 in PD10 groups of 10 pixels. Every official capture has a width of 1920, 3840 or
+     * 4000 here (IMX800 4096x3072 -> 4000x3000), so DS16 is 120, 240 or 250 wide. Scale the whole field of
+     * view down to the next multiple of 160; the IPE hangs on 3264 (OV32C, DS16 204). */
+    if (is_path_a && (dbgf & QCOM_CAM_DBG_VID_1080P) == 0U && in_w >= 640U && (in_w % 160U) != 0U) {
+        vid_w = in_w - (in_w % 160U);
+        vid_h = (((in_h * vid_w) + in_w / 2U) / in_w) & ~1U;
     }
     uint32_t disp_w = in_w;
     uint32_t disp_h = in_h;
@@ -1665,6 +1665,17 @@ static int pipeline_submit_ipe_frame(QcomCamPipeline *p, uint32_t idx, uint32_t 
         wcfg.fy_vpx_q16    = (uint32_t)((f_q16 * wcfg.in_w * QCOM_CAM_ICA_VIRT_H) / ((uint64_t)wcfg.in_h * QCOM_CAM_ICA_VIRT_W));
     }
     wcfg.eis_scale_q16 = hw->eis_enabled ? 58982U : 65536U; /* 0.90x EIS crop margin or 1.0x */
+    /* iOS sizes the surfaces for its own sensor: 2304x1650 for 4224x3024, 2112x2112 for the square front
+     * sensor. Use the centre of the image with the shape of the surface. */
+    {
+        const int turned       = (wcfg.roll_deg == 90U || wcfg.roll_deg == 270U);
+        const uint64_t src_w   = turned ? wcfg.in_h : wcfg.in_w;
+        const uint64_t src_h   = turned ? wcfg.in_w : wcfg.in_h;
+        const uint64_t out_x_h = (uint64_t)target->width * src_h;
+        const uint64_t src_x_h = src_w * (uint64_t)target->height;
+        wcfg.crop_x_q16 = (out_x_h < src_x_h) ? (uint32_t)((out_x_h << 16) / src_x_h) : 65536U;
+        wcfg.crop_y_q16 = (out_x_h > src_x_h) ? (uint32_t)((src_x_h << 16) / out_x_h) : 65536U;
+    }
 
     /* SOF of the frame in this TP10 slot. By now the CSID may have latched the next one. */
     uint64_t sof_ticks = use_bps_tp10 ? 0ULL : hw->tp10_sof[tp10_slot % QCOM_CAM_TP10_SOF_SLOTS];

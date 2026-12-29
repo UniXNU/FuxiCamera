@@ -468,6 +468,8 @@ typedef struct QcomCamIcaWarpCfg {
     uint32_t inv_f_vpx_q24;   /* Reciprocal (1 / f_vpx) in Q24 */
     uint32_t fy_vpx_q16;      /* Vertical focal length in virtual px, Q16; 0 = f_vpx_q16 (4:3 input) */
     uint32_t eis_scale_q16;   /* Crop zoom factor: (1 - margin) in Q16 (65536 = 1.0x) */
+    uint32_t crop_x_q16;      /* Used part of the output frame width and height, Q16; 0 = all. Keeps the */
+    uint32_t crop_y_q16;      /* scale equal in both directions when input and output differ in shape */
     int32_t  ldc_k1_q20;      /* Brown-Conrady radial k1 (Q20) */
     int32_t  ldc_k2_q20;      /* Brown-Conrady radial k2 (Q20) */
     int32_t  ldc_p1_q20;      /* Brown-Conrady tangential p1 (Q20) */

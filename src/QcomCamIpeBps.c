@@ -617,6 +617,10 @@ int qcom_cam_ica411_build_grid(const QcomCamIcaWarpCfg *cfg,
     const int has_ldc = (cfg->ldc_k1_q20 != 0 || cfg->ldc_k2_q20 != 0 ||
                          cfg->ldc_p1_q20 != 0 || cfg->ldc_p2_q20 != 0) ? 1 : 0;
     const uint32_t scale_q16 = (cfg->eis_scale_q16 == 0U) ? 65536U : cfg->eis_scale_q16;
+    const uint32_t crop_x    = (cfg->crop_x_q16 == 0U) ? 65536U : cfg->crop_x_q16;
+    const uint32_t crop_y    = (cfg->crop_y_q16 == 0U) ? 65536U : cfg->crop_y_q16;
+    const uint32_t scale_x   = (uint32_t)(((uint64_t)scale_q16 * crop_x) >> 16);
+    const uint32_t scale_y   = (uint32_t)(((uint64_t)scale_q16 * crop_y) >> 16);
     const uint32_t f_vpx_q16 = (cfg->f_vpx_q16 == 0U) ? (4096U << 16) : cfg->f_vpx_q16;
     const uint32_t inv_f_q24 = (cfg->inv_f_vpx_q24 == 0U)
                                    ? (uint32_t)((1ULL << 40) / (uint64_t)f_vpx_q16)
@@ -649,12 +653,12 @@ int qcom_cam_ica411_build_grid(const QcomCamIcaWarpCfg *cfg,
             }
 
             /* Step 1: EIS crop margin scale + Front H-mirror + 90/180/270 sensor mounting roll */
-            int32_t ux = (scale_q16 == 65536U)
+            int32_t ux = (scale_x == 65536U)
                              ? vx_out
-                             : ipe_rshift_round((int64_t)vx_out * (int64_t)scale_q16, 16U);
-            int32_t uy = (scale_q16 == 65536U)
+                             : ipe_rshift_round((int64_t)vx_out * (int64_t)scale_x, 16U);
+            int32_t uy = (scale_y == 65536U)
                              ? vy_out
-                             : ipe_rshift_round((int64_t)vy_out * (int64_t)scale_q16, 16U);
+                             : ipe_rshift_round((int64_t)vy_out * (int64_t)scale_y, 16U);
             if (cfg->h_mirror) ux = -ux;
 
             int32_t sx, sy;
