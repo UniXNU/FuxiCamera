@@ -5510,9 +5510,18 @@ static const uint16_t kToneLtm[407][2][65] QCOM_CAM_RO_DATA = {
     } },
 };
 
-/* Limit of the ADRC gain by illumination: 4 up to the first value, 1 from the second (ShortAggSA of aecxmeteringsceneanalyzer) */
-static const uint16_t kToneAdrcLux[QCOM_CAM_SENSOR_COUNT][2] QCOM_CAM_RO_DATA = {
-    [QCOM_CAM_REAR_MAIN] = { 335U, 355U }, [QCOM_CAM_FRONT] = { 380U, 400U }, [QCOM_CAM_REAR_ULTRA] = { 340U, 360U }, [QCOM_CAM_REAR_TELE] = { 343U, 363U }
+/* Limit of the ADRC gain by illumination (ADRCLuxFaceCap of ADRCCapSA without a face, taken by ADRCGain of ShortAggSA) */
+typedef struct QcomCamToneAdrcPt {
+    uint16_t lux_lo;
+    uint16_t lux_hi;
+    uint16_t max_q8;
+} QcomCamToneAdrcPt;
+
+static const QcomCamToneAdrcPt kToneAdrcMax[QCOM_CAM_SENSOR_COUNT][4] QCOM_CAM_RO_DATA = {
+    [QCOM_CAM_REAR_MAIN]  = { { 0U, 275U, 1152U }, { 295U, 325U, 1024U }, { 390U, 415U, 640U }, { 495U, 1000U, 256U } },
+    [QCOM_CAM_FRONT]      = { { 0U, 340U, 8192U }, { 360U, 380U, 3840U }, { 400U, 1000U, 256U }, { 1001U, 1001U, 256U } },
+    [QCOM_CAM_REAR_ULTRA] = { { 0U, 280U, 1152U }, { 300U, 330U, 1024U }, { 400U, 430U, 768U }, { 500U, 1000U, 256U } },
+    [QCOM_CAM_REAR_TELE]  = { { 0U, 283U, 1024U }, { 303U, 313U, 717U }, { 383U, 433U, 256U }, { 503U, 1000U, 256U } },
 };
 
 #endif /* QCOM_CAM_TONE_TABLES_H */
