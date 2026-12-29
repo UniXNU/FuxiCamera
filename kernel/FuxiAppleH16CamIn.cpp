@@ -4437,7 +4437,7 @@ extern "C" int fuxi_apple_h16_dbg_cmd(const char *cmd, char *out, uint32_t cap) 
         const uint32_t start = wr - cnt;
         int pos = snprintf(out, cap, "cisp_wr=%u\n", wr);
         for (uint32_t i = 0U; i < cnt && pos + 110 < static_cast<int>(cap); ++i) {
-            const uint32_t idx = (start + i) % kH16DbgCispCap;
+            const uint32_t idx = (start + cnt - 1U - i) % kH16DbgCispCap; /* newest first: the reply is limited */
             const H16DbgCispRec &d = gH16DbgCisp[idx];
             pos += snprintf(out + pos, cap - static_cast<uint32_t>(pos),
                             "%#06x%s sz=%u ch=%u rc=%#x w=%x,%x,%x,%x r=%x,%x,%x,%x\n",
