@@ -767,7 +767,7 @@ static void test_79_slot_meta_and_diag_ring(void)
     assert(rd16(s2, 0x0004U) == 512U);
     assert(rd16(s2, 0x0008U) == 256U);
     assert(rd32(s2, 0x0024U) == 500U);
-    assert(rdi16(s2, 0x024CU) == 128);
+    assert(rd16(s2, 0x024CU) == 362U); /* +0.5 EV as a Q8 ratio */
     assert(rd32(s2, 0x0690U) == 1U); /* AELocked */
     assert(rd32(s2, 0x1484U) == 320U); /* Exact V57AP ispDGain offset! */
 
