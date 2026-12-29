@@ -7,6 +7,8 @@
  */
 #include "QcomCamIpeBps.h"
 #include "QcomCamIpeIqTables.h"
+#include "QcomCamIpeIqNodes.h"
+#include <string.h>
 
 /* ============================================================================
  * Read-Only Hardware Tables (QCOM_CAM_RO_DATA -> __DATA,__firmware on iOS KERNEL)
@@ -1064,6 +1066,141 @@ int qcom_cam_ipe_emit_iq_cdm(QcomCamCdmBuf *buf, const QcomCamIpeIqParams *param
     }
 
     return 0;
+}
+
+/* ============================================================================
+ * 2b. Official IQ settings by node
+ *
+ * The camera library interpolates the tuning data linearly between trigger regions and converts the
+ * result to registers. The tables hold its output at fixed nodes; the nearest node is used.
+ * ============================================================================ */
+
+uint32_t qcom_cam_iq_gain_node(uint32_t gain_q8)
+{
+    /* 256 * 2^((k + 0.5) / 4): upper limit of node k */
+    static const uint32_t kLimit[24] QCOM_CAM_RO_DATA = {
+        279U, 332U, 395U, 470U, 558U, 664U, 790U, 939U, 1117U, 1328U, 1579U, 1878U,
+        2233U, 2656U, 3158U, 3756U, 4467U, 5312U, 6317U, 7512U, 8933U, 10624U, 12634U, 15024U,
+    };
+    uint32_t k = 0U;
+    while (k < 24U && gain_q8 > kLimit[k]) k++;
+    return k;
+}
+
+uint32_t qcom_cam_ipe_iq_lux_node(uint32_t lux_idx)
+{
+    const uint32_t n = (lux_idx + 10U) / 20U;
+    return (n > 25U) ? 25U : n;
+}
+
+uint32_t qcom_cam_ipe_iq_2dlut_node(uint32_t lux_idx, uint32_t cct_k)
+{
+    const uint32_t c = ipe_clamp_u32(cct_k, 2000U, 7500U);
+    return qcom_cam_ipe_iq_lux_node(lux_idx) * 12U + (c - 2000U + 250U) / 500U;
+}
+
+uint32_t qcom_cam_iq_table_copy(const QcomCamIqTable *t, uint32_t node, uint32_t *dst, uint32_t cap_words)
+{
+    if (!t || !t->base || !dst || t->words > cap_words) return 0U;
+    memcpy(dst, t->base, (size_t)t->words * 4U);
+    if (t->vars != 0U) {
+        const uint32_t *row = &t->rows[(uint32_t)t->node[node] * t->vars];
+        for (uint32_t i = 0U; i < t->vars; i++) dst[t->var[i]] = row[i];
+    }
+    return t->words;
+}
+
+uint32_t qcom_cam_ipe_iq_copy(QcomCamSensorId sensor_id, QcomCamIpeIqTableId id, uint32_t node,
+                              uint32_t *dst, uint32_t cap_words)
+{
+    if ((uint32_t)sensor_id >= QCOM_CAM_SENSOR_COUNT || (uint32_t)id >= QCOM_CAM_IPE_IQ_TABLE_COUNT) return 0U;
+    return qcom_cam_iq_table_copy(&kIpeIqNodes[sensor_id][id], node, dst, cap_words);
+}
+
+/* Radius scale of ASF35 and the stripes: the squared half diagonal maps to 18 bits. Equal to the captured
+ * striping words 0x2e0008 (1920x1440), 0x37000a (3840x2160) and 0x2a000a (4000x3000). */
+void qcom_cam_ipe_radius_scale(uint32_t w, uint32_t h, uint32_t *out_scale, uint32_t *out_shift)
+{
+    const uint32_t r2 = (w / 2U) * (w / 2U) + (h / 2U) * (h / 2U);
+    uint32_t shift = 0U;
+    while ((r2 >> shift) >= 8192U) shift++;
+    *out_shift = shift;
+    *out_scale = (r2 != 0U) ? (uint32_t)(((uint64_t)262144U << shift) / r2) : 0U;
+}
+
+/* Registers of ASF35 that depend on the image size: centre, RNR anchors, radius scale, squared half diagonal.
+ * asf_regs is the CDM block that starts with the 0x11c68 header; 0x11cd4 is word 30. */
+void qcom_cam_ipe_asf_geometry(QcomCamSensorId sensor_id, uint32_t w, uint32_t h, uint32_t *asf_regs)
+{
+    const uint32_t sid = ((uint32_t)sensor_id < QCOM_CAM_SENSOR_COUNT) ? (uint32_t)sensor_id : 0U;
+    const uint32_t r2  = (w / 2U) * (w / 2U) + (h / 2U) * (h / 2U);
+    uint32_t scale = 0U, shift = 0U;
+    qcom_cam_ipe_radius_scale(w, h, &scale, &shift);
+    asf_regs[30] = (((0U - (h / 2U)) & 0x3FFFU) << 16) | ((0U - (w / 2U)) & 0x3FFFU);
+    for (uint32_t i = 0U; i < 3U; i++) {
+        asf_regs[31U + i] = (uint32_t)(((uint64_t)r2 * kIpeAsfAnchorQ20[sid][i]) >> (20U + shift));
+    }
+    asf_regs[34] = (scale << 8) | shift;
+    asf_regs[35] = r2;
+}
+
+/* ExtrLnrEllipse (camera.qcom.so 0x12e3070) and CalcLnrEllipse (0x12e31b0), centre in the middle of the image */
+void qcom_cam_ipe_lnr_ellipse(uint32_t w, uint32_t h, uint32_t scale_x, uint32_t scale_y, QcomCamIpeLnrEllipse *out)
+{
+    ipe_memzero(out, sizeof(*out));
+    if (w < 2U || h < 2U) return;
+    const int64_t cx = (int64_t)(w / 2U), cy = (int64_t)(h / 2U);
+    const int64_t lx = (int64_t)w - 1, ly = (int64_t)h - 1;
+    const int64_t dx = ((cx < lx - cx) ? lx : 0) - cx;
+    const int64_t dy = ((cy < ly - cy) ? ly : 0) - cy;
+    const int64_t ax = ((int64_t)scale_x * dx) >> 10, ay = ((int64_t)scale_y * dy) >> 10;
+    const uint64_t r2 = (uint64_t)(((ax * ax) >> 10) + ((ay * ay) >> 10));
+    uint64_t r = ipe_isqrt64(r2);
+    if (r * r < r2) r++;
+    if (r == 0U) r = 1U;
+    const uint64_t k  = 0xFFFF0000ULL / r;
+    const int64_t  sx = (int64_t)((k * scale_x) >> 23), sy = (int64_t)((k * scale_y) >> 23);
+    for (uint32_t sh = 0U; sh < 8U; sh++) {
+        const int64_t x = sx >> sh, y = sy >> sh;
+        const int64_t v[4] = { 1 - x * cx, 1 - y * cy, 1 + x * (ly - cx), 1 + y * (lx - cy) };
+        int fits = (2 * x < 0x1FFFF && 2 * y < 0x1FFFF);
+        for (uint32_t i = 0U; i < 4U; i++) fits = fits && v[i] >= -0x1000000 && v[i] <= 0xFFFFFF;
+        if (!fits && sh < 7U) continue;
+        out->start_x  = (int32_t)(v[0] >> 1);
+        out->start_y  = (int32_t)(v[1] >> 1);
+        out->step_x   = (int32_t)x;
+        out->step_y   = (int32_t)y;
+        out->range    = 7U - sh;
+        out->center_x = (int32_t)cx;
+        out->center_y = (int32_t)cy;
+        return;
+    }
+}
+
+/* Words of the IQ settings that depend on the sensor and the image size */
+void qcom_cam_ipe_iq_blob_sensor(QcomCamSensorId sensor_id, uint32_t w, uint32_t h,
+                                 uint32_t lnr_scale_x, uint32_t lnr_scale_y, QcomCamIpeIqSettingsBlob *blob)
+{
+    if (!blob || (uint32_t)sensor_id >= QCOM_CAM_SENSOR_COUNT) return;
+    uint32_t *q = blob->words;
+    for (uint32_t p = 0U; p < 3U; p++) {
+        const uint32_t base = (0x0498U + p * 0x38U) / 4U; /* anrParameters.parameters[p] */
+        const uint32_t div  = 1U << (2U * p);
+        QcomCamIpeLnrEllipse e;
+        qcom_cam_ipe_lnr_ellipse((w + div - 1U) / div, (h + div - 1U) / div, lnr_scale_x, lnr_scale_y, &e);
+        q[base + 1U]  = kIpeAnrBypass[sensor_id][p * 3U];
+        q[base + 2U]  = kIpeAnrBypass[sensor_id][p * 3U + 1U];
+        q[base + 3U]  = kIpeAnrBypass[sensor_id][p * 3U + 2U];
+        q[base + 5U]  = (uint32_t)e.start_x;
+        q[base + 6U]  = (uint32_t)e.step_x;
+        q[base + 7U]  = (uint32_t)e.start_y;
+        q[base + 9U]  = (uint32_t)e.step_y;
+        q[base + 11U] = e.range;
+    }
+    /* Chroma suppression (0x11868) and skin enhancement (0x11a68) run on the main camera only */
+    const uint32_t main_cam = (sensor_id == QCOM_CAM_REAR_MAIN) ? 1U : 0U;
+    q[0x0CC4U / 4U] = main_cam;
+    q[0x0CC8U / 4U] = main_cam;
 }
 
 /* ============================================================================
@@ -2128,6 +2265,20 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
         *(uint32_t *)(void *)(pp->zoomWindow + 0x0CU) = (pw << 16);
         *(uint32_t *)(void *)(pp->zoomWindow + 0x10U) = ph;
 
+        /* Radius scale (ASF, HNR) and the ANR ellipse of this pass. Without a tuning scale: the values of the
+         * 1920x1440 capture. */
+        uint32_t radius_cfg = 0x002E0000U | (p * 4U);
+        QcomCamIpeLnrEllipse lnr;
+        ipe_memzero(&lnr, sizeof(lnr));
+        const int lnr_tuned = (passes == 3U && cfg->lnr_scale[0] != 0U && cfg->lnr_scale[1] != 0U) ? 1 : 0;
+        if (lnr_tuned) {
+            uint32_t r_scale = 0U, r_shift = 0U;
+            const uint32_t down = 2U * (full_pass_idx - p) * 2U;
+            qcom_cam_ipe_radius_scale(full_w, full_h, &r_scale, &r_shift);
+            radius_cfg = (r_scale << 16) | ((r_shift > down) ? (r_shift - down) : 0U);
+            qcom_cam_ipe_lnr_ellipse(pw, (full_h + divs[p] - 1U) / divs[p], cfg->lnr_scale[0], cfg->lnr_scale[1], &lnr);
+        }
+
         if (passes == 3U) {
             /* Official Xiaomi 13 R23/M18 3-pass module1d & anrPassParams (verified bit-for-bit) */
             const uint32_t cell_w_raw = pw / 12U;
@@ -2156,8 +2307,8 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
             pm[0x158U / 4U] = 0x0000097BU;
             pm[0x164U / 4U] = (p > 0U) ? ph1 : 0U;
             pm[0x16CU / 4U] = 0x00010000U;
-            pm[0x190U / 4U] = 0x002E0000U | (p * 4U);
-            pm[0x19CU / 4U] = 0x002E0000U | (p * 4U);
+            pm[0x190U / 4U] = radius_cfg;
+            pm[0x19CU / 4U] = radius_cfg;
             if (p < 2U) {
                 *(uint32_t *)(void *)(pp->zoomWindow + 0x18U) = (ph << 16) | pw;
             }
@@ -2167,7 +2318,8 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
                 *(uint32_t *)(void *)(pp->anrPassParams + 0x08U) = ph1;
             }
             *(uint32_t *)(void *)(pp->anrPassParams + 0x0CU) =
-                (p == 0U) ? 0xFFEC0049U : ((p == 1U) ? 0xFFD78292U : 0xFFD7749BU);
+                lnr_tuned ? (uint32_t)lnr.start_y
+                          : ((p == 0U) ? 0xFFEC0049U : ((p == 1U) ? 0xFFD78292U : 0xFFD7749BU));
             if (p == 2U) {
                 *(uint32_t *)(void *)(pp->anrPassParams + 0x10U) = 1U;
             }
@@ -2415,13 +2567,16 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
                 const int32_t anr_base = (p == 0U) ? (int32_t)0xFFE77756U : (int32_t)0xFFCEC284U;
                 const int32_t anr_step = (pw > 0U) ? (int32_t)(((int64_t)(-anr_base) * 2) / (int64_t)pw) : 0;
                 const uint32_t anr_off = sp->is_first ? 0U : ((uint32_t)sp->in_first + 6U);
-                *(uint32_t *)(void *)(st->anrStripeParams + 0x0CU) = (uint32_t)(anr_base + (int32_t)anr_off * anr_step);
+                *(uint32_t *)(void *)(st->anrStripeParams + 0x0CU) =
+                    lnr_tuned ? (uint32_t)(int32_t)((((int64_t)anr_off - lnr.center_x) * lnr.step_x + 1) >> 1)
+                              : (uint32_t)(anr_base + (int32_t)anr_off * anr_step);
                 if (p > 0U) {
                     const uint32_t prev_h1 = ((((full_h + divs[p - 1U] - 1U) / divs[p - 1U] + 1U) & ~1U) - 1U);
                     *(uint32_t *)(void *)(st->anrStripeParams + 0x14U) = prev_h1;
                     *(uint32_t *)(void *)(st->anrStripeParams + 0x18U) = (ph > 0U) ? (ph - 1U) : 0U;
                 }
-                *(uint32_t *)(void *)(st->anrStripeParams + 0x1CU) = (p == 0U) ? 0xFFEC0049U : 0xFFD7749BU;
+                *(uint32_t *)(void *)(st->anrStripeParams + 0x1CU) =
+                    lnr_tuned ? (uint32_t)lnr.start_y : ((p == 0U) ? 0xFFEC0049U : 0xFFD7749BU);
                 if (sp->is_first) {
                     *(uint32_t *)(void *)(st->anrStripeParams + 0x20U) = 0x00000019U;
                 }
@@ -2444,7 +2599,7 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
                 const int32_t  asf_dx = (int32_t)asf_x - (int32_t)(pw / 2U);
                 const int32_t  asf_dy = -(int32_t)(ph / 2U);
                 *(uint32_t *)(void *)(st->asf + 0x00U) = asf_x;
-                *(uint32_t *)(void *)(st->asf + 0x04U) = 0x002E0000U | (p * 4U);
+                *(uint32_t *)(void *)(st->asf + 0x04U) = radius_cfg;
                 *(uint32_t *)(void *)(st->asf + 0x08U) = (uint32_t)(asf_dx * asf_dx + asf_dy * asf_dy);
                 *(uint32_t *)(void *)(st->asf + 0x0CU) = (((uint32_t)asf_dy & 0xFFFFU) << 16) |
                                                          ((uint32_t)asf_dx & 0xFFFFU);
@@ -2460,8 +2615,8 @@ int qcom_cam_ipe_build_striping_blob(const QcomCamStripingCfg *cfg,
                     *(uint32_t *)(void *)(st->tailMid + 0x018U) = 1U;
                     *(uint32_t *)(void *)(st->tailMid + 0x01CU) = 1U;
                 }
-                *(uint32_t *)(void *)(st->tailMid + 0x028U) = 0x002E0000U | (p * 4U);
-                *(uint32_t *)(void *)(st->tailMid + 0x034U) = 0x002E0000U | (p * 4U);
+                *(uint32_t *)(void *)(st->tailMid + 0x028U) = radius_cfg;
+                *(uint32_t *)(void *)(st->tailMid + 0x034U) = radius_cfg;
                 *(uint32_t *)(void *)(st->tailMid + 0x048U) = 0x00020000U;
                 *(uint32_t *)(void *)(st->tailMid + 0x04CU) = 0x00020000U;
                 *(uint32_t *)(void *)(st->tailMid + 0x050U) = 1U;

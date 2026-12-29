@@ -62,6 +62,7 @@ extern "C" {
 #define QCOM_CAM_LUT_OFF_ZERO_4K      0x3000U /* 4 KiB zeroed DMI slab (LSC banks 4..7 & aux DMI) */
 #define QCOM_CAM_LUT_OFF_LSC_GRR1     0x4000U /* LSC mesh for DMI bank 1 of a running stream */
 #define QCOM_CAM_LUT_OFF_LSC_GBB1     0x4400U
+#define QCOM_CAM_LUT_OFF_IFE_IQ       0x4800U /* 1.5 KiB BPCABF411, PDPC311, GIC311 and LCAC111 DMI LUTs */
 #define QCOM_CAM_LUT_SLAB_BYTES       0x5000U /* 20 KiB */
 
 /* Hardware 3A / AFD / CAF10 / LTM / FD Stats slab (CB_IFE WB-IS) — non-overlapping 4 KiB-aligned regions */
@@ -104,6 +105,11 @@ extern "C" {
 /* Dedicated 256 KiB IPE DMI table slab (Gamma15 3x1024 B + LTM20 + ICA1 + headroom) */
 #define QCOM_CAM_ICPW_OFF_IPE_DMI       0x2040000U
 #define QCOM_CAM_ICPW_CAP_IPE_DMI       0x0040000U
+#define QCOM_CAM_ICPW_IPE_DMI_STRIDE    0x0008000U /* per in-flight slot */
+#define QCOM_CAM_IPE_DMI_OFF_2DLUT      0x1000U    /* 0x0000: GAMMA15 G, B, R and UVGAMMA */
+#define QCOM_CAM_IPE_DMI_OFF_ANR        0x2100U
+#define QCOM_CAM_IPE_DMI_OFF_LTM        0x2800U
+#define QCOM_CAM_IPE_DMI_OFF_ASF        0x4000U
 
 /* FW-compiled IPE cdmBufferAddress: the firmware writes each frame's hardware command lists here, so every
  * in-flight frame owns a separate buffer. Xiaomi 13 passes 0x80000 per frame at every resolution and keeps a
@@ -229,6 +235,20 @@ extern "C" {
 #define QCOM_CAM_DBG2_NO_CAF          (1U << 26) /* next stream start: leave CAF10 (0xC600) bypassed */
 #define QCOM_CAM_DBG2_NO_PD           (1U << 27) /* next stream start: leave the PDAF path (RDI1, WM24) off */
 #define QCOM_CAM_DBG2_NO_MOTION_META  (1U << 28) /* publish no motion samples in the metadata */
+
+/* Image quality switches (camdbg iq <hex>). The IFE bits take effect at the next stream start. */
+#define QCOM_CAM_IQ_LEGACY            (1U << 0)  /* ANR, ASF and radial geometry of the 1920x1440 capture */
+#define QCOM_CAM_IQ_ALL_SENSORS       (1U << 6)  /* tuned ANR and ASF registers on OV32C and S5K3K1 too */
+#define QCOM_CAM_IQ_ANR_LUT           (1U << 1)  /* upload the ANR141 LUTs */
+#define QCOM_CAM_IQ_ASF_LUT           (1U << 2)  /* upload the ASF351 LUTs */
+#define QCOM_CAM_IQ_LTM_LUT           (1U << 3)  /* upload the LTM201 LUTs */
+#define QCOM_CAM_IQ_2DLUT             (1U << 4)  /* upload the 2DLUT111 LUTs */
+#define QCOM_CAM_IQ_GAMMA10           (1U << 5)  /* 10-bit GAMMA151 curve by illumination */
+#define QCOM_CAM_IQ_IFE_BPCABF        (1U << 8)  /* BPCABF411: defect pixels, Bayer noise */
+#define QCOM_CAM_IQ_IFE_PDPC          (1U << 9)  /* PDPC311: phase pixels */
+#define QCOM_CAM_IQ_IFE_GIC           (1U << 10) /* GIC311: green imbalance */
+#define QCOM_CAM_IQ_IFE_LCAC          (1U << 11) /* LCAC111: lateral colour */
+#define QCOM_CAM_IQ_IFE_MASK          0x00000F00U
 
 typedef enum QcomCamHwExecPath {
     QCOM_CAM_HW_PATH_NONE        = 0,
@@ -591,6 +611,7 @@ typedef struct QcomCamStreamHwState {
     uint8_t                  bps_io_configured;
     uint8_t                  pending_still_active;
     uint8_t                  tnr_active;
+    uint32_t                 ife_iq_mask;  /* QCOM_CAM_IQ_IFE_* of the running stream */
     uint32_t                 ipe_cfg_w;
     uint32_t                 ipe_cfg_h;
     uint32_t                 ipe_cfg_y_stride;
@@ -692,6 +713,7 @@ typedef struct QcomCamStreamHwState {
     QcomCamZeroCopyTarget    armed_ife_target;
     QcomCamZeroCopyTarget    inflight_ipe[4];
     uint8_t                  inflight_ipe_valid[4];
+    uint64_t                 inflight_ipe_ticks[4]; /* qtimer at submission */
     uint8_t                  inflight_ipe_scratch[4];
     uint8_t                  inflight_ipe_tp10_slot[4];
     uint8_t                  inflight_ipe_is_bps_still[4];
@@ -865,6 +887,11 @@ typedef struct QcomCamPipeline {
     /* TMP_CAMDBG live online bisection knobs (removed after bring-up) */
     uint32_t               dbg_flags;
     uint32_t               dbg_flags2;
+    uint32_t               dbg_iq;
+    /* Submission to completion of IPE frames, 19.2 MHz ticks, since the last camdbg iq <hex> */
+    uint32_t               dbg_ipe_time_cnt;
+    uint32_t               dbg_ipe_time_max;
+    uint64_t               dbg_ipe_time_sum;
     uint32_t               dbg_perf0;
     uint32_t               dbg_perf1;
     /* TMP_CAMDBG ISR-latched VFE0/VFE1 error & WM status (index 0=VFE0/VFE2, 1=VFE1) */

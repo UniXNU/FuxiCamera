@@ -917,6 +917,16 @@ void     qcom_cam_ife780_merge_ihist(const QcomCamIfe780IHistOutput *left,
                                      QcomCamIfe780IHistOutput *out);
 uint32_t qcom_cam_ife780_parse_ltm_dc_mean(const QcomCamIfe780LtmDcStats *stats);
 
+/* BPCABF411, PDPC311, GIC311 and LCAC111 with the settings of the official library for the full 4:3 mode.
+ * mask uses QCOM_CAM_IQ_IFE_* >> 8. The LUTs do not depend on the gain: pass lut_iova (IFE780_IQ_LUT_BYTES,
+ * filled by qcom_cam_ife780_pack_iq_luts) once at stream start and 0 for the later frames. */
+#define IFE780_IQ_LUT_BYTES   0x0600U
+void     qcom_cam_ife780_pack_iq_luts(QcomCamSensorId sensor_id, uint8_t *dst);
+int      qcom_cam_ife780_emit_iq_modules(QcomCamCdmBuf *buf, QcomCamSensorId sensor_id,
+                                         uint32_t in_w, uint32_t in_h, uint32_t mask, uint32_t gain_node,
+                                         uint32_t wb_r_q10, uint32_t wb_g_q10, uint32_t wb_b_q10,
+                                         uint32_t lut_iova);
+
 /* Hardware RS16 Anti-Flicker (AFD) Engine & FLL-Invariant Band Step */
 const int16_t *qcom_cam_ife780_afd_sin_q10_lut(void); /* Verbatim 720-entry com.qti.stats.afd.so LUT */
 void     qcom_cam_ife780_band_steps(uint64_t pixel_clk_hz, uint32_t llp,

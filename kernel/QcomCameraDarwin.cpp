@@ -2854,6 +2854,31 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
+    if (strcmp(tok[0], "iq") == 0) {
+        if (nt >= 2) {
+            bool ok = false;
+            const uint32_t v = dbgParseU32(tok[1], &ok);
+            if (!ok) { snprintf(out, cap, "err: bad hex\n"); return 0; }
+            __atomic_store_n(&gCam.pipe.dbg_iq, v, __ATOMIC_RELEASE);
+            __atomic_store_n(&gCam.pipe.dbg_ipe_time_cnt, 0u, __ATOMIC_RELAXED);
+            __atomic_store_n(&gCam.pipe.dbg_ipe_time_max, 0u, __ATOMIC_RELAXED);
+            __atomic_store_n(&gCam.pipe.dbg_ipe_time_sum, uint64_t{0}, __ATOMIC_RELAXED);
+        }
+        const uint32_t cnt = __atomic_load_n(&gCam.pipe.dbg_ipe_time_cnt, __ATOMIC_RELAXED);
+        const uint64_t sum = __atomic_load_n(&gCam.pipe.dbg_ipe_time_sum, __ATOMIC_RELAXED);
+        const uint32_t peak = __atomic_load_n(&gCam.pipe.dbg_ipe_time_max, __ATOMIC_RELAXED);
+        uint32_t si = 0u;
+        while (si + 1u < QCOM_CAM_ACTIVE_STREAMS && __atomic_load_n(&gCam.pipe.streams[si].streaming, __ATOMIC_ACQUIRE) == 0) si++;
+        const QcomCamStreamState &st = gCam.pipe.streams[si];
+        const uint32_t dg = st.ae.cur_isp_dgain_q8 != 0u ? st.ae.cur_isp_dgain_q8 : 256u;
+        const uint32_t tg = static_cast<uint32_t>((static_cast<uint64_t>(st.ae.cur_gain_q8) * dg) >> 8);
+        snprintf(out, cap, "dbg_iq=0x%x sensor=%u ife=0x%x ipe frames=%u avg_us=%u max_us=%u gain_q8=%u node=%u lux=%u cct=%u\n",
+                 __atomic_load_n(&gCam.pipe.dbg_iq, __ATOMIC_ACQUIRE), static_cast<uint32_t>(st.sensor_id), st.hw.ife_iq_mask, cnt,
+                 cnt != 0u ? static_cast<uint32_t>(sum * 10u / (192u * static_cast<uint64_t>(cnt))) : 0u,
+                 static_cast<uint32_t>(static_cast<uint64_t>(peak) * 10u / 192u), tg, qcom_cam_iq_gain_node(tg),
+                 static_cast<uint32_t>(st.ae.lux_idx), static_cast<uint32_t>(st.awb.cct_k));
+        return 0;
+    }
     if (strcmp(tok[0], "cfg2") == 0) {
         if (nt >= 2) {
             bool ok = false;
@@ -4017,6 +4042,6 @@ extern "C" int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap)
         return 0;
     }
 
-    snprintf(out, cap, "usage: r|w|cfg|cfg2|perf|mem|af|ae|lsc|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
+    snprintf(out, cap, "usage: r|w|cfg|cfg2|iq|perf|mem|af|ae|lsc|latch|rup|sweep|ipe|q2|ipecfg|ipefp|ipebuf|iperetry|fwcdm|fwscan|fwreg|m14replay|icpinfo|icpclear|icpw|icph|icpzero|icpr|icptpw|icptph|icptpz|icptpr|icpgo\n");
     return 0;
 }

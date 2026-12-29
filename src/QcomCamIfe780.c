@@ -11,6 +11,7 @@
  * (__TEXT,__const) == 0 B and (__DATA_CONST,__const) == 0 B on Darwin arm64e KERNEL.
  */
 #include "QcomCamIfe780.h"
+#include "QcomCamIpeBps.h"
 
 /* =========================================================================
  * 1. Read-Only Hardware Tables (ALL in QCOM_CAM_RO_DATA / __DATA,__firmware)
@@ -2336,6 +2337,100 @@ int qcom_cam_ife780_emit_pipeline_cdm(QcomCamCdmBuf *buf, const QcomCamIfe780Rou
     return qcom_cam_ife780_emit_pipeline_cdm_stages(buf, route, cfg, IFE780_CDM_STAGE_ALL,
                                                     is_secondary_stripe, emit_csid_rup,
                                                     emit_gen_irq, irq_cookie);
+}
+
+typedef enum Ife780IqTableId {
+    IFE780_IQ_ABF_REGS  = 0,
+    IFE780_IQ_ABF_LUT   = 1,
+    IFE780_IQ_PDPC_REGS = 2,
+    IFE780_IQ_PDPC_LUT  = 3,
+    IFE780_IQ_GIC_REGS  = 4,
+    IFE780_IQ_GIC_LUT   = 5,
+    IFE780_IQ_LCAC_REGS = 6,
+    IFE780_IQ_LCAC_LUT  = 7,
+    QCOM_CAM_IFE_IQ_TABLE_COUNT
+} Ife780IqTableId;
+
+#include "QcomCamIfeIqNodes.h"
+
+typedef struct Ife780IqModule {
+    uint16_t base;     /* module base; DMI at +0x08, LUT bank select at +0x58 and +0x5c, configuration at +0x60 */
+    uint16_t lut_off;  /* in the LUT buffer */
+    uint16_t lut_len;  /* per LUT */
+    uint8_t  luts;
+    uint8_t  regs_id;
+} Ife780IqModule;
+
+/* In the bit order of QCOM_CAM_IQ_IFE_* */
+static const Ife780IqModule kIfe780IqModules[4] QCOM_CAM_RO_DATA = {
+    { IFE780_MOD_BPCABF411_BASE, 0x000U, 256U, 1U, IFE780_IQ_ABF_REGS },
+    { IFE780_MOD_PDPC311_BASE,   0x100U, 512U, 1U, IFE780_IQ_PDPC_REGS },
+    { IFE780_MOD_GIC311_BASE,    0x300U, 512U, 1U, IFE780_IQ_GIC_REGS },
+    { IFE780_MOD_LCAC111_BASE,   0x500U,  68U, 2U, IFE780_IQ_LCAC_REGS },
+};
+
+void qcom_cam_ife780_pack_iq_luts(QcomCamSensorId sensor_id, uint8_t *dst)
+{
+    if (!dst || (uint32_t)sensor_id >= QCOM_CAM_SENSOR_COUNT) return;
+    ife780_zero_mem(dst, IFE780_IQ_LUT_BYTES);
+    for (uint32_t k = 0U; k < 4U; k++) {
+        const Ife780IqModule *m = &kIfe780IqModules[k];
+        (void)qcom_cam_iq_table_copy(&kIfeIqNodes[sensor_id][m->regs_id + 1U], 0U,
+                                     (uint32_t *)(void *)(dst + m->lut_off), ((uint32_t)m->lut_len * m->luts) / 4U);
+    }
+}
+
+int qcom_cam_ife780_emit_iq_modules(QcomCamCdmBuf *buf, QcomCamSensorId sensor_id,
+                                    uint32_t in_w, uint32_t in_h, uint32_t mask, uint32_t gain_node,
+                                    uint32_t wb_r_q10, uint32_t wb_g_q10, uint32_t wb_b_q10,
+                                    uint32_t lut_iova)
+{
+    /* The radial centres and crop limits in the tables belong to these modes */
+    static const uint16_t kFullMode[QCOM_CAM_SENSOR_COUNT][2] QCOM_CAM_RO_DATA = {
+        { 4096U, 3072U }, { 3264U, 2448U }, { 4000U, 3000U }, { 3648U, 2736U },
+    };
+    if (!buf || (uint32_t)sensor_id >= QCOM_CAM_SENSOR_COUNT) return -1;
+    if (in_w != kFullMode[sensor_id][0] || in_h != kFullMode[sensor_id][1]) return 0;
+
+    for (uint32_t k = 0U; k < 4U; k++) {
+        if ((mask & (1U << k)) == 0U) continue;
+        const Ife780IqModule *m = &kIfe780IqModules[k];
+        uint32_t w[40];
+        const uint32_t n = qcom_cam_iq_table_copy(&kIfeIqNodes[sensor_id][m->regs_id], gain_node, w, 40U);
+        if (n < 2U || (w[0] & 1U) == 0U) continue; /* the module is off for this sensor */
+
+        if (m->regs_id == IFE780_IQ_PDPC_REGS) {
+            /* White balance gains and their inverses in Q12; clamp, crop offset and mode as captured
+             * (cam_packets.bin request 1 of the four preview modes, 0x3d60..0x3d88) */
+            const uint32_t g = wb_g_q10 ? wb_g_q10 : 1024U;
+            const uint32_t r = ((wb_r_q10 ? wb_r_q10 : 1024U) * 4096U + g / 2U) / g;
+            const uint32_t b = ((wb_b_q10 ? wb_b_q10 : 1024U) * 4096U + g / 2U) / g;
+            w[3]  = (sensor_id == QCOM_CAM_FRONT) ? 0x0FF80000U : 0x0F000000U;
+            w[9]  = r;
+            w[10] = b;
+            w[11] = (0x1000000U + r / 2U) / r;
+            w[12] = (0x1000000U + b / 2U) / b;
+            w[13] = (sensor_id == QCOM_CAM_REAR_ULTRA) ? 0x000C0000U : ((sensor_id == QCOM_CAM_REAR_TELE) ? 0x00080000U : 0U);
+            if (sensor_id == QCOM_CAM_REAR_TELE) w[0] = 0x1303U;
+        }
+
+        for (uint32_t i = 1U; i + 1U < n;) {
+            const uint32_t cnt = w[i] & 0xFFFFU;
+            if (cnt == 0U || i + 2U + cnt > n) return -2;
+            const int rc = qcom_cam_cdm_emit_reg_cont(buf, w[i + 1U], &w[i + 2U], cnt);
+            if (rc != 0) return rc;
+            i += 2U + cnt;
+        }
+        const uint32_t hdr[3] = { 0U, 0U, w[0] };
+        int rc = qcom_cam_cdm_emit_reg_cont(buf, (uint32_t)m->base + IFE780_DMI_OFF_LUT_BANK_SEL, hdr, 3U);
+        if (rc != 0) return rc;
+        for (uint32_t i = 0U; lut_iova != 0U && i < m->luts; i++) {
+            rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, lut_iova + m->lut_off + i * m->lut_len, m->lut_len,
+                                       (uint8_t)(i + 1U), (uint32_t)m->base + IFE780_DMI_OFF_CFG);
+            if (rc != 0) return rc;
+        }
+    }
+    return 0;
 }
 
 int qcom_cam_ife780_emit_wm_config(QcomCamCdmBuf *buf, const QcomCamIfe780WmCfg *cfg)
