@@ -6390,7 +6390,9 @@ int qcom_cam_pipeline_get_3a_telemetry(const QcomCamPipeline *p, uint32_t idx,
     out->lux_idx          = s->ae.lux_idx;
     out->ae_bias_q8       = s->ae.ev_bias_q8;
     out->ae_locked        = s->ae.locked;
-    out->ae_settled       = s->ae.settled;
+    /* AEStable is the settled state of the stock library (ae_update_steady), which an exposure at its limit reaches too: CMCapture
+     * takes the telephoto only while its exposure is stable. */
+    out->ae_settled       = (s->ae.steady || s->ae.locked || s->ae.manual_mode || !s->ae.auto_enabled) ? 1U : 0U;
     out->ae_manual        = s->ae.manual_mode;
     out->antibanding_mode = (uint8_t)s->ae.antiband;
     out->avg_luma10       = s->last_metrics.avg_luma10;
