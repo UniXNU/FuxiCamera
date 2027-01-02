@@ -480,6 +480,8 @@ typedef struct QcomCamBringupState {
     int32_t  error;
 } QcomCamBringupState;
 
+#define QCOM_CAM_PLL0_RCG_COUNT 13U   /* clock sources fed by PLL0 (QcomCamHw.c kPll0Rcgs) */
+
 /* ---- Reference-counted multi-camera shared power/clock/GDSC/bus state ---- */
 typedef struct QcomCamPowerState {
     uint32_t sensor_ref[4];        /* Per-sensor active refcount (0=Wide, 1=Front, 2=Ultra, 3=Tele) */
@@ -506,7 +508,9 @@ typedef struct QcomCamPowerState {
     uint32_t tcs_idx;
     uint8_t  imx800_sram_valid;    /* 1 while IMX800 RST_WIDE stayed HIGH (LRC/QSC retained in SRAM) */
     uint8_t  static_ife_mask;      /* Bitmask of sensors that acquired static IFE/CSID refs via sensor_power_get */
-    uint8_t  pad[2];
+    uint8_t  pll0_parked;          /* 1 while the camera is idle: PLL0 in standby, its clock sources on the crystal */
+    uint8_t  pad[1];
+    uint16_t pll0_rcg_cfg[QCOM_CAM_PLL0_RCG_COUNT]; /* source and divider of each clock source before that */
 } QcomCamPowerState;
 
 int      qcom_cam_cmd_db_find(const uint8_t *db, uint32_t sz, const char *name, QcomCamRpmhRes *out);

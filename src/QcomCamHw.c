@@ -1827,6 +1827,41 @@ void qcom_cam_hw_wake_sensors(const QcomCamOps *ops)
     hw_unlock(ops);
 }
 
+static const uint32_t kPll0Rcgs[QCOM_CAM_PLL0_RCG_COUNT] QCOM_CAM_RO_DATA = {
+    CAMCC_SLOW_AHB_RCGR, CAMCC_FAST_AHB_RCGR, CAMCC_CAMNOC_AXI_RCGR, CAMCC_CCI0_RCGR, CAMCC_CCI1_RCGR,
+    CAMCC_CPHY_RX_RCGR, CAMCC_CSID_RCGR, CAMCC_IFE_LITE_RCGR, CAMCC_IFE_LITE_CSID_RCGR,
+    CAMCC_CSI0PHYTIMER_RCGR, CAMCC_CSI1PHYTIMER_RCGR, CAMCC_CSI2PHYTIMER_RCGR, CAMCC_CSI4PHYTIMER_RCGR,
+};
+
+/* PLL0 while no camera streams, as Linux leaves it without consumers: the sources go to the crystal (clk-rcg2.c
+ * clk_rcg2_shared_disable), then the PLL to standby (clk-alpha-pll.c alpha_pll_lucid_evo_disable). At 1200 MHz it needs mxc.lvl at
+ * SVS_L1 (camcc-kalama.c cam_cc_pll0 rate_max), which system sleep does not keep. */
+static void cam_hw_park_pll0_locked(const QcomCamOps *ops, QcomCamPowerState *ps)
+{
+    if (ps->pll0_parked != 0U || cam_pll_is_on(ops, CAMCC_PLL0_BASE) == 0) return;
+    for (uint32_t i = 0U; i < QCOM_CAM_PLL0_RCG_COUNT; i++) {
+        ps->pll0_rcg_cfg[i] = (uint16_t)(rd32(ops, QCOM_CAM_REG_CAMCC, kPll0Rcgs[i] + 4U) & 0x71FU);
+        qcom_cam_rcg2_set(ops, kPll0Rcgs[i], 0U, 1U, 0U, 0U);
+    }
+    const uint32_t b = CAMCC_PLL0_BASE;
+    wr32(ops, QCOM_CAM_REG_CAMCC, b + CAMCC_PLL_MODE, rd32(ops, QCOM_CAM_REG_CAMCC, b + CAMCC_PLL_MODE) & ~0x01U);
+    wr32(ops, QCOM_CAM_REG_CAMCC, b + CAMCC_PLL_USER_CTL, rd32(ops, QCOM_CAM_REG_CAMCC, b + CAMCC_PLL_USER_CTL) & ~0x07U);
+    wr32(ops, QCOM_CAM_REG_CAMCC, b + CAMCC_PLL_OPMODE, 0U);
+    ps->pll0_parked = 1U;
+}
+
+static int cam_hw_unpark_pll0_locked(const QcomCamOps *ops, QcomCamPowerState *ps)
+{
+    if (ps->pll0_parked == 0U) return 0;
+    if ((qcom_cam_enable_pll0_lucid_ole(ops) & (1U << 31)) == 0U) return -1;
+    for (uint32_t i = 0U; i < QCOM_CAM_PLL0_RCG_COUNT; i++) {
+        const uint32_t cfg = ps->pll0_rcg_cfg[i];
+        qcom_cam_rcg2_set(ops, kPll0Rcgs[i], (cfg >> 8) & 7U, cfg & 0x1FU, 0U, 0U);
+    }
+    ps->pll0_parked = 0U;
+    return 0;
+}
+
 void qcom_cam_hw_idle_collapse(const QcomCamOps *ops, QcomCamPowerState *ps)
 {
     if (!ops) return;
@@ -1865,6 +1900,8 @@ void qcom_cam_hw_idle_collapse(const QcomCamOps *ops, QcomCamPowerState *ps)
         (void)qcom_cam_hw_vote_sf_bandwidth(0U);
         (void)qcom_cam_hw_vote_hf_bandwidth(ops, ps, 0U);
         ps->imx800_sram_valid = 0U;
+        /* 5. Nothing else runs from PLL0 now. TITAN_TOP stays on and keeps the register state of CAMNOC, the SMMU and the CDMs. */
+        cam_hw_park_pll0_locked(ops, ps);
     }
     hw_unlock(ops);
 }
@@ -1875,6 +1912,9 @@ int qcom_cam_hw_idle_resume(const QcomCamOps *ops, QcomCamPowerState *ps)
     int rc = 0;
     if (ps) {
         hw_lock(ops);
+        if (cam_hw_unpark_pll0_locked(ops, ps) != 0) {
+            rc = -3;
+        }
         /* 1. Restore all camera-only PMIC rails before asserting external AVDD GPIOs & sensor resets. */
         for (uint32_t i = 0U; i < QCOM_CAM_RAIL_COUNT; i++) {
             if ((kFuxiRails[i].flags & QCOM_CAM_RAIL_FLAG_NEVER_OFF) == 0U) {
