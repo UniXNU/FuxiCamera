@@ -59,12 +59,13 @@ extern "C" {
 #define QCOM_CAM_LUT_OFF_CAF_GRID0    0x2A00U /* 384 B CAF10 grid tables for DMI bank 0 (0xC608, tables 3 and 4) */
 #define QCOM_CAM_LUT_OFF_CAF_GRID1    0x2E00U /* 384 B CAF10 grid tables for DMI bank 1 */
 #define QCOM_CAM_LUT_OFF_UVGAMMA      0x2C00U /* 512 B (128 words) UVGamma101 DMI LUT (0x6308) */
-#define QCOM_CAM_LUT_OFF_ZERO_4K      0x3000U /* 4 KiB zeroed DMI slab (LSC banks 4..7 & aux DMI) */
+#define QCOM_CAM_LUT_OFF_ZERO_4K      0x3000U /* 4 KiB zeroed DMI slab (LSC tables 6 and 7 & aux DMI) */
 #define QCOM_CAM_LUT_OFF_LSC_GRR1     0x4000U /* LSC mesh for DMI bank 1 of a running stream */
 #define QCOM_CAM_LUT_OFF_LSC_GBB1     0x4400U
 #define QCOM_CAM_LUT_OFF_IFE_IQ       0x4800U /* 1.5 KiB BPCABF411, PDPC311, GIC311 and LCAC111 DMI LUTs */
 #define QCOM_CAM_LUT_OFF_GTM131       0x5000U /* 2 KiB GTM131 DMI LUT for bank 0, bank 1 behind it */
-#define QCOM_CAM_LUT_SLAB_BYTES       0x6000U /* 24 KiB */
+#define QCOM_CAM_LUT_OFF_LSC_RADIAL   0x6000U /* 2 KiB: LSC tables 4 (radii) and 5 (radial gains) */
+#define QCOM_CAM_LUT_SLAB_BYTES       0x7000U /* 28 KiB */
 
 /* Hardware 3A / AFD / CAF10 / LTM / FD Stats slab (CB_IFE WB-IS) — non-overlapping 4 KiB-aligned regions */
 #define QCOM_CAM_STATS_OFF_AEC_BE     0x00000U /* 16x16 x 24B = 6,144 B (32 KiB slot) */

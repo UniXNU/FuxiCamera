@@ -557,6 +557,7 @@ static void pipeline_pack_stream_luts(QcomCamPipeline *p, uint32_t idx)
     memcpy(gam_b, gam_r, IFE780_GAMMA151_DMI_BYTES);
     pipe_zero(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_IHIST_ZERO / 4U), 1024U);
     pipe_zero(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_ZERO_4K / 4U), 4096U);
+    qcom_cam_ife780_pack_lsc421_radial(hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_LSC_RADIAL / 4U));
     uint32_t *dsx_y = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_DSX_Y / 4U);
     uint32_t *dsx_c = hw->bufs.lut_va + (QCOM_CAM_LUT_OFF_DSX_C / 4U);
     qcom_cam_ife780_pack_dsx_luts(dsx_y, dsx_c);
@@ -1113,6 +1114,7 @@ static int pipeline_emit_and_submit_ife_cdm(QcomCamPipeline *p, uint32_t idx,
             pcfg.lsc_gbb_iova  = hw->bufs.lut_iova + (s->lsc.bank ? QCOM_CAM_LUT_OFF_LSC_GBB1 : QCOM_CAM_LUT_OFF_LSC_GBB);
             pcfg.lsc_grid_iova = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_LSC_GRID;
             pcfg.lsc_zero_iova = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_ZERO_4K;
+            pcfg.lsc_radial_iova = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_LSC_RADIAL;
             pcfg.gamma_r_iova  = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_R;
             pcfg.gamma_g_iova  = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_G;
             pcfg.gamma_b_iova  = hw->bufs.lut_iova + QCOM_CAM_LUT_OFF_GAMMA_B;

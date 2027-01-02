@@ -1050,6 +1050,24 @@ void qcom_cam_ife780_pack_lsc421_luts(const QcomCamLscTable *lsc,
     }
 }
 
+/* Tables 4 to 7, which 0x4360 bit 4 multiplies onto the mesh by the distance from the centre: radii, gains, and the slope and shift
+ * between two entries (LSC421Setting::CalculateHWSetting, camera.qcom.so 0x106fa9c to 0x10700f0; packed by libisphwsetting.so
+ * 0x2ad20). The radii are those of lsc42_ife_v2, one set in the tuning of all four cameras (OV32C file offset 6862330), times 4096.
+ * Every radial gain of that tuning is 1.0, 1024 here, so that the slopes and shifts of tables 7 and 6 are zero. */
+void qcom_cam_ife780_pack_lsc421_radial(uint32_t out[2U * IFE780_LSC_RADIAL_DMI_BYTES / 4U])
+{
+    static const uint16_t kRadii[64] QCOM_CAM_RO_DATA = {
+        0U, 61U, 127U, 188U, 254U, 319U, 381U, 446U, 512U, 573U, 639U, 700U, 766U, 831U, 893U, 958U,
+        1024U, 1085U, 1151U, 1212U, 1278U, 1343U, 1405U, 1470U, 1536U, 1597U, 1663U, 1724U, 1790U, 1855U, 1917U, 1982U,
+        2048U, 2109U, 2175U, 2236U, 2302U, 2367U, 2429U, 2494U, 2560U, 2621U, 2687U, 2748U, 2814U, 2879U, 2941U, 3006U,
+        3072U, 3133U, 3199U, 3260U, 3326U, 3391U, 3453U, 3518U, 3584U, 3645U, 3711U, 3772U, 3838U, 3903U, 3965U, 4030U,
+    };
+    for (uint32_t i = 0U; i < 256U; i++) {
+        out[i]        = kRadii[i & 63U];
+        out[i + 256U] = 1024U;
+    }
+}
+
 /* Exact Xiaomi 13 camera.qcom.so LSC421 subgrid solver (0x10736d0) in pure integer arithmetic. */
 static void ife780_lsc421_calc_subgrid(uint32_t in_w, uint32_t in_h,
                                        uint32_t *out_sub_log2,
@@ -1988,7 +2006,7 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
             uint32_t lsc_hdr[3];
             lsc_hdr[0] = lsc_bank;
             lsc_hdr[1] = lsc_bank;
-            /* bit 4 is set in all OV32C golden packets (ov32c_*_req*, 0x4360 = 0x..003011) and clear elsewhere */
+            /* bit 4: the radial tables, on for OV32C only (enable flag of lsc42_ife_v2, and its captures) */
             lsc_hdr[2] = 1U |
                          ((cfg->sensor_id == QCOM_CAM_FRONT) ? 0x10U : 0U) |
                          ((sub_log2 & 0x3U) << 12) |
@@ -2259,8 +2277,10 @@ int qcom_cam_ife780_emit_pipeline_cdm_stages(QcomCamCdmBuf *buf, const QcomCamIf
             if (cfg->lsc_zero_iova != 0U) {
                 /* Golden Xiaomi 13 uploads all 7 LSC421 DMI banks (1..3 x 884B + 4..7 x 1024B) */
                 for (uint8_t tbl = 4U; tbl <= 7U; tbl++) {
-                    rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, cfg->lsc_zero_iova,
-                                               1024U, tbl,
+                    const uint32_t radial = (tbl < 6U && cfg->lsc_radial_iova != 0U)
+                                                ? cfg->lsc_radial_iova + (tbl - 4U) * IFE780_LSC_RADIAL_DMI_BYTES : cfg->lsc_zero_iova;
+                    rc = qcom_cam_cdm_emit_dmi(buf, QCOM_CAM_CDM_OP_DMI, radial,
+                                               IFE780_LSC_RADIAL_DMI_BYTES, tbl,
                                                IFE780_MOD_LSC421_BASE + IFE780_DMI_OFF_CFG);
                     if (rc != 0) return rc;
                 }

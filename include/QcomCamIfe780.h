@@ -334,6 +334,7 @@ typedef enum QcomCamIfe780WmId {
 #define IFE780_LSC_MESH_W                  17U
 #define IFE780_LSC_MESH_H                  13U
 #define IFE780_LSC_NODES                   221U
+#define IFE780_LSC_RADIAL_DMI_BYTES        1024U /* 4 channels of 64 entries */
 #define IFE780_LSC_DMI_BYTES               884U  /* 0x374 = 221 * 4 B */
 #define IFE780_GAMMA151_ENTRIES            256U
 #define IFE780_GAMMA151_DMI_BYTES          1024U /* 0x400 = 256 * 4 B */
@@ -577,6 +578,7 @@ typedef struct QcomCamIfe780PipeCfg {
     uint32_t                lsc_gbb_iova;
     uint32_t                lsc_grid_iova;
     uint32_t                lsc_zero_iova;
+    uint32_t                lsc_radial_iova; /* LSC tables 4 and 5, IFE780_LSC_RADIAL_DMI_BYTES each */
     uint32_t                gamma_r_iova;
     uint32_t                gamma_g_iova;
     uint32_t                gamma_b_iova;
@@ -801,6 +803,7 @@ void     qcom_cam_ife780_compile_cc141(const int16_t ccm_rgb_q10[9], int is_disp
                                        QcomCamIfe780CcCompiled *out);
 void     qcom_cam_ife780_compile_cc141_sensor(QcomCamSensorId sensor_id, uint32_t cct_k,
                                               int is_display_p3, QcomCamIfe780CcCompiled *out);
+void     qcom_cam_ife780_pack_lsc421_radial(uint32_t out[2U * IFE780_LSC_RADIAL_DMI_BYTES / 4U]);
 void     qcom_cam_ife780_pack_lsc421_luts(const QcomCamLscTable *lsc,
                                           uint32_t out_grr[IFE780_LSC_NODES],
                                           uint32_t out_gbb[IFE780_LSC_NODES],
