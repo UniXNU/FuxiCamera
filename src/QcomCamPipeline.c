@@ -4589,7 +4589,7 @@ int qcom_cam_pipeline_submit_bps_still(QcomCamPipeline *p, uint32_t idx,
  * Hard ISRs (100% Lock-Free — ZERO IOLock or SMMU Lock!)
  * ============================================================================ */
 
-/* A frame with an enlarged output and a second output. The stripes of the enlarged ones come from the official library for
+/* A frame with two outputs, one or both enlarged. The stripes of the enlarged ones come from the official library for
  * the output alone, so the second one gets a request of its own on the other handle. The frame returns to the client when both
  * requests have ended. */
 static int pipeline_submit_ipe_target(QcomCamPipeline *p, uint32_t idx, uint32_t slot, const QcomCamZeroCopyTarget *target)
@@ -4597,8 +4597,9 @@ static int pipeline_submit_ipe_target(QcomCamPipeline *p, uint32_t idx, uint32_t
     QcomCamStreamHwState *hw = &p->streams[idx].hw;
     __atomic_store_n(&p->dbg_ipe_vid_wh, (target->video_width << 16) | (target->video_height & 0xFFFFU), __ATOMIC_RELAXED);
     __atomic_store_n(&p->dbg_ipe_vid_fmt, target->video_pixel_format, __ATOMIC_RELAXED);
-    if (target->video_y_iova == 0ULL ||
-        (target->width <= hw->tp10_layout.width && target->height <= hw->tp10_layout.height)) {
+    const uint32_t in_w = hw->tp10_layout.width, in_h = hw->tp10_layout.height;
+    if (target->video_y_iova == 0ULL || (target->width <= in_w && target->height <= in_h &&
+                                         target->video_width <= in_w && target->video_height <= in_h)) {
         return pipeline_submit_ipe_frame(p, idx, slot, target, 0, QCOM_CAM_IPE_OP_RT, 0);
     }
     const uint32_t n = hw->ipe_pair_next & 1U;
